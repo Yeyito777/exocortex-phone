@@ -7,9 +7,11 @@ import UniformTypeIdentifiers
 /// grown from the old app's ChatComposerAttachmentLoader. Pure and
 /// thread-agnostic: callers run it off the main thread.
 enum MediaNormalizer {
+    // Limits proven by the old app (ChatComposerAttachmentLoader).
     static let maxImageDimension = 2_048
-    static let maxImageBytes = 3_500_000
-    static let maxDocumentBytes = 20 * 1_024 * 1_024
+    static let maxImageBytes = 4 * 1_024 * 1_024
+    static let maxDocumentBytes = 24 * 1_024 * 1_024
+    static let defaultMaxTextChars = 120_000
     /// Bounded input (48 MP ProRAW/TIFF fit); ImageIO thumbnails never decode it all.
     static let maxSourceBytes = 160 * 1_024 * 1_024
 
@@ -20,7 +22,7 @@ enum MediaNormalizer {
     }
 
     /// HEIC/HEIF/RAW/oversized/rotated → JPEG (PNG when it has alpha), long
-    /// edge ≤ 2048 px, ≤ ~3.5 MB, EXIF orientation applied. Small upright
+    /// edge ≤ 2048 px, ≤ 4 MiB, EXIF orientation applied. Small upright
     /// PNG/JPEG/GIF/WebP pass through unchanged.
     static func image(_ data: Data, name: String) throws -> JSONValue {
         guard !data.isEmpty, data.count <= maxSourceBytes else { throw Failure("Image is too large") }
@@ -93,10 +95,10 @@ enum MediaNormalizer {
         let values = try url.resourceValues(forKeys: [.fileSizeKey, .contentTypeKey, .nameKey])
         let name = values.name ?? url.lastPathComponent
         if let size = values.fileSize, size > maxDocumentBytes {
-            throw Failure("\(name) is larger than 20 MB")
+            throw Failure("\(name) is larger than 24 MB")
         }
         let data = try Data(contentsOf: url, options: .mappedIfSafe)
-        guard data.count <= maxDocumentBytes else { throw Failure("\(name) is larger than 20 MB") }
+        guard data.count <= maxDocumentBytes else { throw Failure("\(name) is larger than 24 MB") }
         let type = values.contentType ?? UTType(filenameExtension: url.pathExtension) ?? .data
         if type.conforms(to: .image), let normalized = try? image(data, name: name) {
             return normalized

@@ -1,7 +1,7 @@
 /** Message rows: user bubble, assistant blocks + metadata line, system notices, queued shadows. */
 import { memo } from "preact/compat";
 import { useEffect, useState } from "preact/hooks";
-import type { Block, MessageMetadata, QueuedMessageInfo, ToolResultBlock, ImageRef } from "../../daemon/types";
+import type { Block, MessageMetadata, ToolResultBlock, ImageRef } from "../../daemon/types";
 import { LEGACY_CALL_STATUS_KIND, MODEL_ONLY_NOTICE_KINDS, CONTEXT_COMPACTION_FINISHED_KIND } from "../../daemon/types";
 import type { AssistantMsg, InstructionsMsg, Msg, PendingAI, SystemMsg, UserMsg } from "../../state/transcript/model";
 import type { TranscriptStore } from "../../state/transcripts";
@@ -12,6 +12,7 @@ import { openActionSheet } from "../overlay/overlay";
 import { BlockView, ImageStrip, type BlockContext } from "./blocks";
 import { isExpanded, toggleExpanded } from "./expansion";
 import { IconChevronRight, IconCopy } from "../icons";
+import { userMessageActions } from "../turns/RewindSheet";
 
 export interface RowFlags {
   /** Show the metadata line (last assistant fragment of a visual group). */
@@ -50,7 +51,7 @@ function UserRow({ msg, store }: { msg: UserMsg; store: TranscriptStore }) {
   const onLong = (e: Event) => {
     e.preventDefault();
     app.haptic("medium");
-    openActionSheet({ actions: [{ label: "Copy message", icon: <IconCopy />, run: () => app.copy(msg.text) }] });
+    openActionSheet({ actions: [{ label: "Copy message", icon: <IconCopy />, run: () => app.copy(msg.text) }, ...userMessageActions(app, store.convId, msg)] });
   };
   return (
     <div class={`row-user${msg.optimistic ? " optimistic" : ""}${automated ? " automated" : ""}`} data-key={msg.key}>
@@ -183,28 +184,6 @@ export function MetaLine({ meta, live }: { meta: MessageMetadata; live: boolean 
   if (meta.tokens) parts.push(`${meta.tokens.toLocaleString("en-US")} tokens`);
   const text = parts.join(" | ");
   return <div class={`meta-line${live ? " live" : ""}`} aria-label={text}>{text}</div>;
-}
-
-export function QueuedRow({ q }: { q: QueuedMessageInfo }) {
-  const app = useApp();
-  const label = q.source === "global-idle"
-    ? q.waitTarget?.type === "delay" ? `queued: ${q.waitTarget.label}` : "queued: waiting for idle"
-    : q.timing === "next-turn" ? "queued: next turn" : "queued: message end";
-  const onTap = () => openActionSheet({
-    title: "Queued message",
-    actions: [
-      { label: "Copy text", icon: <IconCopy />, run: () => app.copy(q.text) },
-      { label: "Remove from queue", destructive: true, run: () => app.unqueue(q.id) },
-    ],
-  });
-  return (
-    <div class="row-user queued" data-key={`q:${q.id}`} onClick={onTap}>
-      <div class="bubble">
-        <div class="bubble-text">{q.text}</div>
-      </div>
-      <div class="queued-label meta">{label}</div>
-    </div>
-  );
 }
 
 /** Combine metadata over a run of assistant fragments (TUI conversation.ts semantics). */

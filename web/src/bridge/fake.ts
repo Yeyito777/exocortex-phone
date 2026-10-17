@@ -1,5 +1,5 @@
 import { BaseBridge } from "./base";
-import type { BridgeEvent, Hello, SSHState, UpdateStatus } from "./types";
+import type { BridgeEvent, Hello, MediaFile, Recording, SSHState, UpdateStatus } from "./types";
 import { V1_METHODS } from "./methods";
 
 /** Server side of one fake channel, handed to `FakeBridge.onChannelOpen`. */
@@ -34,6 +34,14 @@ export class FakeBridge extends BaseBridge {
   updates: UpdateStatus = { current: { version: "fake", source: "embedded" }, state: "idle", shellBuild: 100 };
   /** Called when the app opens a channel; attach a fake daemon here. */
   onChannelOpen: (channel: FakeChannel) => void = () => {};
+  /** Fake recorder: finished recordings (kept until audio.delete) and the live one. */
+  readonly recordings = new Map<string, { recording: Recording; base64: string }>();
+  recordingId: string | null = null;
+  audioPermission: "undetermined" | "denied" | "granted" = "granted";
+  /** Files returned by media.pickPhotos / takePhoto / pickDocuments / clipboardImage. */
+  mediaFiles: Partial<Record<"media.pickPhotos" | "media.takePhoto" | "media.pickDocuments" | "media.clipboardImage", MediaFile[]>> = {};
+  private recordingStartedAt = 0;
+  private nextRecording = 1;
   /** Override any method; return undefined to fall through to the default. */
   handlers: Record<string, (params: any) => unknown> = {};
   private nextChannel = 1;
@@ -63,6 +71,17 @@ export class FakeBridge extends BaseBridge {
   dropSSH(error = "connection lost"): void {
     for (const ch of this.channels.values()) ch.close(error);
     this.setSSH({ state: "waiting", error, connectedAt: undefined });
+  }
+
+  /** Finish the live fake recording (also used to simulate `audio.interrupted`). */
+  stopFakeRecording(pcmBytes = 32000): Recording {
+    const id = this.recordingId;
+    if (!id) throw "failed: not recording";
+    this.recordingId = null;
+    const wav = fakeWAV(pcmBytes);
+    const recording: Recording = { recordingId: id, mimeType: "audio/wav", durationMs: Math.round(pcmBytes / 32), sizeBytes: wav.length, createdAt: this.recordingStartedAt };
+    this.recordings.set(id, { recording, base64: toBase64(wav) });
+    return recording;
   }
 
   protected async invoke(method: string, params: unknown): Promise<unknown> {
@@ -155,9 +174,66 @@ export class FakeBridge extends BaseBridge {
         return { opened: true };
       case "clipboard.readText":
         return null;
+      case "media.pickPhotos":
+      case "media.takePhoto":
+      case "media.clipboardImage":
+        return { files: this.mediaFiles[method] ?? [FAKE_PNG(method === "media.takePhoto" ? "Camera photo.png" : "IMG_0001.png")] };
+      case "media.pickDocuments":
+        return { files: this.mediaFiles[method] ?? [] };
+      case "audio.permission":
+        if (p.request && this.audioPermission === "undetermined") this.audioPermission = "granted";
+        return { status: this.audioPermission };
+      case "audio.start":
+        if (this.audioPermission !== "granted") throw "denied: microphone";
+        if (this.recordingId) throw "failed: already recording";
+        this.recordingId = `fake-rec-${this.nextRecording++}`;
+        this.recordingStartedAt = Date.now();
+        return { recordingId: this.recordingId };
+      case "audio.stop":
+        return this.stopFakeRecording();
+      case "audio.cancel":
+        this.recordingId = null;
+        return null;
+      case "audio.list":
+        return { recordings: [...this.recordings.values()].map((r) => r.recording) };
+      case "audio.read": {
+        const r = this.recordings.get(p.recordingId);
+        if (!r) throw "failed: no such recording";
+        return { base64: r.base64, mimeType: r.recording.mimeType };
+      }
+      case "audio.delete":
+        this.recordings.delete(p.recordingId);
+        return null;
+      case "media.save":
+        return { saved: true };
+      case "share.present":
+        return { completed: true };
       default:
         if (V1_METHODS.includes(method)) return null;
         throw `unknown_method: ${method}`;
     }
   }
+}
+
+/** 1×1 PNG (for media.* defaults). */
+const PNG_1X1 = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==";
+function FAKE_PNG(name: string): MediaFile {
+  return { name, mimeType: "image/png", sizeBytes: 70, base64: PNG_1X1, width: 1, height: 1 };
+}
+
+/** 16 kHz mono 16-bit WAV with `pcmBytes` of silence. */
+export function fakeWAV(pcmBytes: number): Uint8Array {
+  const out = new Uint8Array(44 + pcmBytes);
+  const v = new DataView(out.buffer);
+  const ascii = (o: number, s: string) => { for (let i = 0; i < s.length; i++) out[o + i] = s.charCodeAt(i); };
+  ascii(0, "RIFF"); v.setUint32(4, 36 + pcmBytes, true); ascii(8, "WAVE"); ascii(12, "fmt ");
+  v.setUint32(16, 16, true); v.setUint16(20, 1, true); v.setUint16(22, 1, true); v.setUint32(24, 16000, true);
+  v.setUint32(28, 32000, true); v.setUint16(32, 2, true); v.setUint16(34, 16, true); ascii(36, "data"); v.setUint32(40, pcmBytes, true);
+  return out;
+}
+
+function toBase64(bytes: Uint8Array): string {
+  let s = "";
+  for (let i = 0; i < bytes.length; i++) s += String.fromCharCode(bytes[i]!);
+  return btoa(s);
 }

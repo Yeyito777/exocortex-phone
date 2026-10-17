@@ -655,7 +655,7 @@ export class SidebarActions {
   }
 
   private fail(message: string): void {
-    this.app.bridge.send("haptics.notification", { kind: "error" });
+    this.app.notifyHaptic("error");
     this.app.ui.toast(message, "error", 5000);
   }
 }

@@ -18,6 +18,7 @@ import { Markdown } from "./Markdown";
 import { isExpanded, toggleExpanded } from "./expansion";
 import { resolveToolStyle } from "./toolstyle";
 import { openSheet } from "../overlay/overlay";
+import { openImageViewer } from "../media/ImageViewer";
 
 export interface BlockContext {
   app: App;
@@ -158,6 +159,10 @@ function openFullText(title: string, text: string): void {
 
 export function ImageStrip({ images, convId }: { images: (ImageRef | ImageAttachment)[]; convId: string }) {
   if (!images.length) return null;
+  // No bytes and no preview id (PAR-255): a plain count instead of empty tiles.
+  if (images.every((img) => !("base64" in img && img.base64) && !("id" in img ? img.id : img.imageId))) {
+    return <div class="image-missing meta">{images.length} image attachment{images.length === 1 ? "" : "s"}</div>;
+  }
   return (
     <div class="image-strip hscroll">
       {images.map((img, i) => <Thumb key={i} img={img} convId={convId} all={images} index={i} />)}
@@ -190,18 +195,5 @@ function imageSource(app: App, img: ImageRef | ImageAttachment, convId: string, 
 }
 
 function openViewer(images: (ImageRef | ImageAttachment)[], index: number, convId: string): void {
-  openSheet(() => <Viewer images={images} index={index} convId={convId} />, { title: `Image ${index + 1}/${images.length}` });
-}
-
-function Viewer({ images, index, convId }: { images: (ImageRef | ImageAttachment)[]; index: number; convId: string }) {
-  const app = useApp();
-  const img = images[index]!;
-  const src = imageSource(app, img, convId, 2048);
-  const name = "name" in img && img.name ? img.name : img.mediaType;
-  return (
-    <div class="viewer">
-      {src.url ? <img src={src.url} alt={name} /> : <div class="meta">{src.status}</div>}
-      <div class="meta viewer-meta">{name}{img.width ? ` · ${img.width}×${img.height}` : ""} · {Math.round(img.sizeBytes / 1024)} KB</div>
-    </div>
-  );
+  openImageViewer({ images, index, convId });
 }

@@ -16,11 +16,14 @@
  *   POST /__dev/keyboard?height=336  emit a keyboard event (height=0 hides)
  *   POST /__dev/event   (JSON body)  emit an arbitrary native event
  *   GET  /__dev/calls                recent bridge calls (method + params summary)
+ *   POST /__dev/media, /__dev/audio?say=…, /__dev/audio-interrupt, /__dev/audio-permission
+ *                                    media/audio stand-ins (dev/media-stubs.ts)
  */
 import type { Server, ServerWebSocket, Subprocess } from "bun";
 import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { dirname, join, relative, resolve } from "node:path";
 import { V1_METHODS } from "../src/bridge/methods";
+import { createMediaStubs } from "./media-stubs";
 import type { SSHState, UpdateStatus } from "../src/bridge/types";
 
 const args = process.argv.slice(2);
@@ -185,6 +188,9 @@ function currentBundleVersion(): string {
   }
   return "dev";
 }
+// media.* / audio.* stand-ins (photos, documents, a fake recorder); see media-stubs.ts.
+const media = createMediaStubs({ dir: `${STORAGE_DIR}-audio`, emit: (events) => broadcast(events) });
+
 /** Bundles applied over in this dev session (fake `updates.list` history). */
 const bundleHistory: { version: string; source: string; createdAt: string }[] = [];
 let updates: UpdateStatus = { current: { version: currentBundleVersion(), source: "downloaded" }, state: "idle", shellBuild: 100 };
@@ -193,6 +199,8 @@ let updates: UpdateStatus = { current: { version: currentBundleVersion(), source
 
 async function handle(ws: ServerWebSocket<SessionData>, method: string, params: any): Promise<unknown> {
   const p = params ?? {};
+  const stubbed = await media.handle(method, p);
+  if (stubbed) return stubbed.value;
   switch (method) {
     case "shell.hello":
       return {
@@ -300,20 +308,9 @@ async function handle(ws: ServerWebSocket<SessionData>, method: string, params: 
       return null;
     case "clipboard.readText":
       return null;
-    case "media.pickPhotos":
-    case "media.takePhoto":
-    case "media.pickDocuments":
-    case "media.clipboardImage":
-      return { files: [] };
     case "share.present":
       console.log("[share]", JSON.stringify(p).slice(0, 200));
       return { completed: false };
-    case "audio.permission":
-      return { status: "denied" };
-    case "audio.list":
-      return { recordings: [] };
-    case "audio.start":
-      throw "unavailable: no microphone in the dev bridge";
     case "push.register":
       // Fake APNs token so the push wiring can be exercised (docs/PUSH.md).
       setTimeout(() => broadcast([{ type: "push.token", token: "dev0000" + Buffer.from(String(Date.now())).toString("hex"), environment: "development" }]), 30);
@@ -374,6 +371,8 @@ const server: Server<SessionData> = Bun.serve<SessionData>({
       return Response.json({ ok: true });
     }
     if (url.pathname === "/__dev/calls") return Response.json(recentCalls.slice(-200));
+    const mediaHook = await media.http(req, url);
+    if (mediaHook) return mediaHook;
     if (SERVE) {
       const root = resolve(WEB_DIR, SERVE);
       const path = resolve(root, `.${decodeURIComponent(url.pathname === "/" ? "/index.html" : url.pathname)}`);

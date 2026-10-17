@@ -5,6 +5,7 @@ import { ChatScreen } from "./chat/ChatScreen";
 import { SettingsPage } from "./settings/Settings";
 import { OverlayHost } from "./overlay/overlay";
 import { Snackbar } from "./sidebar/Snackbar";
+import { ImageViewerHost } from "./media/ImageViewer";
 import { IconDownload } from "./icons";
 import "./ops";
 import "./root.css";
@@ -19,6 +20,7 @@ export function Root() {
       <Toasts />
       <Snackbar />
       <OverlayHost />
+      <ImageViewerHost />
     </>
   );
 }

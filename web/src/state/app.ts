@@ -18,17 +18,21 @@ import type {
   QueueTiming,
   ToolOutputsLoadedEvent,
 } from "../daemon/types";
+import { AttachmentStore, ATTACH_ERRORS, MAX_MESSAGE_BYTES, resolveText, submissionBytes, toImageAttachments, type ComposerAttachment } from "./attachments";
 import { DaemonInfoStore, type DaemonInfoSnapshot } from "./daemon-info";
 import { DraftStore, newDraftId } from "./drafts";
 import { ImageStore } from "./images";
 import { Persist } from "./persist";
+import { QueueOps } from "./queue-ops";
 import { SettingsStore } from "./settings";
 import { SidebarStore } from "./sidebar";
 import { SidebarActions } from "./sidebar-actions";
 import { TRANSCRIPT_EVENTS } from "./transcript/reducer";
 import { Transcripts } from "./transcripts";
+import { TurnOps, TURN_TEXT } from "./turns";
 import { UiStore, type Page, type UiSnapshot } from "./ui";
 import { UpdatesStore } from "./updates";
+import { VoiceStore } from "./voice";
 import { Ops } from "./ops";
 import { applyTheme } from "../theme/apply";
 import { findCommand } from "../commands/registry";
@@ -57,6 +61,14 @@ export class App {
   readonly transcripts: Transcripts;
   readonly images: ImageStore;
   readonly updates: UpdatesStore;
+  /** Composer attachments per draft (state/attachments.ts). */
+  readonly attachments: AttachmentStore;
+  /** Voice recording + transcription (state/voice.ts). */
+  readonly voice: VoiceStore;
+  /** Queue mutations (state/queue-ops.ts). */
+  readonly queueOps: QueueOps;
+  /** Stop, rewind, replay, compact, trim (state/turns.ts). */
+  readonly turns: TurnOps;
   /** Accounts/usage, goals/Chrono/tasks/BTW, notifications, diagnostics (src/state/ops). */
   readonly ops: Ops;
   readonly ssh = signal<SSHState | null>(null);
@@ -79,6 +91,10 @@ export class App {
     this.ui = new UiStore(this.persist, () => [...this.sidebar.expanded.value]);
     this.transcripts = new Transcripts(this.persist);
     this.images = new ImageStore(this.client);
+    this.attachments = new AttachmentStore(bridge, this.persist);
+    this.voice = new VoiceStore(this);
+    this.queueOps = new QueueOps(this);
+    this.turns = new TurnOps(this);
     this.updates = new UpdatesStore(bridge, {
       isIdle: () => this.isIdle(),
       isSafe: () => !this.ui.touching.value && !this.ui.sheetOpen.value && Date.now() - this.lastTypedAt > 2500,
@@ -133,6 +149,14 @@ export class App {
       this.bridge.on("keyboard", (e) => { const { type: _t, ...k } = e; this.ui.keyboard.value = k; }),
       this.bridge.on("notifications.tapped", (e) => this.onNotificationTap(e.tap.data, e.tap.threadId)),
       this.bridge.on("url.open", (e) => this.openURL(e.url)),
+      this.bridge.on("audio.level", (e) => this.voice.onLevel(e)),
+      this.bridge.on("audio.interrupted", (e) => void this.voice.onInterrupted(e)),
+      // Leaving the chat (swipe, switch, background) stops a live recording and keeps it.
+      effect(() => {
+        const live = this.voice.live.value;
+        if (!live) return;
+        if (this.ui.page.value !== "chat" || this.currentDraftId() !== live.draftId || this.appState.value === "background") void this.voice.suspend();
+      }),
       this.bridge.on("memory.warning", () => this.bridge.send("shell.log", { level: "warn", message: "memory warning" })),
       this.settings.watch((s) => applyTheme(s.theme, this.bridge)),
       // The open chat's local live turn lights its sidebar row before the daemon summary does.
@@ -171,6 +195,8 @@ export class App {
       window.addEventListener("pagehide", onHide);
       this.disposers.push(() => window.removeEventListener("pagehide", onHide));
     }
+    void this.attachments.load();
+    void this.voice.load();
     this.client.start();
     this.updates.start();
     this.ops.start();
@@ -210,6 +236,7 @@ export class App {
 
   isIdle(): boolean {
     if (this.ui.touching.value || this.ui.paging.value || this.ui.sheetOpen.value || this.ui.composerFocused.value) return false;
+    if (this.voice.busy || this.voice.jobs.peek().size || this.turns.rewinding.peek()) return false;
     const draftId = this.currentDraftId();
     if (this.drafts.get(draftId).trim()) return false;
     return Date.now() - this.lastTypedAt > 3000;
@@ -218,6 +245,7 @@ export class App {
   // ── event routing ─────────────────────────────────────────────────
 
   handleEvent(e: Event): void {
+    if (this.turns.suppresses(e)) return;
     const convId = (e as { convId?: string }).convId;
     if (this.ops.observe(e, e.type === "conversation_updated" ? this.sidebar.conversations.value.get(e.summary.id) : undefined)) return;
     switch (e.type) {
@@ -258,6 +286,8 @@ export class App {
         break;
       case "queue_notice":
         if (!convId || convId === this.ui.openConvId.value) this.ui.toast(e.message, e.level === "error" ? "error" : "warning");
+        // PAR-263: also a notice row in the conversation it concerns.
+        if (convId) this.transcripts.peek(convId)?.dispatch({ type: "system_message", convId, text: e.message, color: e.level === "error" ? "error" : "warning" });
         break;
       case "error":
         if (!e.reqId && (!convId || convId === this.ui.openConvId.value)) this.ui.toast(e.message, "error");
@@ -408,10 +438,15 @@ export class App {
    */
   async submit(text: string, opts: { timing?: QueueTiming; images?: ImageAttachment[] } = {}): Promise<boolean> {
     const trimmed = text.trim();
-    if (!trimmed && !opts.images?.length) return false;
+    const draftId = this.currentDraftId();
+    const attachments = this.attachments.get(draftId);
+    if (!trimmed && !opts.images?.length && !attachments.length) return false;
     const command = findCommand(trimmed);
     if (command) {
-      const draftId = this.currentDraftId();
+      if (attachments.length && command.command.name !== "queue") {
+        this.attachments.errorFor(draftId).value = ATTACH_ERRORS.command;
+        return false;
+      }
       this.drafts.clear(draftId);
       try {
         await command.command.run(this, command.args);
@@ -423,9 +458,44 @@ export class App {
       return true;
     }
     const convId = this.ui.openConvId.value;
-    if (!convId) return this.newConversation(text, this.ui.newChatFolderId.value, opts.images);
-    if (this.isStreaming(convId)) return this.queueMessage(convId, text, opts.timing ?? "message-end", opts.images);
-    return this.sendMessage(convId, text, opts.images);
+    if (this.turns.isRewinding(convId)) {
+      this.ui.toast(TURN_TEXT.rewinding, "warning");
+      return false;
+    }
+    if (!attachments.length) return this.deliver(convId, text, opts.timing, opts.images);
+    // Attachments: images ride along as ImageAttachment, documents as text envelopes.
+    if (this.attachments.importingFor(draftId).peek() > 0) return false;
+    if (submissionBytes(text, attachments) > MAX_MESSAGE_BYTES) {
+      this.attachments.errorFor(draftId).value = ATTACH_ERRORS.budget;
+      return false;
+    }
+    const wire = attachments.some((a) => a.kind === "file") ? resolveText(text, attachments) : text;
+    const images = [...(opts.images ?? []), ...toImageAttachments(attachments)];
+    this.attachments.clear(draftId);
+    const ok = await this.deliver(convId, wire, opts.timing, images.length ? images : undefined);
+    if (!ok) {
+      // Failed: the originating draft gets its typed text and attachments back (not the wire envelope).
+      if (this.drafts.get(draftId) === wire) this.drafts.set(draftId, text);
+      this.attachments.restore(draftId, attachments);
+    }
+    return ok;
+  }
+
+  private deliver(convId: string | null, text: string, timing: QueueTiming | undefined, images: ImageAttachment[] | undefined): Promise<boolean> {
+    if (!convId) return this.newConversation(text, this.ui.newChatFolderId.value, images);
+    if (this.isStreaming(convId)) return this.queueMessage(convId, text, timing ?? "message-end", images);
+    return this.sendMessage(convId, text, images);
+  }
+
+  /**
+   * Put rejected/edited text and attachments back into a draft without losing
+   * what is there (old app `restoreRejected`): the restored text goes first.
+   */
+  restoreDraft(draftId: string, text: string, attachments: readonly ComposerAttachment[] = []): void {
+    const cur = this.drafts.get(draftId);
+    if (!cur) this.drafts.set(draftId, text);
+    else if (text && cur !== text) this.drafts.set(draftId, `${text}\n${cur}`);
+    if (attachments.length) this.attachments.restore(draftId, attachments);
   }
 
   async sendMessage(convId: string, text: string, images?: ImageAttachment[]): Promise<boolean> {
@@ -460,7 +530,12 @@ export class App {
     this.drafts.clear(convId);
     this.haptic("light");
     try {
-      await this.client.request({ type: "queue_message", queueId, convId, text, timing, ...(images?.length ? { images } : {}) }, { accept: (e) => e.type === "ack" });
+      await this.client.request({ type: "queue_message", queueId, convId, text, timing, ...(images?.length ? { images } : {}) }, {
+        timeoutMs: 20_000,
+        accept: (e) => e.type === "ack",
+        // Settled by the authoritative snapshot even if the ack is lost.
+        resolveOn: (e) => e.type === "queue_updated" && (e.messages.some((m) => m.id === queueId) || !!e.settledQueueIds?.includes(queueId)),
+      });
       return true;
     } catch (err) {
       this.sidebar.removeQueued(queueId);
@@ -471,8 +546,7 @@ export class App {
   }
 
   unqueue(queueId: string): void {
-    this.sidebar.removeQueued(queueId);
-    this.client.request({ type: "unqueue_message", queueId }).catch((err: unknown) => this.ui.toast(String(err instanceof Error ? err.message : err), "error"));
+    void this.queueOps.remove(queueId);
   }
 
   async newConversation(text: string, folderId: string | null, images?: ImageAttachment[]): Promise<boolean> {
@@ -525,14 +599,9 @@ export class App {
     }
   }
 
-  async abort(convId: string): Promise<void> {
-    const pending = this.transcripts.peek(convId)?.current.pending;
-    this.haptic("medium");
-    try {
-      await this.client.request({ type: "abort", convId, ...(pending ? { expectedStartedAt: pending.metadata.startedAt } : {}), reason: "user" }, { timeoutMs: 12_000, accept: (e) => e.type === "ack", waitForReady: false });
-    } catch (err) {
-      this.ui.toast(`Stop failed: ${err instanceof Error ? err.message : String(err)}`, "error");
-    }
+  /** Stop the visible turn (state/turns.ts: expectedStartedAt, 12 s, one at a time). */
+  abort(convId: string): Promise<void> {
+    return this.turns.stop(convId);
   }
 
   // ── shell helpers ─────────────────────────────────────────────────
@@ -541,6 +610,10 @@ export class App {
     if (!this.settings.value.value.haptics) return;
     if (style === "selection") this.bridge.send("haptics.selection");
     else this.bridge.send("haptics.impact", { style, ...(intensity !== undefined ? { intensity } : {}) });
+  }
+
+  notifyHaptic(kind: "success" | "warning" | "error"): void {
+    if (this.settings.value.value.haptics) this.bridge.send("haptics.notification", { kind });
   }
 
   copy(text: string): void {
@@ -556,6 +629,7 @@ export class App {
   dispose(): void {
     for (const d of this.disposers.splice(0)) d();
     this.sidebarActions.dispose();
+    this.voice.dispose();
     this.client.stop();
     this.updates.stop();
     this.ops.dispose();

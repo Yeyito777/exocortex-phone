@@ -1,0 +1,490 @@
+/** Attachments, voice, queue mutations, stop/rewind/replay/compact (PAR-237…272) on FakeBridge + scripted daemon. */
+import { afterEach, describe, expect, test } from "bun:test";
+import { FakeBridge, fakeWAV } from "../src/bridge/fake";
+import type { DisplayEntry, Event, ImageAttachment } from "../src/daemon/types";
+import { App } from "../src/state/app";
+import {
+  ATTACH_ERRORS, MAX_DOCUMENT_TEXT, fileEnvelope, fromMediaFile, resolveText, splitEnvelopes, type FileItem,
+} from "../src/state/attachments";
+import type { UserMsg } from "../src/state/transcript/model";
+import { TURN_TEXT } from "../src/state/turns";
+import { VOICE_TEXT } from "../src/state/voice";
+import { base64ToBytes, concatWav, parseWav } from "../src/util/wav";
+import { parseDurationMs, parseQueueArgs } from "../src/commands/turns";
+import { FakeDaemon, summary } from "./fake-daemon";
+import { tick, until } from "./helpers";
+
+let app: App | null = null;
+afterEach(() => { app?.dispose(); app = null; });
+
+const PNG = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==";
+const IMG: ImageAttachment = { mediaType: "image/png", base64: PNG, sizeBytes: 70 };
+
+function loaded(convId: string, entries: DisplayEntry[], extra: Record<string, unknown> = {}): Event {
+  return {
+    type: "conversation_loaded", convId, provider: "anthropic", model: "m", effort: "low", fastMode: false,
+    entries, historyStartIndex: 0, historyTotalEntries: entries.length, hasOlderHistory: false, contextTokens: 1000, toolOutputsIncluded: false, ...extra,
+  } as Event;
+}
+
+async function ready(opts: { entries?: DisplayEntry[]; extra?: Record<string, unknown>; seed?: (b: FakeBridge) => void } = {}) {
+  const bridge = new FakeBridge();
+  opts.seed?.(bridge);
+  await bridge.start();
+  const daemon = new FakeDaemon(bridge);
+  app = new App(bridge);
+  await app.hydrate();
+  daemon.on("ping", (cmd, d) => {
+    d.reply(cmd, { type: "pong" });
+    d.push({ type: "conversations_list", conversations: [summary("c1"), summary("c2", { title: "Groceries list" })], folders: [{ id: "f1", name: "Work", parentId: null, sortOrder: 0, createdAt: 1, updatedAt: 1 } as never] });
+    d.push({ type: "queue_updated", messages: [] });
+  });
+  daemon.on("load_conversation", (cmd, d) => d.reply(cmd, loaded((cmd as { convId: string }).convId, opts.entries ?? [], opts.extra)));
+  app.start();
+  await until(() => app!.client.status.value === "ready" && app!.sidebar.loaded.value);
+  app.openConversation("c1");
+  await until(() => app!.transcripts.peek("c1")!.current.loaded);
+  return { bridge, daemon, app };
+}
+
+// ── attachments ─────────────────────────────────────────────────────
+
+describe("attachments", () => {
+  test("document envelope matches the old app byte for byte and round-trips", () => {
+    const f: FileItem = { id: "x", kind: "file", name: "notes\nv2.md", text: "line 1\nline 2", sizeBytes: 13, truncated: true };
+    const env = fileEnvelope(f);
+    expect(env).toBe(`<exocortex_file name_base64="${btoa("notes v2.md")}" size_bytes="13" truncated="true">\n[Attached file: notes v2.md]\nline 1\nline 2\n[Content truncated by the phone client.]\n</exocortex_file>`);
+    const wire = resolveText("  hello  ", [f]);
+    expect(wire.startsWith("hello\n\n<exocortex_file")).toBe(true);
+    const back = splitEnvelopes(wire);
+    expect(back.text).toBe("hello");
+    expect(back.files).toHaveLength(1);
+    expect(back.files[0]).toMatchObject({ name: "notes v2.md", text: "line 1\nline 2", truncated: true, sizeBytes: 13 });
+    expect(resolveText("plain", [])).toBe("plain");
+  });
+
+  test("validation: image types, PDF without text, text decoding, 120k truncation", () => {
+    expect(fromMediaFile({ name: "a.png", mimeType: "image/png", sizeBytes: 70, base64: PNG })).toMatchObject({ kind: "image", mediaType: "image/png" });
+    expect(() => fromMediaFile({ name: "a.heic", mimeType: "image/heic", sizeBytes: 70, base64: PNG })).toThrow(ATTACH_ERRORS.invalidImage);
+    expect(() => fromMediaFile({ name: "s.pdf", mimeType: "application/pdf", sizeBytes: 900, base64: "" })).toThrow(ATTACH_ERRORS.pdfNoText);
+    expect(() => fromMediaFile({ name: "x.bin", mimeType: "application/octet-stream", sizeBytes: 9, base64: "AAAA" })).toThrow(ATTACH_ERRORS.unsupported);
+    expect(() => fromMediaFile({ name: "big.txt", mimeType: "text/plain", sizeBytes: 25 * 1024 * 1024, base64: "" })).toThrow(ATTACH_ERRORS.tooLarge);
+    const decoded = fromMediaFile({ name: "r.md", mimeType: "text/markdown", sizeBytes: 5, base64: btoa(unescape(encodeURIComponent("héllo"))) });
+    expect(decoded).toMatchObject({ kind: "file", text: "héllo", truncated: false });
+    const long = fromMediaFile({ name: "l.txt", mimeType: "text/plain", sizeBytes: 200_000, base64: "", text: "a".repeat(MAX_DOCUMENT_TEXT + 5) });
+    expect(long).toMatchObject({ kind: "file", truncated: true });
+    expect((long as FileItem).text.length).toBe(MAX_DOCUMENT_TEXT);
+  });
+
+  test("+ menu imports name photos, cap at 6 and land in the originating draft", async () => {
+    const { app, bridge } = await ready();
+    bridge.mediaFiles["media.pickPhotos"] = [1, 2, 3, 4].map((i) => ({ name: `IMG_${i}.png`, mimeType: "image/png", sizeBytes: 70, base64: PNG }));
+    let release!: () => void;
+    const gate = new Promise<void>((r) => { release = r; });
+    bridge.handlers["media.pickPhotos"] = async () => { await gate; return undefined; };
+    const p = app.attachments.import("c1", "photos");
+    expect(app.attachments.importingFor("c1").value).toBe(1);
+    app.openConversation("c2"); // user navigates away mid-import
+    release();
+    expect(await p).toBe(4);
+    expect(app.attachments.get("c1").map((a) => a.name)).toEqual(["Photo 1", "Photo 2", "Photo 3", "Photo 4"]);
+    expect(app.attachments.get("c2")).toHaveLength(0);
+    expect((bridge.calls.find((c) => c.method === "media.pickPhotos")!.params as { limit: number }).limit).toBe(6);
+    delete bridge.handlers["media.pickPhotos"];
+    expect(await app.attachments.import("c1", "photos")).toBe(2);
+    expect(app.attachments.get("c1")).toHaveLength(6);
+    expect(app.attachments.errorFor("c1").value).toBe(ATTACH_ERRORS.tooMany);
+    expect(await app.attachments.import("c1", "camera")).toBe(0);
+    expect(app.attachments.errorFor("c1").value).toBe(ATTACH_ERRORS.tooMany);
+    await tick(550);
+    expect(JSON.parse(bridge.storage.get("attachments/c1")!).items).toHaveLength(6);
+  });
+
+  test("submit sends images + document envelope; failure restores typed text and attachments", async () => {
+    const { app, daemon } = await ready();
+    app.attachments.add("c1", [
+      fromMediaFile({ name: "p.png", mimeType: "image/png", sizeBytes: 70, base64: PNG }, "Photo 1"),
+      fromMediaFile({ name: "n.txt", mimeType: "text/plain", sizeBytes: 3, base64: "", text: "abc" }),
+    ]);
+    daemon.on("send_message", (cmd, d) => d.reply(cmd, { type: "error", convId: "c1", message: "nope" } as Event));
+    app.drafts.set("c1", "look");
+    expect(await app.submit("look")).toBe(false);
+    const sent = daemon.received.find((c) => c.type === "send_message") as { text: string; images: ImageAttachment[] };
+    expect(sent.images).toEqual([{ mediaType: "image/png", base64: PNG, sizeBytes: 70 }]);
+    expect(sent.text).toContain("look\n\n<exocortex_file");
+    expect(sent.text).toContain("[Attached file: n.txt]\nabc\n</exocortex_file>");
+    expect(app.drafts.get("c1")).toBe("look");
+    expect(app.attachments.get("c1").map((a) => a.kind)).toEqual(["image", "file"]);
+
+    daemon.on("send_message", (cmd, d) => {
+      const c = cmd as { startedAt: number };
+      d.push({ type: "streaming_started", convId: "c1", startedAt: c.startedAt, model: "m" } as Event);
+    });
+    expect(await app.submit("look")).toBe(true);
+    expect(app.attachments.get("c1")).toHaveLength(0);
+  });
+
+  test("attachments only (no text) can be sent; commands refuse attachments", async () => {
+    const { app, daemon } = await ready();
+    app.attachments.add("c1", [fromMediaFile({ name: "p.png", mimeType: "image/png", sizeBytes: 70, base64: PNG })]);
+    expect(await app.submit("/reload")).toBe(false);
+    expect(app.attachments.errorFor("c1").value).toBe(ATTACH_ERRORS.command);
+    daemon.on("send_message", (cmd, d) => d.push({ type: "streaming_started", convId: "c1", startedAt: (cmd as { startedAt: number }).startedAt, model: "m" } as Event));
+    expect(await app.submit("")).toBe(true);
+    const sent = daemon.received.find((c) => c.type === "send_message") as { text: string; images: unknown[] };
+    expect(sent.text).toBe("");
+    expect(sent.images).toHaveLength(1);
+  });
+});
+
+// ── voice ───────────────────────────────────────────────────────────
+
+describe("voice", () => {
+  test("record → finish → transcribe_audio (audio/wav) → text inserted with a space → audio deleted", async () => {
+    const { app, bridge, daemon } = await ready();
+    daemon.on("transcribe_audio", (cmd, d) => {
+      d.reply(cmd, { type: "ack" });
+      d.reply(cmd, { type: "transcription_result", text: "  hello there " } as Event);
+    });
+    app.drafts.set("c1", "say");
+    await app.voice.start("c1");
+    expect(app.voice.phaseFor("c1")).toBe("recording");
+    bridge.emit({ type: "audio.level", level: 0.5, recordingId: bridge.recordingId!, elapsedMs: 1200 });
+    await until(() => app.voice.samples.value.at(-1) === 0.5);
+    expect(app.voice.elapsedMs.value).toBe(1200);
+    await app.voice.finish("c1");
+    const t = daemon.received.find((c) => c.type === "transcribe_audio") as { mimeType: string; audioBase64: string };
+    expect(t.mimeType).toBe("audio/wav");
+    expect(parseWav(base64ToBytes(t.audioBase64))!.format.sampleRate).toBe(16000);
+    expect(app.drafts.get("c1")).toBe("say hello there");
+    expect(app.voice.phaseFor("c1")).toBe("idle");
+    expect(bridge.recordings.size).toBe(0);
+    expect(app.voice.savedFor("c1")).toBeUndefined();
+    expect(app.voice.inserted.value?.draftId).toBe("c1");
+  });
+
+  test("failures keep the recording: error, no speech, too short; retry succeeds later", async () => {
+    const { app, bridge, daemon } = await ready();
+    daemon.on("transcribe_audio", (cmd, d) => d.reply(cmd, { type: "error", message: "Voice transcription failed: boom" } as Event));
+    await app.voice.start("c1");
+    await app.voice.finish("c1");
+    expect(app.voice.errorFor("c1").value).toBe("Voice transcription failed: boom");
+    expect(app.voice.savedFor("c1")?.segments).toHaveLength(1);
+    expect(bridge.recordings.size).toBe(1);
+    // A new recording is blocked until the saved one is resolved.
+    await app.voice.start("c1");
+    expect(app.voice.errorFor("c1").value).toBe(VOICE_TEXT.blocked);
+    expect(app.voice.phaseFor("c1")).toBe("idle");
+
+    daemon.on("transcribe_audio", (cmd, d) => d.reply(cmd, { type: "transcription_result", text: "   " } as Event));
+    await app.voice.finish("c1");
+    expect(app.voice.errorFor("c1").value).toBe(VOICE_TEXT.noSpeech);
+    expect(bridge.recordings.size).toBe(1);
+
+    daemon.on("transcribe_audio", (cmd, d) => d.reply(cmd, { type: "transcription_result", text: "finally" } as Event));
+    await app.voice.finish("c1");
+    expect(app.drafts.get("c1")).toBe("finally");
+    expect(bridge.recordings.size).toBe(0);
+
+    // Too short: never uploaded, kept.
+    await app.voice.start("c1");
+    bridge.handlers["audio.stop"] = () => bridge.stopFakeRecording(100);
+    const before = daemon.received.filter((c) => c.type === "transcribe_audio").length;
+    await app.voice.finish("c1");
+    expect(app.voice.errorFor("c1").value).toBe(VOICE_TEXT.tooShort);
+    expect(daemon.received.filter((c) => c.type === "transcribe_audio").length).toBe(before);
+    expect(app.voice.savedFor("c1")).toBeDefined();
+    app.voice.discard("c1");
+    await tick(5);
+    expect(bridge.recordings.size).toBe(0);
+    expect(app.voice.savedFor("c1")).toBeUndefined();
+  });
+
+  test("pause/resume joins segments; cancel while transcribing ignores the late result and keeps audio", async () => {
+    const { app, bridge, daemon } = await ready();
+    let pending: { reqId?: string } | null = null;
+    daemon.on("transcribe_audio", (cmd) => { pending = cmd; });
+    await app.voice.start("c1");
+    await app.voice.pause();
+    expect(app.voice.phaseFor("c1")).toBe("paused");
+    await app.voice.resume();
+    expect(app.voice.phaseFor("c1")).toBe("recording");
+    const done = app.voice.finish("c1");
+    await until(() => pending !== null);
+    const t = daemon.received.find((c) => c.type === "transcribe_audio") as { audioBase64: string };
+    expect(parseWav(base64ToBytes(t.audioBase64))!.data.length).toBe(64000);
+    expect(app.voice.phaseFor("c1")).toBe("transcribing");
+    await app.voice.cancel("c1");
+    expect(app.voice.phaseFor("c1")).toBe("idle");
+    daemon.reply(pending!, { type: "transcription_result", text: "too late" } as Event);
+    await done;
+    expect(app.drafts.get("c1")).toBe("");
+    expect(app.voice.savedFor("c1")?.segments).toHaveLength(2);
+    expect(bridge.recordings.size).toBe(2);
+  });
+
+  test("transcript lands in the originating draft after the user switched chats", async () => {
+    const { app, daemon } = await ready();
+    let pending: { reqId?: string } | null = null;
+    daemon.on("transcribe_audio", (cmd) => { pending = cmd; });
+    await app.voice.start("c1");
+    const done = app.voice.finish("c1");
+    await until(() => pending !== null);
+    app.openConversation("c2");
+    daemon.reply(pending!, { type: "transcription_result", text: "for c1" } as Event);
+    await done;
+    expect(app.drafts.get("c1")).toBe("for c1");
+    expect(app.drafts.get("c2")).toBe("");
+  });
+
+  test("interruption, leaving the chat and backgrounding keep the recording; it survives relaunch", async () => {
+    const { app, bridge } = await ready();
+    await app.voice.start("c1");
+    const id = bridge.recordingId!;
+    bridge.stopFakeRecording();
+    bridge.emit({ type: "audio.interrupted", recordingId: id, reason: "interruption" });
+    await until(() => app.voice.phaseFor("c1") === "idle");
+    expect(app.voice.errorFor("c1").value).toBe(VOICE_TEXT.interrupted);
+    expect(app.voice.savedFor("c1")?.segments.map((s) => s.recordingId)).toEqual([id]);
+
+    await app.voice.start("c2"); // a different draft may record
+    expect(app.voice.phaseFor("c2")).toBe("idle"); // …but not while c2 isn't open: the effect suspends it
+    app.openConversation("c2");
+    await app.voice.start("c2");
+    expect(app.voice.phaseFor("c2")).toBe("recording");
+    bridge.emit({ type: "app.state", state: "background" });
+    await until(() => app.voice.phaseFor("c2") === "idle");
+    expect(app.voice.savedFor("c2")?.segments).toHaveLength(1);
+    await tick(5);
+
+    // Relaunch: a fresh App over the same storage and native recordings.
+    const storage = new Map(bridge.storage);
+    const recordings = new Map(bridge.recordings);
+    app.dispose();
+    const b2 = new FakeBridge();
+    for (const [k, v] of storage) b2.storage.set(k, v);
+    for (const [k, v] of recordings) b2.recordings.set(k, v);
+    await b2.start();
+    const app2 = new App(b2);
+    await app2.voice.load();
+    expect(app2.voice.savedFor("c1")?.segments.map((s) => s.recordingId)).toEqual([id]);
+    expect(app2.voice.savedFor("c2")).toBeDefined();
+    app2.dispose();
+  });
+
+  test("permission denied shows the message and records nothing", async () => {
+    const { app, bridge } = await ready();
+    bridge.audioPermission = "denied";
+    await app.voice.start("c1");
+    expect(app.voice.errorFor("c1").value).toBe(VOICE_TEXT.permission);
+    expect(app.voice.phaseFor("c1")).toBe("idle");
+    expect(bridge.calls.some((c) => c.method === "audio.start")).toBe(false);
+  });
+
+  test("WAV concat keeps format and sums PCM", () => {
+    const a = fakeWAV(100);
+    const b = fakeWAV(300);
+    const joined = concatWav([a, b])!;
+    const p = parseWav(joined)!;
+    expect(p.data.length).toBe(400);
+    expect(p.format).toEqual({ audioFormat: 1, channels: 1, sampleRate: 16000, bitsPerSample: 16 });
+    expect(concatWav([a])).toBe(a);
+  });
+});
+
+// ── queue ───────────────────────────────────────────────────────────
+
+describe("queue", () => {
+  const entry = (id: string, extra: Record<string, unknown> = {}) => ({ id, convId: "c1", text: `text ${id}`, timing: "message-end" as const, source: "daemon" as const, createdAt: 1, ...extra });
+
+  test("unqueue keeps the row until acknowledged; a rejection keeps it and shows the error", async () => {
+    const { app, daemon } = await ready();
+    daemon.push({ type: "queue_updated", messages: [entry("q1"), entry("q2")] });
+    await until(() => app.sidebar.queue.value.length === 2);
+    let held: { reqId?: string } | null = null;
+    daemon.on("unqueue_message", (cmd) => { held = cmd; });
+    const p = app.queueOps.remove("q1");
+    await until(() => held !== null);
+    expect(app.queueOps.removing.value.has("q1")).toBe(true);
+    expect(app.sidebar.queue.value.some((q) => q.id === "q1")).toBe(true);
+    daemon.reply(held!, { type: "ack" });
+    daemon.push({ type: "queue_updated", messages: [entry("q2")], settledQueueIds: ["q1"] });
+    expect(await p).toBe(true);
+    expect(app.sidebar.queue.value.map((q) => q.id)).toEqual(["q2"]);
+
+    daemon.on("unqueue_message", (cmd, d) => d.reply(cmd, { type: "error", message: "locked" } as Event));
+    expect(await app.queueOps.remove("q2")).toBe(false);
+    expect(app.sidebar.queue.value.map((q) => q.id)).toEqual(["q2"]);
+    expect(app.queueOps.errors.value.get("q2")).toBe("locked");
+  });
+
+  test("edit sends text, timing and images; move; pull back restores text + images into the draft", async () => {
+    const { app, daemon } = await ready();
+    daemon.push({ type: "queue_updated", messages: [entry("q1", { images: [IMG] }), entry("q2")] });
+    await until(() => app.sidebar.queue.value.length === 2);
+    daemon.on("update_queued_message", (cmd, d) => d.reply(cmd, { type: "ack" }));
+    daemon.on("move_queued_message", (cmd, d) => d.reply(cmd, { type: "ack" }));
+    await app.queueOps.update("q1", "edited", "next-turn", [IMG]);
+    expect(daemon.received.find((c) => c.type === "update_queued_message")).toMatchObject({ queueId: "q1", text: "edited", timing: "next-turn", images: [IMG] });
+    await app.queueOps.move("q2", "up");
+    expect(daemon.received.find((c) => c.type === "move_queued_message")).toMatchObject({ queueId: "q2", direction: "up" });
+
+    daemon.on("unqueue_message", (cmd, d) => {
+      d.reply(cmd, { type: "ack" });
+      d.push({ type: "queue_updated", messages: [entry("q2")], settledQueueIds: ["q1"] });
+    });
+    app.drafts.set("c1", "draft");
+    expect(await app.queueOps.pullBack(app.queueOps.entry("q1")!)).toBe(true);
+    expect(app.drafts.get("c1")).toBe("text q1\ndraft");
+    expect(app.attachments.get("c1").map((a) => a.kind)).toEqual(["image"]);
+  });
+
+  test("queue_message settles on queue_updated even without an ack; failure restores the draft", async () => {
+    const { app, daemon } = await ready({ extra: {} });
+    daemon.on("send_message", (cmd, d) => d.push({ type: "streaming_started", convId: "c1", startedAt: (cmd as { startedAt: number }).startedAt, model: "m" } as Event));
+    await app.submit("first");
+    await until(() => app.isStreaming("c1"));
+    daemon.on("queue_message", (cmd, d) => {
+      const c = cmd as { queueId: string };
+      d.push({ type: "queue_updated", messages: [entry(c.queueId, { text: "second" })], settledQueueIds: [c.queueId] });
+    });
+    expect(await app.submit("second", { timing: "message-end" })).toBe(true);
+    daemon.on("queue_message", (cmd, d) => d.reply(cmd, { type: "error", message: "full" } as Event));
+    expect(await app.submit("third", { timing: "next-turn" })).toBe(false);
+    expect(app.drafts.get("c1")).toBe("third");
+    expect(app.sidebar.queue.value.some((q) => q.text === "third")).toBe(false);
+  });
+
+  test("queue_notice: toast plus a notice row in its conversation", async () => {
+    const { app, daemon } = await ready();
+    daemon.push({ type: "queue_notice", queueId: "q9", convId: "c1", message: "Wait target was deleted; message dropped.", level: "warning" } as Event);
+    await until(() => app.transcripts.peek("c1")!.current.messages.some((m) => m.kind === "system"));
+    const row = app.transcripts.peek("c1")!.current.messages.find((m) => m.kind === "system")!;
+    expect(row).toMatchObject({ text: "Wait target was deleted; message dropped.", color: "warning" });
+    expect(app.ui.toasts.value.at(-1)?.level).toBe("warning");
+  });
+
+  test("/queue parses durations before titles, then conversations and folders", async () => {
+    const { app } = await ready();
+    expect(parseDurationMs("2h30m")).toBe(9_000_000);
+    expect(parseDurationMs("soon")).toBeNull();
+    expect(parseQueueArgs(app, "2h 30m remind me").target).toEqual({ type: "delay", delayMs: 9_000_000, label: "2h 30m" });
+    expect(parseQueueArgs(app, "2h 30m remind me").rest).toBe("remind me");
+    expect(parseQueueArgs(app, "Groceries list buy milk")).toEqual({ target: { type: "conversation", convId: "c2", label: "Groceries list" }, rest: "buy milk" });
+    expect(parseQueueArgs(app, "📁 Work ship it")).toEqual({ target: { type: "folder", folderId: "f1", label: "Work" }, rest: "ship it" });
+    expect(parseQueueArgs(app, "hello world")).toEqual({ target: { type: "global" }, rest: "hello world" });
+  });
+
+  test("/queue sends a global-idle entry with its wait target", async () => {
+    await import("../src/commands/turns");
+    const { app, daemon } = await ready();
+    daemon.on("queue_message", (cmd, d) => d.reply(cmd, { type: "ack" }));
+    app.drafts.set("c1", "/queue 30s check the oven");
+    expect(await app.submit("/queue 30s check the oven")).toBe(true);
+    expect(daemon.received.find((c) => c.type === "queue_message")).toMatchObject({
+      convId: "c1", text: "check the oven", timing: "message-end", source: "global-idle", target: "conversation",
+      waitTarget: { type: "delay", delayMs: 30_000, label: "30s" },
+    });
+    expect(await app.submit("/queue")).toBe(false);
+    expect(app.ui.toasts.value.at(-1)?.text).toBe("Nothing to queue.");
+    expect(await app.submit("/compact /queue Groceries list")).toBe(true);
+    expect(daemon.received.filter((c) => c.type === "queue_message").at(-1)).toMatchObject({ text: "/compact", command: { name: "/compact" }, waitTarget: { type: "conversation", convId: "c2" } });
+  });
+});
+
+// ── stop / rewind / replay / compact ────────────────────────────────
+
+const USER = (text: string, startedAt: number, extra: Record<string, unknown> = {}): DisplayEntry => ({
+  type: "user", text, metadata: { startedAt, endedAt: startedAt, model: "m", tokens: 0 }, unwindFingerprint: `fp-${startedAt}`,
+  contextCheckpoint: { contextTokens: startedAt, editable: true }, ...extra,
+} as DisplayEntry);
+const AI = (text: string, startedAt: number): DisplayEntry => ({ type: "ai", blocks: [{ type: "text", text }], metadata: { startedAt, endedAt: startedAt + 1, model: "m", tokens: 5 } } as DisplayEntry);
+
+describe("turns", () => {
+  test("stop: one at a time, resolves on streaming_stopped, binds expectedStartedAt", async () => {
+    const { app, daemon } = await ready();
+    daemon.push({ type: "streaming_started", convId: "c1", startedAt: 77, model: "m" } as Event);
+    await until(() => app.isStreaming("c1"));
+    let held: { reqId?: string } | null = null;
+    daemon.on("abort", (cmd) => { held = cmd; });
+    const p = app.abort("c1");
+    await until(() => held !== null);
+    expect(app.turns.stopping.value).toBe("c1");
+    await app.abort("c1");
+    expect(app.ui.toasts.value.at(-1)?.text).toBe(TURN_TEXT.stopping);
+    expect(daemon.received.filter((c) => c.type === "abort")).toHaveLength(1);
+    daemon.push({ type: "streaming_stopped", convId: "c1" } as Event);
+    await p;
+    expect(app.turns.stopping.value).toBeNull();
+    expect(held).toMatchObject({ expectedStartedAt: 77 });
+  });
+
+  test("rewind eligibility: fingerprint, compaction lock, missing image bytes, streaming", async () => {
+    const entries = [USER("one", 10), AI("a", 11), USER("locked", 20, { contextCheckpoint: { contextTokens: 1, editable: false } }), AI("b", 21),
+      USER("pic", 30, { images: [{ mediaType: "image/png", base64: "", sizeBytes: 9, imageId: "i1" }] }), AI("c", 31), USER("nofp", 40, { unwindFingerprint: undefined })];
+    const { app } = await ready({ entries });
+    const users = app.transcripts.peek("c1")!.current.messages.filter((m): m is UserMsg => m.kind === "user");
+    expect(app.turns.canRewind("c1", users[0]!)).toEqual({ ok: true, userMessageIndex: 0 });
+    expect(app.turns.canRewind("c1", users[1]!).ok).toBe(false);
+    expect(app.turns.canRewind("c1", users[2]!)).toEqual({ ok: false, reason: TURN_TEXT.imagesMissing });
+    expect(app.turns.canRewind("c1", users[3]!).ok).toBe(false);
+  });
+
+  test("rewind: draft + images flushed before unwind; stream events suppressed; submit refused; suffix cut", async () => {
+    const entries = [USER("first", 10), AI("a", 11), USER("second", 20, { images: [IMG] }), AI("b", 21)];
+    const { app, bridge, daemon } = await ready({ entries, extra: { historyStartUserIndex: 4, historyStartIndex: 8, historyTotalEntries: 12 } });
+    const store = app.transcripts.peek("c1")!;
+    const target = store.current.messages.filter((m): m is UserMsg => m.kind === "user")[1]!;
+    let held: { reqId?: string; operationId?: string } | null = null;
+    daemon.on("unwind_conversation", (cmd) => { held = cmd; });
+    app.drafts.set("c1", "half typed");
+    const p = app.turns.rewind("c1", target, "second, edited");
+    await until(() => held !== null);
+    // Durable before the irreversible command went out.
+    const setIdx = bridge.calls.findIndex((c) => c.method === "storage.setMany" && "drafts/c1" in (c.params as { entries: Record<string, string> }).entries);
+    const writeIdx = bridge.calls.findIndex((c) => c.method === "channel.write" && String((c.params as { data: string }).data).includes("unwind_conversation"));
+    expect(setIdx).toBeGreaterThanOrEqual(0);
+    expect(setIdx).toBeLessThan(writeIdx);
+    expect(JSON.parse((bridge.calls[setIdx]!.params as { entries: Record<string, string> }).entries["drafts/c1"]!).text).toBe("second, edited\nhalf typed");
+    expect(held).toMatchObject({ userMessageIndex: 5, targetFingerprint: "fp-20", expectedStartedAt: 20 });
+    expect(app.drafts.get("c1")).toBe("second, edited\nhalf typed");
+    expect(app.attachments.get("c1").map((a) => a.kind)).toEqual(["image"]);
+    // Pending: the doomed suffix's stream events are ignored and a submit is refused.
+    daemon.push({ type: "streaming_started", convId: "c1", startedAt: 99, model: "m" } as Event);
+    await tick(10);
+    expect(store.current.pending).toBeNull();
+    expect(await app.submit("now")).toBe(false);
+    expect(app.ui.toasts.value.at(-1)?.text).toBe(TURN_TEXT.rewinding);
+    daemon.reply(held!, { type: "conversation_unwound", status: "applied", operationId: held!.operationId!, convId: "c1", userMessageIndex: 5, historyTotalEntries: 10, contextTokens: 20, summary: summary("c1") } as Event);
+    await p;
+    expect(app.turns.rewinding.value).toBeNull();
+    expect(store.current.messages.map((m) => m.kind)).toEqual(["user", "assistant"]);
+    expect(store.current.contextTokens).toBe(20);
+  });
+
+  test("rewind aborts without unwinding when the draft cannot be stored", async () => {
+    const { app, bridge, daemon } = await ready({ entries: [USER("first", 10), AI("a", 11)] });
+    const target = app.transcripts.peek("c1")!.current.messages[0] as UserMsg;
+    bridge.handlers["storage.setMany"] = () => { throw "failed: disk full"; };
+    app.drafts.set("c1", "keep me");
+    await expect(app.turns.rewind("c1", target, "x")).rejects.toThrow(TURN_TEXT.draftNotSaved);
+    expect(daemon.received.some((c) => c.type === "unwind_conversation")).toBe(false);
+    expect(app.drafts.get("c1")).toBe("keep me");
+  });
+
+  test("replay/compact guards, local live tail, accepted by streaming_started", async () => {
+    const { app, daemon } = await ready({ entries: [USER("first", 10), AI("a", 11)] });
+    await expect(app.turns.replay(null)).rejects.toThrow("No active conversation to replay.");
+    daemon.on("compact_conversation", (cmd, d) => d.push({ type: "streaming_started", convId: "c1", startedAt: (cmd as { startedAt: number }).startedAt, model: "m" } as Event));
+    await app.turns.compact("c1");
+    const s = app.transcripts.peek("c1")!.current;
+    expect(s.pending).not.toBeNull();
+    expect(s.compactionStartedAt).toBe(s.pending!.metadata.startedAt);
+    await expect(app.turns.replay("c1")).rejects.toThrow("Cannot replay the conversation while it is streaming.");
+    daemon.push({ type: "streaming_stopped", convId: "c1" } as Event);
+    await until(() => !app.isStreaming("c1"));
+    daemon.on("replay_conversation", (cmd, d) => d.reply(cmd, { type: "error", convId: "c1", message: "Already streaming" } as Event));
+    await expect(app.turns.replay("c1")).rejects.toThrow("Already streaming");
+    expect(app.transcripts.peek("c1")!.current.pending).toBeNull();
+  });
+});
