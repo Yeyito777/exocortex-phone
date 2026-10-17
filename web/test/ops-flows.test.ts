@@ -83,10 +83,13 @@ describe("completion notifications (§16)", () => {
   });
 
   test("taps open the chat as soon as it exists (cold launch + later sidebar)", async () => {
-    const { app } = await ready({ hello: { launch: { notificationTap: { id: "n1", threadId: "c2", data: { convId: "c2" } } } } });
+    const convs = [summary("c1"), summary("c2", { title: "Other chat" })];
+    const { app } = await ready({ convs, hello: { launch: { notificationTap: { id: "n1", threadId: "c2", data: { convId: "c2" } } } } });
     await until(() => app.ui.openConvId.value === "c2" && app.ui.page.value === "chat");
     app.ops.routeTap({ convId: "c9" });
     expect(app.ui.openConvId.value).toBe("c2");
+    // The daemon now has c9: later lists include it (a list without the open chat deselects it, PAR-080).
+    convs.push(summary("c9"));
     app.client.send({ type: "ping" });
     app.handleEvent({ type: "conversation_updated", summary: summary("c9") } as Event);
     await until(() => app.ui.openConvId.value === "c9");

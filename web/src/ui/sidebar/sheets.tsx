@@ -2,8 +2,8 @@
  * Sidebar sheets: text prompts (new folder, rename), the conversation rename
  * sheet (title, emoji marks, generate title), the move picker, the folder
  * inspector (name, pin, mute, subfolder, instructions, delete) and delete
- * confirmations. All open through the shared overlay (`openSheet`); the
- * `.sbs` root makes the sheet follow the keyboard (sidebar.css).
+ * confirmations. All open through the shared overlay (`openSheet`), whose
+ * sheets ride above the keyboard.
  */
 import type { ComponentChildren } from "preact";
 import { useEffect, useMemo, useRef, useState } from "preact/hooks";

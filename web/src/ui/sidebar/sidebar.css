@@ -315,12 +315,6 @@
 @keyframes pill-in { from { opacity: 0; transform: translate(-50%, 8px); } }
 
 /* ── sheets (sheets.tsx) ─────────────────────────────────────────── */
-/* Sidebar sheets sit on the keyboard (the web view is never moved for it). */
-.sheet:has(> .sheet-body > .sbs) {
-  bottom: var(--kb);
-  max-height: calc(100% - var(--kb) - var(--sat) - 8px);
-  transition: transform 0.28s var(--ease-out), bottom var(--kb-duration) var(--kb-curve);
-}
 .sbs { display: flex; flex-direction: column; padding: 0 0 4px; }
 .sbs-prompt { padding: 4px 16px 6px; gap: 10px; }
 .sbs-input {
