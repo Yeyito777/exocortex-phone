@@ -20,7 +20,7 @@ enum SSHConfiguration {
 
     /// Keepalive cadence while connected. A probe unanswered for
     /// `keepaliveTimeout` drops the connection: dead links are found ≤ ~10 s.
-    static let keepaliveInterval = 5.0
+    static let keepaliveInterval = 4.0
     static let keepaliveTimeout = 5.0
     /// Shorter deadline for the probe right after foreground / path changes.
     static let quickProbeTimeout = 3.0

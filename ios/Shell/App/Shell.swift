@@ -216,6 +216,7 @@ final class Shell {
     func appStateChanged(_ state: String) {
         guard state != appState else { return }
         appState = state
+        log.info("app state \(state, privacy: .public)")
         events.emit("app.state", ["state": .string(state)])
         switch state {
         case "active":

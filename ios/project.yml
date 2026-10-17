@@ -66,12 +66,31 @@ targets:
       - name: Embed web bundle
         script: '"${SRCROOT}/BuildScripts/embed-web-bundle.sh"'
         basedOnDependencyAnalysis: false
+  # Drives the bridge harness in the simulator (build with EXO_EMBED_HARNESS=1).
+  ShellUITests:
+    type: bundle.ui-testing
+    platform: iOS
+    sources:
+      - path: UITests
+    dependencies:
+      - target: Exocortex
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: dev.yeyito.exocortex-phone.uitests
+        GENERATE_INFOPLIST_FILE: YES
+        TEST_TARGET_NAME: Exocortex
+        TARGETED_DEVICE_FAMILY: "1"
 schemes:
   Exocortex:
     build:
       targets:
         Exocortex: all
+        ShellUITests: [test]
     run:
       config: Debug
+    test:
+      config: Debug
+      targets:
+        - ShellUITests
     archive:
       config: Release

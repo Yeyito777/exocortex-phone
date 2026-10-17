@@ -293,7 +293,7 @@ final class SSHConnection {
     /// Round-trips a harmless global request (cancel-tcpip-forward for a
     /// forward that does not exist; sshd answers REQUEST_FAILURE without
     /// side effects). Any reply proves the link; silence drops it.
-    func probe(timeout: Double) async {
+    func probe(timeout: Double, reason: String = "Keepalive timed out") async {
         guard let session, !probeInFlight else { return }
         probeInFlight = true
         probeToken &+= 1
@@ -321,7 +321,7 @@ final class SSHConnection {
         }
         guard generation == self.generation, token == probeToken else { return }
         probeInFlight = false
-        if !alive { reconnectNow(reason: "Keepalive timed out") }
+        if !alive { reconnectNow(reason: reason) }
     }
 
     /// Foreground: reconnect immediately if down, otherwise verify the link.
@@ -330,7 +330,7 @@ final class SSHConnection {
         if isConnected {
             probeToken &+= 1
             probeInFlight = false
-            Task { await probe(timeout: SSHConfiguration.quickProbeTimeout) }
+            Task { await probe(timeout: SSHConfiguration.quickProbeTimeout, reason: "No answer right after foreground") }
         } else if phase != .connecting {
             connect()
         }
@@ -341,7 +341,7 @@ final class SSHConnection {
     func networkPathChanged(satisfied: Bool) {
         guard !userDisconnected else { return }
         if isConnected {
-            Task { await probe(timeout: SSHConfiguration.quickProbeTimeout) }
+            Task { await probe(timeout: SSHConfiguration.quickProbeTimeout, reason: "No answer after network change") }
         } else if satisfied, phase != .connecting {
             connect()
         }

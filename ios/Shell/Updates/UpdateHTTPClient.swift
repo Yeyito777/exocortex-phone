@@ -1,4 +1,5 @@
 import Foundation
+import Network
 
 /// Minimal HTTP/1.1 client for the update server on whale, one request per
 /// SSH direct-tcpip channel to 127.0.0.1:46283. The server always sends
@@ -6,7 +7,7 @@ import Foundation
 /// everything until the channel closes.
 @MainActor
 struct UpdateHTTPClient {
-    static let port = 46_283
+    nonisolated static let port = 46_283
 
     struct Response: Sendable {
         let status: Int
@@ -31,15 +32,13 @@ struct UpdateHTTPClient {
 
     func request(_ method: String, _ path: String, body: Data?, timeout: Double, maxBytes: Int) async throws -> Response {
         let collector = HTTPResponseCollector(maxBytes: maxBytes)
-        let channelId = try await ssh.openChannel(port: Self.port, owner: .shell) { _ in collector }
-        var head = "\(method) \(path) HTTP/1.1\r\nHost: 127.0.0.1:\(Self.port)\r\nConnection: close\r\nUser-Agent: exocortex-shell\r\n"
-        if let body {
-            head += "Content-Type: application/json\r\nContent-Length: \(body.count)\r\n"
+        #if targetEnvironment(simulator)
+        if let port = Self.simulatorDirectPort {
+            return try await directRequest(method, path, body: body, port: port, collector: collector, timeout: timeout)
         }
-        head += "\r\n"
-        var payload = Data(head.utf8)
-        if let body { payload.append(body) }
-        let request = payload
+        #endif
+        let channelId = try await ssh.openChannel(port: Self.port, owner: .shell) { _ in collector }
+        let request = Self.requestBytes(method, path, body: body)
         do {
             try await ssh.write(channelId: channelId) { request }
         } catch {
@@ -61,6 +60,42 @@ struct UpdateHTTPClient {
         ssh.closeChannel(channelId)
         return try Self.parse(raw)
     }
+
+    nonisolated static func requestBytes(_ method: String, _ path: String, body: Data?) -> Data {
+        var head = "\(method) \(path) HTTP/1.1\r\nHost: 127.0.0.1:\(port)\r\nConnection: close\r\nUser-Agent: exocortex-shell\r\n"
+        if let body {
+            head += "Content-Type: application/json\r\nContent-Length: \(body.count)\r\n"
+        }
+        head += "\r\n"
+        var payload = Data(head.utf8)
+        if let body { payload.append(body) }
+        return payload
+    }
+
+    #if targetEnvironment(simulator)
+    /// Simulator-only test hook: `EXO_UPDATES_DIRECT_PORT=<port>` sends update
+    /// requests over plain TCP to 127.0.0.1:<port> on the Mac (a local copy
+    /// of server/ with a scratch state dir) instead of whale. Never compiled
+    /// into device builds.
+    static let simulatorDirectPort: UInt16? = ProcessInfo.processInfo.environment["EXO_UPDATES_DIRECT_PORT"].flatMap { UInt16($0) }
+
+    private func directRequest(_ method: String, _ path: String, body: Data?, port: UInt16,
+                               collector: HTTPResponseCollector, timeout: Double) async throws -> Response {
+        let connection = NWConnection(host: "127.0.0.1", port: NWEndpoint.Port(rawValue: port)!, using: .tcp)
+        @Sendable func receive() {
+            connection.receive(minimumIncompleteLength: 1, maximumLength: 1 << 20) { data, _, complete, error in
+                if let data, !data.isEmpty { collector.received(data) { _ in } }
+                if complete || error != nil { collector.closed(error: error.map { "\($0)" }) } else { receive() }
+            }
+        }
+        connection.start(queue: .global())
+        connection.send(content: Self.requestBytes(method, path, body: body), completion: .contentProcessed { _ in })
+        receive()
+        defer { connection.cancel() }
+        let raw = try await withDeadline(timeout, "\(method) \(path)") { try await collector.response() }
+        return try Self.parse(raw)
+    }
+    #endif
 
     nonisolated static func parse(_ raw: Data) throws -> Response {
         guard let separator = raw.range(of: Data("\r\n\r\n".utf8)) else {

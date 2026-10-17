@@ -46,8 +46,14 @@ window.__exoNative = {
   dispatch(events) {
     for (const e of events) {
       try { record(e); } catch (_) {}
+      if (!["channel.lines", "channel.data", "audio.level"].includes(e.type)) log("info", "HARNESS event " + e.type, e);
       for (const l of listeners) { try { l(e); } catch (err) { console.error(err); } }
       if (e.type === "keyboard") onKeyboard(e);
+      if (e.type === "url.open") onURL(e.url);
+      if (e.type === "updates.staged" && e.applyImmediately) {
+        log("info", "HARNESS applying immediately " + e.version);
+        exo("updates.apply").catch((err) => log("warn", "HARNESS apply failed " + err));
+      }
       if (e.type === "audio.level") $("summary").dataset.level = String(e.level);
     }
   },
@@ -255,6 +261,7 @@ const CONTROLS = {
     "connect": () => exo("ssh.connect"),
     "disconnect": () => exo("ssh.disconnect"),
     "identity": () => exo("identity.get"),
+    "hold 46281": async () => (await exo("channel.open", { port: 46281 })).channelId,
   },
   "notifications": {
     "status": () => exo("notifications.status"),
@@ -326,6 +333,18 @@ function renderControls() {
   $("send").onclick = () => { record({ type: "echo", text: $("input").value }); $("input").value = ""; };
 }
 
+// Drive any control from outside, e.g.
+//   xcrun simctl openurl booted 'exocortex://harness/run?g=updates&a=rollback'
+async function onURL(url) {
+  const u = new URL(url);
+  if (u.host !== "harness") return;
+  const group = u.searchParams.get("g"), action = u.searchParams.get("a");
+  const fn = CONTROLS[group] && CONTROLS[group][action];
+  if (!fn) return log("warn", `HARNESS URL unknown control ${group}/${action}`);
+  try { log("info", `HARNESS URL ${group}/${action} ok`, { value: await fn() }); }
+  catch (err) { log("warn", `HARNESS URL ${group}/${action} failed`, { error: String(err && err.message ? err.message : err) }); }
+}
+
 // ---------------------------------------------------------------- boot
 
 (async () => {
@@ -345,5 +364,6 @@ function renderControls() {
     `launch ${JSON.stringify(hello.launch)}`;
   $("methods").textContent = hello.methods.join("  ");
   log("info", "HARNESS hello", { bundle: hello.bundle, launch: hello.launch, methods: hello.methods.length });
+  if (hello.launch.url) onURL(hello.launch.url);
   selfTest();
 })();
