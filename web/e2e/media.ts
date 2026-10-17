@@ -149,7 +149,7 @@ await check("voice: mic → recording strip with live waveform, pause/resume, ca
   const clock = await p.locator(".voice-clock").textContent();
   assert(/0:0[1-2]/.test(clock ?? ""), `clock ${clock}`);
   const h = await p.locator(".composer").evaluate((el) => el.getBoundingClientRect().height);
-  assert(Math.abs(h - 50) < 3, `island height while recording ${h}`);
+  assert(h >= 50 && h <= 54, `island height while recording ${h}`);
   await themed("05-recording");
   await p.locator('[aria-label="Pause recording"]').click();
   await p.waitForSelector(".voice-strip.phase-paused");

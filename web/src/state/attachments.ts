@@ -208,7 +208,7 @@ export function fromMediaFile(file: MediaFile, name = file.name): ComposerAttach
 
 export type ImportSource = "photos" | "camera" | "files" | "paste";
 
-interface Saved { v: 1; items: ComposerAttachment[] }
+interface Saved { v: 1; draftId?: string; items: ComposerAttachment[] }
 
 export class AttachmentStore {
   private readonly lists = new Map<string, Signal<readonly ComposerAttachment[]>>();
@@ -225,7 +225,7 @@ export class AttachmentStore {
       for (const [key, value] of Object.entries(values)) {
         const saved = value as Partial<Saved>;
         if (saved?.v !== 1 || !Array.isArray(saved.items)) continue;
-        const s = this.signalFor(key.slice("attachments/".length));
+        const s = this.signalFor(saved.draftId ?? key.slice("attachments/".length));
         const ids = new Set(s.value.map((a) => a.id));
         s.value = [...saved.items.filter((a) => !ids.has(a.id)), ...s.value].slice(0, MAX_ATTACHMENTS);
       }
@@ -296,7 +296,7 @@ export class AttachmentStore {
   /** Persisted JSON value for `attachments/<id>` (null = remove). Exposed for protected flushes (rewind). */
   snapshot(draftId: string): Saved | null {
     const items = this.get(draftId);
-    return items.length ? { v: 1, items: [...items] } : null;
+    return items.length ? { v: 1, draftId, items: [...items] } : null;
   }
 
   storageKey(draftId: string): string {

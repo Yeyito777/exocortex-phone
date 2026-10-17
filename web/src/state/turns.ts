@@ -15,7 +15,7 @@ import { uuid } from "../util/id";
 import type { App } from "./app";
 import { fromImageAttachments, splitEnvelopes, type ComposerAttachment } from "./attachments";
 import type { UserMsg } from "./transcript/model";
-import { keySegment } from "./persist";
+import { storageId } from "./drafts";
 
 export const STOP_TIMEOUT_MS = 12_000;
 export const UNWIND_TIMEOUT_MS = 30_000;
@@ -66,6 +66,8 @@ export class TurnOps {
         { type: "abort", convId, ...(pending ? { expectedStartedAt: pending.metadata.startedAt } : {}), reason: "user" },
         {
           timeoutMs: STOP_TIMEOUT_MS,
+          // Stop never waits for readiness (PAR-020/264): it goes out on whatever channel exists.
+          waitForReady: false,
           accept: (e) => e.type === "ack",
           resolveOn: (e) => (e.type === "message_complete" || e.type === "streaming_stopped") && e.convId === convId,
         },
@@ -142,7 +144,7 @@ export class TurnOps {
     try {
       const text = this.app.drafts.get(draftId);
       const snap = this.app.attachments.snapshot(draftId);
-      const entries: Record<string, string> = { [`drafts/${keySegment(draftId)}`]: JSON.stringify({ text, updatedAt: Date.now() }) };
+      const entries: Record<string, string> = { [`drafts/${storageId(draftId)}`]: JSON.stringify({ text, updatedAt: Date.now() }) };
       if (snap) entries[this.app.attachments.storageKey(draftId)] = JSON.stringify(snap);
       await this.app.bridge.call("storage.setMany", { entries });
     } catch {

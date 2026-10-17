@@ -177,10 +177,10 @@ Navigate with `app.setPage()` / `app.openConversation()`.
   sidebar semantics, Markdown.
 * Record new fixtures: `bun e2e/record-fixture.ts <name> "<prompt>"` (creates a
   cheap conversation in `phone-app-test`).
-* `bun run e2e` — WebKit iPhone 13 (390×844 @3x, touch) through the dev bridge:
+* `bun run e2e` — WebKit with Playwright's iPhone 13 profile (390×664 CSS viewport — Safari chrome excluded; the shell's web view is the full 390×844 — @3x, touch) through the dev bridge:
   sidebar, open chat, history paging with zero anchor drift, live streaming
   with a main-thread lag probe, SSH drop (`--reconnect`), new chat, hot update
-  landing in place, themes. Screenshots in `.artifacts/`.
+  landing in place, composer geometry + caret (16 lines), themes. Screenshots in `.artifacts/`.
   `bun e2e/tour.ts` takes a screenshot tour; `bun e2e/montage.ts out.png a.png b.png`
   makes a contact sheet.
 

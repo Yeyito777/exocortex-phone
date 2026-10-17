@@ -34,6 +34,7 @@ import { UpdatesStore } from "./updates";
 import { VoiceStore } from "./voice";
 import { applyTheme } from "../theme/apply";
 import { findCommand } from "../commands/registry";
+import { loadHighlight, loadKatex } from "../markdown/lazy";
 
 const OLDER_PAGE_TURNS = 15;
 const INITIAL_BACKFILL_TURNS = 10;
@@ -80,7 +81,7 @@ export class App {
       },
     });
     this.settings = new SettingsStore(this.persist);
-    this.drafts = new DraftStore(this.persist);
+    this.drafts = new DraftStore(this.persist, bridge);
     this.ui = new UiStore(this.persist, () => [...this.sidebar.expanded.value]);
     this.transcripts = new Transcripts(this.persist);
     this.images = new ImageStore(this.client);
@@ -174,7 +175,14 @@ export class App {
     );
     void this.bridge.call("ssh.status").then((s) => { this.ssh.value = s; }, () => {});
     void this.bridge.call("identity.get").then((id) => { this.identity.value = id; }, () => {});
-    void this.drafts.load();
+    void this.drafts.load().then(() => {
+      if (this.drafts.loadState.peek() === "failed") this.ui.toast("Saved drafts could not be read. Retry in Settings when this iPhone is unlocked.", "warning", 6000);
+    });
+    if (typeof window !== "undefined") {
+      const onHide = () => void this.flush();
+      window.addEventListener("pagehide", onHide);
+      this.disposers.push(() => window.removeEventListener("pagehide", onHide));
+    }
     void this.attachments.load();
     void this.voice.load();
     this.client.start();
@@ -182,6 +190,8 @@ export class App {
     const tap = this.hello.launch.notificationTap;
     if (tap) this.onNotificationTap(tap.data, tap.threadId);
     if (this.hello.launch.url) this.openURL(this.hello.launch.url);
+    // Prefetch the lazy renderers so math/code never flash as raw text on first sight (PAR-155).
+    setTimeout(() => { void loadKatex().catch(() => {}); void loadHighlight().catch(() => {}); }, 1200);
     // Warm the rest of the transcript cache in the background.
     setTimeout(() => void this.transcripts.loadCacheIndex().then((ids) => this.transcripts.hydrateFromCache(ids.filter((id) => !this.transcripts.peek(id)))), 1500);
   }
@@ -210,7 +220,7 @@ export class App {
   }
 
   isIdle(): boolean {
-    if (this.ui.touching.value || this.ui.sheetOpen.value || this.ui.composerFocused.value) return false;
+    if (this.ui.touching.value || this.ui.paging.value || this.ui.sheetOpen.value || this.ui.composerFocused.value) return false;
     if (this.voice.busy || this.voice.jobs.peek().size || this.turns.rewinding.peek()) return false;
     const draftId = this.currentDraftId();
     if (this.drafts.get(draftId).trim()) return false;

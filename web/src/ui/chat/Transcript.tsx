@@ -13,7 +13,7 @@
  * - jump-to-latest stops momentum and pins to the tail at once.
  */
 import { DEBUG, dlog } from "../../util/debug";
-import type { ReadonlySignal } from "@preact/signals";
+import { computed, type ReadonlySignal } from "@preact/signals";
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "preact/hooks";
 import type { MessageMetadata, QueuedMessageInfo } from "../../daemon/types";
 import type { Msg, PendingAI } from "../../state/transcript/model";
@@ -26,20 +26,25 @@ import { orderQueued, QueuedRow } from "../turns/QueuedRow";
 const FOLLOW_SLACK = 32;
 const JUMP_THRESHOLD = 120;
 
-/** Re-render at most once per animation frame for a fast-changing signal. */
-function useRafSignal<T>(sig: ReadonlySignal<T>): T {
+/**
+ * Re-render at most once per animation frame for a fast-changing signal, and
+ * not at all while `paused` (offscreen / mid-swipe): one update on resume.
+ */
+function useRafSignal<T>(sig: ReadonlySignal<T>, paused: ReadonlySignal<boolean>): T {
   const [value, setValue] = useState(() => sig.peek());
   useEffect(() => {
     let raf = 0;
-    const unsub = sig.subscribe(() => {
-      if (raf) return;
+    const schedule = () => {
+      if (raf || paused.peek()) return;
       raf = requestAnimationFrame(() => {
         raf = 0;
-        setValue(sig.peek());
+        if (!paused.peek()) setValue(sig.peek());
       });
-    });
-    return () => { unsub(); if (raf) cancelAnimationFrame(raf); };
-  }, [sig]);
+    };
+    const unsub = sig.subscribe(schedule);
+    const unsubPaused = paused.subscribe((p) => { if (!p) schedule(); });
+    return () => { unsub(); unsubPaused(); if (raf) cancelAnimationFrame(raf); };
+  }, [sig, paused]);
   return value;
 }
 
@@ -96,7 +101,8 @@ export function Transcript({ store }: { store: TranscriptStore }) {
   const [placed, setPlaced] = useState(false);
 
   const state = store.state.value!;
-  const throttledPending = useRafSignal(store.pending);
+  const paused = useMemo(() => computed(() => app.ui.page.value !== "chat" || app.ui.paging.value), []);
+  const throttledPending = useRafSignal(store.pending, paused);
   // The throttled tail can lag the store by a frame: never render it next to its own completed message.
   const pending = throttledPending && store.pending.value && !state.messages.some((m) => m.key === throttledPending.key) ? throttledPending : null;
   const queued: QueuedMessageInfo[] = app.sidebar.queueByConv.value.get(store.convId) ?? [];
@@ -288,7 +294,7 @@ export function Transcript({ store }: { store: TranscriptStore }) {
       <div class={`transcript${placed ? " placed" : ""}`} ref={scroller} onScroll={onScroll} onClick={onClick}>
         <div class="transcript-content" ref={content}>
           <div class="history-edge" data-key="__edge">
-            {loadingOlder ? <span class="spinner" /> : olderError ? (
+            {loadingOlder ? <span class="edge-loading"><span class="spinner" /><span class="meta">Loading earlier…</span></span> : olderError ? (
               <button class="text-btn small" onClick={() => app.loadOlder(store.convId)}>Earlier history failed · Retry</button>
             ) : hasOlder ? <span class="meta">·</span> : state.loaded && rows.length ? <span class="meta edge-label">Beginning of conversation</span> : null}
           </div>
