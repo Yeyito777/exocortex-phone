@@ -370,7 +370,7 @@ export class AttachmentStore {
 function bridgeErrorText(msg: string, source: ImportSource): string {
   const body = msg.replace(/^[a-z_]+:\s*/, "");
   if (/^denied/.test(msg)) return source === "camera" ? "Camera access is denied. Allow it in Settings." : `${body || "Access denied"}.`;
-  if (/larger than 20 MB|too large/i.test(body)) return ATTACH_ERRORS.tooLarge;
+  if (/larger than \d+ MB|too large/i.test(body)) return ATTACH_ERRORS.tooLarge;
   if (/^unavailable/.test(msg)) return source === "camera" ? "No camera is available on this device." : body || "Not available on this device.";
   if (/could not be decoded/i.test(body)) return ATTACH_ERRORS.invalidImage;
   return body || "The attachment could not be added.";
