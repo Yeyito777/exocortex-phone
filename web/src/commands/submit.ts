@@ -10,9 +10,8 @@
  * restore) the typed text. Unknown commands are never sent to the model.
  */
 import type { ImageAttachment, QueueTiming, QueueWaitTarget } from "../daemon/types";
-import type { App } from "../state/app";
-import { uuid } from "../util/id";
-import { newConversationId } from "../util/id";
+import type { App, SendOrigin } from "../state/app";
+import { newConversationId, uuid } from "../util/id";
 import { QUEUEABLE } from "./builtin/conversation";
 import { NOT_ON_PHONE } from "./builtin/info";
 import { slashEnv, type CommandScope } from "./env";
@@ -27,6 +26,11 @@ export interface SubmitOptions {
   images?: ImageAttachment[];
   /** Attachments of any kind in the draft (commands cannot carry them). */
   attachmentCount?: number;
+  /**
+   * Override the final delivery (new chat / send / queue), e.g. to add
+   * attachments. `origin` carries the draft id and the text to restore on failure.
+   */
+  deliver?: (convId: string | null, body: string, timing: QueueTiming | undefined, images: ImageAttachment[] | undefined, origin: SendOrigin) => Promise<boolean>;
 }
 
 const INLINE_NAMES = new Set(INLINE_COMMANDS.map((c) => c.name));
@@ -40,6 +44,7 @@ export async function submitPrompt(app: App, text: string, opts: SubmitOptions =
   const images = opts.images?.length ? opts.images : undefined;
   if (!text.trim() && !images) return false;
   app.composer.setError(scope.draftId, null);
+  app.composer.dismissNotice(scope.draftId);
   const fail = (message: string): false => {
     app.composer.setError(scope.draftId, message);
     app.haptic("rigid");
@@ -133,7 +138,8 @@ function restore(app: App, draftId: string, text: string): void {
 /** New chat, direct send, or (while streaming) a timed queue entry. */
 async function deliver(app: App, scope: CommandScope, body: string, original: string, opts: SubmitOptions): Promise<boolean> {
   const images = opts.images?.length ? opts.images : undefined;
-  const send = { restoreText: original, draftId: scope.draftId };
+  const send: SendOrigin = { restoreText: original, draftId: scope.draftId };
+  if (opts.deliver) return opts.deliver(scope.convId, body, opts.timing, images, send);
   if (!scope.convId) return app.newConversation(body, app.ui.newChatFolderId.value, images, send);
   if (app.isStreaming(scope.convId)) return app.queueMessage(scope.convId, body, opts.timing ?? "message-end", images, send);
   return app.sendMessage(scope.convId, body, images, send);

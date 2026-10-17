@@ -32,13 +32,16 @@ export function showNotice(
   const level = opts.level ?? "info";
   const long = opts.reader ?? text.split("\n").length > READER_LINES;
   const store = scope.convId ? app.transcripts.peek(scope.convId) : undefined;
-  if (store && scope.convId) {
+  if (opts.reader && presentReader) {
+    // Reference output (/help, /system, /model listings) reads best in the full reader only.
+  } else if (store && scope.convId) {
     // Negative stream sequence: local and unique, so repeated results never dedupe.
     store.dispatch({
       type: "system_message", convId: scope.convId, streamSeq: -(++noticeSeq), text,
       ...(level !== "info" ? { color: level } : {}),
     });
-  } else {
+  } else if (!(long && presentReader)) {
+    // A draft has no transcript: short results show above the composer, long ones only in the reader.
     app.composer.addNotice(scope.draftId, text, level);
   }
   if (long && presentReader) presentReader(opts.title ?? "Result", text);

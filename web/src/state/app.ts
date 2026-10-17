@@ -33,6 +33,7 @@ import "../commands/builtin";
 import { submitPrompt, type SubmitOptions } from "../commands/submit";
 import { ComposerStore } from "./composer";
 import { GenerationStore } from "./generation";
+import { PathCompletionStore } from "./paths";
 
 const OLDER_PAGE_TURNS = 15;
 const INITIAL_BACKFILL_TURNS = 10;
@@ -65,6 +66,8 @@ export class App {
   readonly generation: GenerationStore;
   /** Composer errors, draft notices, in-flight submissions (§9). */
   readonly composer = new ComposerStore();
+  /** Remote path completion cache (list_path_directory). */
+  readonly paths: PathCompletionStore;
   readonly ssh = signal<SSHState | null>(null);
   readonly appState = signal<"active" | "inactive" | "background">("active");
   readonly identity = signal<{ publicKey: string; fingerprint: string } | null>(null);
@@ -90,6 +93,7 @@ export class App {
       return s ? { provider: s.provider, model: s.model, effort: s.effort, fastMode: s.fastMode } : null;
     });
     this.generation.onSummaryPatch = (id, patch) => this.sidebar.patch(id, patch);
+    this.paths = new PathCompletionStore(this.client);
     this.updates = new UpdatesStore(bridge, {
       isIdle: () => this.isIdle(),
       isSafe: () => !this.ui.touching.value && !this.ui.sheetOpen.value && Date.now() - this.lastTypedAt > 2500,

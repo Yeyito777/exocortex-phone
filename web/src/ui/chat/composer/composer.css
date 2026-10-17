@@ -1,0 +1,251 @@
+/* Composer island, editor, picker, error label (PAR-179..187, 198..210). */
+
+/* TUI `theme.command`: valid commands/macros in the prompt (tui/src/themes/*.ts). */
+:root { --composer-command: #aed6fe; }
+:root[data-theme="cerberus"] { --composer-command: #ef9a9a; }
+:root[data-theme="tonikawa"] { --composer-command: #f0afc9; }
+
+.composer-wrap {
+  flex: none;
+  position: relative;
+  padding: 6px 12px calc(max(var(--sab) - var(--kb), 0px) + 8px);
+  background: linear-gradient(to bottom, transparent, var(--app-background) 30%);
+}
+
+/* The island: same geometry focused or not; content sets its height. */
+.composer {
+  display: flex;
+  flex-direction: column;
+  min-height: 52px;
+  padding: 4px;
+  background: var(--surface-background);
+  border: var(--hair) solid color-mix(in srgb, var(--border) 45%, transparent);
+  border-radius: 26px;
+  transition: border-color 0.2s;
+}
+.composer:focus-within { border-color: color-mix(in srgb, var(--border-focused) 55%, transparent); }
+.composer-row { display: flex; align-items: flex-end; gap: 2px; min-height: 44px; }
+.composer-row.hidden { display: none; }
+
+/* Editor: a mirror and the textarea share one grid cell (the mirror sizes it). */
+.composer-grow {
+  flex: 1;
+  min-width: 0;
+  display: grid;
+  padding-left: 10px;
+  --composer-lh: 23px;
+}
+.composer-row > :not(.composer-grow):first-child + .composer-grow { padding-left: 2px; }
+.composer-mirror,
+.composer-grow textarea {
+  grid-area: 1 / 1;
+  margin: 0;
+  border: 0;
+  padding: 10.5px 0;
+  font-family: var(--font-mono);
+  font-size: 17px;
+  line-height: var(--composer-lh);
+  letter-spacing: normal;
+  font-variant-ligatures: none;
+  tab-size: 4;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  word-break: normal;
+  max-height: calc(6 * var(--composer-lh) + 21px);
+  min-height: 44px;
+}
+.composer-mirror {
+  visibility: hidden;
+  overflow: hidden;
+  pointer-events: none;
+  color: var(--text);
+}
+.composer-grow textarea {
+  width: 100%;
+  height: 100%;
+  resize: none;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  background: transparent;
+  color: var(--text);
+  caret-color: var(--accent);
+  outline: none;
+  border-radius: 0;
+  -webkit-appearance: none;
+  appearance: none;
+  -webkit-user-select: text;
+  user-select: text;
+  scrollbar-width: none;
+}
+.composer-grow textarea::-webkit-scrollbar { display: none; }
+.composer-grow textarea::placeholder { color: color-mix(in srgb, var(--text) 35%, transparent); }
+.composer-grow textarea::selection { background: color-mix(in srgb, var(--accent) 35%, transparent); }
+/* Highlight mode: the mirror paints the text, the textarea keeps caret/selection/IME. */
+.composer-grow.hl .composer-mirror { visibility: visible; }
+.composer-grow.hl textarea { color: transparent; -webkit-text-fill-color: transparent; }
+.composer-mirror .cmd { color: var(--composer-command); }
+
+/* Controls: 44pt targets around 34pt capsules. */
+.composer-actions { display: flex; align-items: flex-end; flex: none; }
+.cbtn {
+  width: 44px;
+  height: 44px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex: none;
+}
+.cbtn-face {
+  width: 34px;
+  height: 34px;
+  border-radius: 17px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  transition: transform 0.12s, background 0.2s, color 0.2s;
+}
+.cbtn:active:not(:disabled) .cbtn-face { transform: scale(0.88); }
+.cbtn svg { width: 19px; height: 19px; }
+.cbtn.send .cbtn-face { background: var(--accent); color: var(--app-background); }
+.cbtn.send.queue .cbtn-face { background: var(--warning); color: #000; }
+.cbtn.send.run { width: 52px; }
+.cbtn.send.run .cbtn-face { width: 48px; background: var(--accent); color: var(--app-background); }
+.cbtn-text { font-size: 13px; font-weight: 700; font-family: var(--font-mono); }
+.cbtn.send:disabled .cbtn-face { background: color-mix(in srgb, var(--text) 7%, transparent); color: color-mix(in srgb, var(--text) 30%, transparent); }
+.cbtn.stop .cbtn-face { color: var(--error); background: color-mix(in srgb, var(--error) 14%, transparent); }
+.cbtn.stop:disabled .cbtn-face { opacity: 0.6; }
+.cbtn .spinner { border-top-color: currentColor; }
+
+/* Error label above the island (never covered by the picker). */
+.composer-error {
+  display: flex;
+  align-items: flex-start;
+  gap: 6px;
+  padding: 0 10px 7px;
+  color: var(--error);
+  font-size: 12px;
+  line-height: 1.35;
+  -webkit-user-select: text;
+  user-select: text;
+  animation: composer-rise 0.2s var(--ease-out);
+}
+.composer-error svg { width: 13px; height: 13px; flex: none; margin-top: 1.5px; }
+@keyframes composer-rise { from { opacity: 0; transform: translateY(6px); } to { opacity: 1; transform: none; } }
+
+/* Picker: bounded, full island width, 6pt above the island (and its error label). */
+.composer-anchor { position: relative; }
+.picker {
+  position: absolute;
+  left: 0;
+  right: 0;
+  bottom: calc(100% + 6px);
+  display: flex;
+  flex-direction: column;
+  background: var(--surface-background);
+  border: var(--hair) solid color-mix(in srgb, var(--border) 70%, transparent);
+  box-shadow: 0 -10px 32px rgb(0 0 0 / 0.38);
+  z-index: 4;
+  animation: composer-rise 0.16s var(--ease-out);
+  overflow: hidden;
+}
+.picker-head {
+  flex: none;
+  display: flex;
+  align-items: center;
+  gap: 14px;
+  height: 44px;
+  padding-left: 12px;
+  font-size: 12px;
+  font-weight: 600;
+  border-bottom: var(--hair) solid color-mix(in srgb, var(--border) 40%, transparent);
+}
+.picker-tab { min-height: 44px; color: color-mix(in srgb, var(--text) 50%, transparent); }
+.picker-tab.on { color: var(--accent); }
+.picker-title { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: color-mix(in srgb, var(--text) 70%, transparent); display: flex; align-items: center; gap: 8px; }
+.picker-count { color: color-mix(in srgb, var(--text) 40%, transparent); font-weight: 500; }
+.picker-spinner { width: 12px; height: 12px; }
+.picker-close {
+  margin-left: auto;
+  width: 44px;
+  height: 44px;
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  color: color-mix(in srgb, var(--text) 60%, transparent);
+}
+.picker-close svg { width: 14px; height: 14px; }
+.picker-list { flex: 1; min-height: 0; overflow-y: auto; overscroll-behavior: contain; -webkit-overflow-scrolling: touch; }
+.picker-row {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  width: 100%;
+  min-height: 56px;
+  padding: 8px 12px;
+  text-align: left;
+  border-bottom: var(--hair) solid color-mix(in srgb, var(--border) 28%, transparent);
+}
+.picker-row:active { background: var(--selection-background); }
+.picker-row-text { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 2px; }
+.picker-name { font-size: 15px; color: var(--accent); overflow-wrap: anywhere; }
+.picker-desc { font-size: 12px; color: color-mix(in srgb, var(--text) 60%, transparent); overflow-wrap: anywhere; }
+.picker-insert { flex: none; font-size: 13px; color: color-mix(in srgb, var(--text) 35%, transparent); }
+.picker-hint {
+  padding: 10px 12px;
+  font-size: 12px;
+  line-height: 1.4;
+  white-space: pre-wrap;
+  color: color-mix(in srgb, var(--text) 60%, transparent);
+}
+.picker-hint.warning { color: var(--warning); }
+
+/* Command notices for a new chat (no transcript yet). */
+.draft-notices { display: flex; flex-direction: column; gap: 6px; padding: 0 0 8px; }
+.draft-notice {
+  display: flex;
+  align-items: flex-start;
+  gap: 4px;
+  background: color-mix(in srgb, var(--surface-background) 85%, transparent);
+  border: var(--hair) solid color-mix(in srgb, var(--border) 45%, transparent);
+  animation: composer-rise 0.2s var(--ease-out);
+}
+.draft-notice-text {
+  flex: 1;
+  min-width: 0;
+  max-height: 132px;
+  overflow: hidden;
+  padding: 9px 0 9px 12px;
+  font-size: 12.5px;
+  line-height: 1.45;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  color: color-mix(in srgb, var(--text) 82%, transparent);
+  -webkit-user-select: text;
+  user-select: text;
+}
+.draft-notice.warning .draft-notice-text { color: var(--warning); }
+.draft-notice.error .draft-notice-text { color: var(--error); }
+.draft-notice button { width: 44px; height: 44px; flex: none; display: inline-flex; align-items: center; justify-content: center; color: color-mix(in srgb, var(--text) 55%, transparent); }
+.draft-notice button svg { width: 15px; height: 15px; }
+
+/* Full-text reader for long command results. */
+.reader-text {
+  margin: 0;
+  padding: 4px 16px 16px;
+  font-family: var(--font-mono);
+  font-size: 13px;
+  line-height: 1.5;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  -webkit-user-select: text;
+  user-select: text;
+}
+.reader-actions { display: flex; gap: 8px; padding: 0 16px 8px; }
+.reader-actions button {
+  min-height: 44px;
+  padding: 0 14px;
+  border: var(--hair) solid color-mix(in srgb, var(--border) 60%, transparent);
+  font-size: 13px;
+  color: var(--accent);
+}

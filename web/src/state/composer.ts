@@ -19,6 +19,7 @@ export class ComposerStore {
   /** Draft ids with a submission in flight. */
   readonly submitting = signal<ReadonlySet<string>>(new Set());
   private seq = 0;
+  private lastNoticeAt = 0;
 
   setError(draftId: string, message: string | null): void {
     const cur = this.errors.value.get(draftId) ?? null;
@@ -34,7 +35,12 @@ export class ComposerStore {
 
   addNotice(draftId: string, text: string, level: DraftNotice["level"] = "info"): void {
     const next = new Map(this.notices.value);
-    next.set(draftId, [...(next.get(draftId) ?? []).slice(-4), { id: ++this.seq, text, level }]);
+    // A new command's results replace the previous ones (a draft has no transcript
+    // to scroll); notices of the same submission stack.
+    const now = Date.now();
+    const keep = now - this.lastNoticeAt < 1500 ? (next.get(draftId) ?? []).slice(-2) : [];
+    this.lastNoticeAt = now;
+    next.set(draftId, [...keep, { id: ++this.seq, text, level }]);
     this.notices.value = next;
   }
 
