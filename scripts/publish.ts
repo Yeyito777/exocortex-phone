@@ -192,7 +192,9 @@ class SshBackend implements Backend {
     okCodes: number[] = [0],
   ): Promise<{ code: number; stdout: string }> {
     const cmd = ["sh", "-c", shq(PRELUDE + script), "sh", shq(this.remoteDir), ...args.map(shq)].join(" ");
-    const proc = Bun.spawn([this.ssh, "-o", "BatchMode=yes", "-o", "ConnectTimeout=15", this.host, cmd], {
+    // A short-lived shared connection: a publish is ~4 round trips.
+    const sshOpts = ["BatchMode=yes", "ConnectTimeout=15", "ControlMaster=auto", "ControlPath=/tmp/exo-publish-%C", "ControlPersist=15"];
+    const proc = Bun.spawn([this.ssh, ...sshOpts.flatMap((o) => ["-o", o]), this.host, cmd], {
       stdin: stdin === undefined ? "ignore" : typeof stdin === "string" ? new Blob([stdin]) : stdin,
       stdout: "pipe",
       stderr: "pipe",

@@ -13,6 +13,22 @@ Read `docs/ARCHITECTURE.md` first, then `docs/BRIDGE.md` (native↔web contract)
   new native capability is truly needed, add it additively per `docs/BRIDGE.md`
   and feature-detect it in `web/` so older shells keep working.
 
+## Two working copies
+
+- **Mac** (`~/Desktop/exocortex-phone`): where native (`ios/`) builds and
+  installs happen. Remote `whale` = `whale:Workspace/active-development/exocortex-phone`.
+- **whale** (`~/Workspace/active-development/exocortex-phone`): where agents on
+  whale edit `web/` and publish (`cd web && bun run publish -- --notes "…"`; on
+  whale it writes the update server's state dir directly). The update server
+  (`server/`, unit `exocortex-phone-updates`) runs from this copy.
+- whale cannot reach the Mac, so all syncing is driven from the Mac:
+  `git push whale main` (the whale repo has `receive.denyCurrentBranch
+  updateInstead`, so the push updates its files; it is refused if whale has
+  uncommitted changes to the same files) and `git pull whale main`. Agents on
+  whale commit locally on whale; never push from whale.
+- After pushing `server/` changes: `ssh whale systemctl --user restart
+  exocortex-phone-updates`.
+
 ## Safety with the real daemon
 
 The dev bridge and the phone talk to the **real** Exocortex daemon on whale

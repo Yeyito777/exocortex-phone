@@ -22,13 +22,17 @@ the shell's minimal HTTP client stays trivial.
 
 | endpoint | meaning |
 |---|---|
-| `GET /v1/current` | 200 current manifest |
-| `GET /v1/wait?have=<version>&timeout=<s ≤ 55>` | long-poll: 200 manifest as soon as current ≠ `have`, else 204 at timeout |
-| `GET /v1/objects/<sha256>` | file bytes (`application/octet-stream`) |
-| `GET /v1/releases` | list of release manifests (newest first) |
-| `POST /v1/report` | JSON body, appended to `reports.jsonl` |
-| `GET /v1/reports?n=50` | newest reports |
-| `GET /v1/health` | `{ ok: true }` |
+| `GET /v1/current` | 200 current manifest (404 `{error:"no_current_release"}` if none yet) |
+| `GET /v1/wait?have=<version>&timeout=<s ≤ 55>` | long-poll: 200 manifest as soon as current ≠ `have`, else 204 at timeout. `have` may be empty/omitted; `timeout` defaults to 50 and is clamped to 0…55 |
+| `GET /v1/objects/<sha256>` | file bytes (`application/octet-stream`); 400 unless 64 lowercase hex, 404 if absent |
+| `GET /v1/releases` | JSON array of release manifests (newest first) |
+| `POST /v1/report` | JSON report object, or an array of ≤ 100 (body ≤ 64 KiB, each needs a string `event`); appended to `reports.jsonl` with a server `receivedAt`; replies `{ ok, accepted }` |
+| `GET /v1/reports?n=50` | JSON array of the newest reports, newest first (`n` ≤ 1000) |
+| `GET /v1/health` | `{ ok: true, current, waiters }` |
+
+One request per connection: the server closes the socket after each response.
+A client may half-close after sending its request and still get the reply.
+Request bodies must use `Content-Length` (`Transfer-Encoding` → 411).
 
 ### Manifest
 
@@ -53,15 +57,29 @@ bundle needs a newer native shell; older shells skip such releases and report
 
 `bun run publish` (from `web/`, implemented in `scripts/publish.ts`):
 
-1. `vite build` → `web/dist/`.
-2. Hash every file, write the manifest (`version` from UTC time + git short SHA,
-   `-dirty` suffix if the tree is dirty; `--notes`, `--apply-immediately`,
-   `--min-shell N` flags).
-3. Upload missing objects + manifest, then atomically replace `current.json`.
-   On whale this is local file I/O; elsewhere it goes over `ssh whale`.
+1. `bun run build` in `web/` → `web/dist/` (or `--dist <dir>` to publish a
+   prebuilt directory).
+2. Hash every file, write the manifest. `version` is `dist/bundle.json`'s
+   `version` when present (so the manifest and the bundle agree about what is
+   running — the web build should stamp it as UTC `YYYYMMDD.HHMMSS-<sha7>`,
+   `-dirty` if `web/` is dirty); otherwise publish generates one in that
+   format. `minShellBuild` defaults to `bundle.json`'s. Flags: `--notes`,
+   `--apply-immediately`, `--min-shell N`, `--dry-run`. Re-publishing a
+   version whose files are identical just re-points `current`; the same
+   version with different files is refused.
+3. Upload missing objects (over ssh: one tar stream, re-hashed on whale before
+   being moved into `objects/`), then write the manifest and atomically
+   replace `current.json` — only after checking every object is present.
+   On whale this is local file I/O; elsewhere it goes over `ssh whale`
+   (`--local` / `--ssh HOST` override the detection).
 4. Print the version. `--status` shows the current release and the latest
-   device reports (is the phone running it?). `--rollback <version>` re-points
-   `current`. `--list` lists releases.
+   device reports ("<device> booted <version> at <time> ✓ running current").
+   `--rollback <version>` re-points `current` (objects verified first).
+   `--list` lists releases, `--reports [n]` prints the report log; `--json`
+   for machine-readable output.
+
+Objects and releases are never deleted on the server (no GC yet; they are
+small and content-addressed).
 
 ## Shell behaviour
 
