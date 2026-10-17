@@ -4,6 +4,7 @@
  * receive the App through context (src/ui/context.ts) and never talk to the
  * bridge or daemon directly except through these actions.
  */
+import { dlog } from "../util/debug";
 import { batch, effect, signal } from "@preact/signals";
 import type { Bridge, Hello, SSHState } from "../bridge/types";
 import { DaemonClient, DaemonError, type ConnectedContext } from "../daemon/client";
@@ -188,7 +189,10 @@ export class App {
       case "conversation_loaded": {
         const store = this.transcripts.peek(e.convId);
         if (!store) return;
-        if (store.loadReqId && e.reqId && e.reqId !== store.loadReqId) return;
+        // Loads of one conversation are answered in wire order, so every answer is a
+        // fresh snapshot for this store (stores are per conversation; a chat we left
+        // cannot leak into another). Never drop one: the newer request may fail.
+        dlog("[app] conversation_loaded", e.reqId, "latest", store.loadReqId, "entries", e.entries.length);
         store.dispatch(e);
         store.loading.value = false;
         store.loadError.value = null;
@@ -306,13 +310,14 @@ export class App {
     this.bridge.send("notifications.remove", { threadId: convId });
     const store = this.transcripts.get(convId);
     if (!store.current.loaded && !store.current.fromCache) void this.transcripts.hydrateFromCache([convId]);
-    if (prev !== convId || !store.current.loaded) this.requestLoad(convId);
+    if (prev !== convId || (!store.current.loaded && !store.loading.peek())) this.requestLoad(convId);
   }
 
   /** load_conversation (implicitly subscribes). Stale answers are ignored by reqId. */
   requestLoad(convId: string, ctx?: ConnectedContext): void {
     const store = this.transcripts.get(convId);
     const reqId = this.client.newReqId("load");
+    dlog("[app] requestLoad", convId, reqId, ctx ? "handshake" : "request");
     store.loadReqId = reqId;
     store.historyReqId = null;
     store.loadingOlder.value = false;

@@ -73,6 +73,8 @@ export class DevBridge extends BaseBridge {
 
   protected async invoke(method: string, params: unknown): Promise<unknown> {
     if (method === "shell.reload" || method === "updates.apply" || method === "updates.rollback") {
+      // The server records the (fake) activation; the page reload happens here.
+      try { await this.send0(method, params); } catch { /* reload anyway */ }
       setTimeout(() => location.reload(), 30);
       return null;
     }
@@ -80,6 +82,10 @@ export class DevBridge extends BaseBridge {
       const text = (params as { text?: string } | undefined)?.text ?? "";
       try { await navigator.clipboard?.writeText(text); } catch { /* permissions */ }
     }
+    return this.send0(method, params);
+  }
+
+  private async send0(method: string, params: unknown): Promise<unknown> {
     const ws = await this.connect();
     const id = this.nextId++;
     return new Promise((resolve, reject) => {

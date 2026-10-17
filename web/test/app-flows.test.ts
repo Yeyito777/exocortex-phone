@@ -1,0 +1,217 @@
+/** FakeBridge-driven App flows: cold start from cache, send/stream/queue, failures, drafts, updates. */
+import { afterEach, describe, expect, test } from "bun:test";
+import { FakeBridge } from "../src/bridge/fake";
+import type { Event } from "../src/daemon/types";
+import { App } from "../src/state/app";
+import type { AssistantMsg } from "../src/state/transcript/model";
+import { FakeDaemon, summary } from "./fake-daemon";
+import { loadFixture, tick, until } from "./helpers";
+
+let app: App | null = null;
+afterEach(() => { app?.dispose(); app = null; });
+
+async function boot(seed: (b: FakeBridge) => void = () => {}) {
+  const bridge = new FakeBridge();
+  seed(bridge);
+  await bridge.start();
+  const daemon = new FakeDaemon(bridge);
+  app = new App(bridge);
+  return { bridge, daemon, app };
+}
+
+/** Replay a recorded fixture's daemon events for `convId` (skipping our own markers). */
+function replay(d: FakeDaemon, name: string, convId: string, startedAt: number, until?: string) {
+  const lines = loadFixture(name);
+  const send = lines.find((l) => l.type === "__local_send") as { convId: string; startedAt: number };
+  for (const l of lines) {
+    if (l.type === "__local_send" || l.type === "conversation_created" || l.type === "conversation_loaded") continue;
+    const text = JSON.stringify(l).split(send.convId).join(convId).split(String(send.startedAt)).join(String(startedAt));
+    d.push(JSON.parse(text) as Event);
+    if (until && l.type === until) break;
+  }
+}
+
+describe("cold start", () => {
+  test("sidebar + open transcript hydrate from storage before any network; then revalidate", async () => {
+    const cached = { v: 1, savedAt: Date.now(), conversations: [summary("c1", { streaming: true })], folders: [] };
+    const transcript = {
+      v: 1, savedAt: Date.now(),
+      state: {
+        convId: "c1", loaded: true, fromCache: false, pending: null, tail: [], contextTokens: 5, goal: null,
+        compactionStartedAt: null, connectionWait: null, retry: null, toolOutputsIncluded: false, needsReload: false,
+        window: { startIndex: 0, startBlockIndex: 0, startUserIndex: 0, total: 2, hasOlder: false },
+        messages: [
+          { kind: "user", key: "u:1", idx: 0, text: "hi", metadata: { startedAt: 1, endedAt: 1, model: "m", tokens: 0 } },
+          { kind: "assistant", key: "a:1", idx: 1, blocks: [{ type: "text", text: "cached answer" }], metadata: { startedAt: 1, endedAt: 2, model: "m", tokens: 3 } },
+        ],
+      },
+    };
+    const { daemon, app } = await boot((b) => {
+      b.storage.set("cache/sidebar", JSON.stringify(cached));
+      b.storage.set("ui", JSON.stringify({ page: "chat", openConvId: "c1", anchors: {}, expanded: [] }));
+      b.storage.set("cache/conv/c1", JSON.stringify(transcript));
+      b.storage.set("cache/convIndex", JSON.stringify(["c1"]));
+    });
+    await app.hydrate();
+    expect(app.ui.page.value).toBe("chat");
+    expect(app.sidebar.conversations.value.get("c1")?.title).toBe("chat c1");
+    // Live flags from a cache are never shown as current.
+    expect(app.sidebar.conversations.value.get("c1")?.streaming).toBe(false);
+    const store = app.transcripts.peek("c1")!;
+    expect(store.current.fromCache).toBe(true);
+    expect((store.current.messages[1] as AssistantMsg).blocks[0]).toEqual({ type: "text", text: "cached answer" });
+    expect(daemon.received.length).toBe(0);
+
+    daemon.on("load_conversation", (cmd, d) => d.reply(cmd, {
+      type: "conversation_loaded", convId: "c1", provider: "anthropic", model: "m", effort: "low", fastMode: false,
+      entries: [
+        { type: "user", text: "hi", metadata: { startedAt: 1, endedAt: 1, model: "m", tokens: 0 } },
+        { type: "ai", blocks: [{ type: "text", text: "fresh answer" }], metadata: { startedAt: 1, endedAt: 2, model: "m", tokens: 3 } },
+      ],
+      historyStartIndex: 0, historyTotalEntries: 2, hasOlderHistory: false, contextTokens: 7, toolOutputsIncluded: false,
+    }));
+    app.start();
+    await until(() => !store.current.fromCache);
+    // The open chat is caught up before the (large) bootstrap ping.
+    expect(daemon.types().slice(0, 3)).toEqual(["client_capabilities", "load_conversation", "ping"]);
+    expect((store.current.messages[1] as AssistantMsg).blocks[0]).toEqual({ type: "text", text: "fresh answer" });
+    expect(store.current.messages[0]!.key).toBe("u:1");
+  });
+});
+
+describe("composing", () => {
+  async function ready() {
+    const ctx = await boot();
+    await ctx.app.hydrate();
+    ctx.daemon.on("ping", (cmd, d) => {
+      d.reply(cmd, { type: "pong" });
+      d.push({ type: "conversations_list", conversations: [summary("c1")], folders: [] });
+    });
+    ctx.daemon.on("load_conversation", (cmd, d) => d.reply(cmd, {
+      type: "conversation_loaded", convId: (cmd as { convId: string }).convId, provider: "anthropic", model: "m", effort: "low", fastMode: false,
+      entries: [], historyStartIndex: 0, historyTotalEntries: 0, hasOlderHistory: false, contextTokens: null, toolOutputsIncluded: false,
+    }));
+    ctx.app.start();
+    await until(() => ctx.app.client.status.value === "ready" && ctx.app.sidebar.loaded.value);
+    ctx.app.openConversation("c1");
+    await until(() => ctx.app.transcripts.peek("c1")!.current.loaded);
+    return ctx;
+  }
+
+  test("send: optimistic echo, accepted on streaming_started, recorded stream renders, draft cleared", async () => {
+    const { app, daemon, bridge } = await ready();
+    daemon.on("send_message", (cmd, d) => replay(d, "stream-basic", "c1", (cmd as { startedAt: number }).startedAt));
+    app.drafts.set("c1", "hello whales");
+    const ok = await app.submit("hello whales");
+    expect(ok).toBe(true);
+    const store = app.transcripts.peek("c1")!;
+    await until(() => store.current.pending === null && store.current.messages.some((m) => m.kind === "assistant"));
+    const user = store.current.messages[0]!;
+    expect(user).toMatchObject({ kind: "user", text: "hello whales" });
+    expect(user).not.toHaveProperty("optimistic");
+    const a = store.current.messages.find((m) => m.kind === "assistant") as AssistantMsg;
+    expect(a.blocks.map((b) => b.type)).toEqual(["thinking", "text"]);
+    expect(app.drafts.get("c1")).toBe("");
+    await app.persist.flush();
+    expect(bridge.storage.has("drafts/c1")).toBe(false);
+  });
+
+  test("send while streaming queues with the chosen timing; queue_updated settles the shadow", async () => {
+    const { app, daemon } = await ready();
+    daemon.on("send_message", (cmd, d) => replay(d, "stream-basic", "c1", (cmd as { startedAt: number }).startedAt, "block_start"));
+    await app.submit("first");
+    const store = app.transcripts.peek("c1")!;
+    await until(() => !!store.current.pending);
+    daemon.on("queue_message", (cmd, d) => {
+      const c = cmd as { queueId: string; text: string; timing: "next-turn" };
+      d.reply(cmd, { type: "ack", convId: "c1" });
+      d.push({ type: "queue_updated", messages: [{ id: c.queueId, convId: "c1", text: c.text, timing: c.timing, source: "daemon", createdAt: 1 }], settledQueueIds: [c.queueId] });
+    });
+    const ok = await app.submit("second", { timing: "next-turn" });
+    expect(ok).toBe(true);
+    const q = daemon.received.find((c) => c.type === "queue_message") as { timing: string; text: string };
+    expect(q).toMatchObject({ timing: "next-turn", text: "second" });
+    await until(() => (app.sidebar.queueByConv.value.get("c1") ?? []).length === 1);
+  });
+
+  test("rejected send rolls back the echo and restores the draft", async () => {
+    const { app, daemon } = await ready();
+    daemon.on("send_message", (cmd, d) => d.reply(cmd, { type: "error", convId: "c1", message: "Already streaming" } as Event));
+    const ok = await app.submit("lost words");
+    expect(ok).toBe(false);
+    const store = app.transcripts.peek("c1")!;
+    expect(store.current.messages.some((m) => m.kind === "user")).toBe(false);
+    expect(store.current.pending).toBeNull();
+    expect(app.drafts.get("c1")).toBe("lost words");
+    expect(app.ui.toasts.value.at(-1)?.level).toBe("error");
+  });
+
+  test("new conversation: optimistic sidebar row + open, daemon confirms with conversation_created", async () => {
+    const { app, daemon } = await ready();
+    daemon.on("new_conversation", (cmd, d) => {
+      const c = cmd as { convId: string };
+      d.reply(cmd, { type: "conversation_created", convId: c.convId, provider: "anthropic", model: "claude-haiku-5-5", effort: "low", fastMode: false });
+    });
+    app.openConversation(null, { folderId: null });
+    const ok = await app.submit("brand new");
+    expect(ok).toBe(true);
+    const id = app.ui.openConvId.value!;
+    expect(id).toMatch(/^\d+-[0-9a-f]{6}$/);
+    const nc = daemon.received.find((c) => c.type === "new_conversation") as { convId: string; initialMessage: { text: string } };
+    expect(nc.convId).toBe(id);
+    expect(nc.initialMessage.text).toBe("brand new");
+    expect(app.sidebar.conversations.value.get(id)?.model).toBe("claude-haiku-5-5");
+  });
+
+  test("abort binds to the visible turn (expectedStartedAt)", async () => {
+    const { app, daemon } = await ready();
+    daemon.on("send_message", (cmd, d) => replay(d, "stream-basic", "c1", (cmd as { startedAt: number }).startedAt, "block_start"));
+    daemon.on("abort", (cmd, d) => d.reply(cmd, { type: "ack", convId: "c1" }));
+    await app.submit("go");
+    const store = app.transcripts.peek("c1")!;
+    await until(() => !!store.current.pending);
+    await app.abort("c1");
+    const ab = daemon.received.find((c) => c.type === "abort") as { expectedStartedAt: number };
+    expect(ab.expectedStartedAt).toBe(store.current.pending!.metadata.startedAt);
+  });
+});
+
+describe("drafts", () => {
+  test("debounced persistence; empty draft removes the key", async () => {
+    const { app, bridge } = await boot();
+    await app.hydrate();
+    app.drafts.set("c9", "typing");
+    expect(bridge.storage.has("drafts/c9")).toBe(false);
+    await tick(450);
+    expect(JSON.parse(bridge.storage.get("drafts/c9")!).text).toBe("typing");
+    app.drafts.set("c9", "");
+    await app.persist.flush();
+    expect(bridge.storage.has("drafts/c9")).toBe(false);
+  });
+
+  test("saved drafts load without clobbering text typed before the load finished", async () => {
+    const { app } = await boot((b) => b.storage.set("drafts/c2", JSON.stringify({ text: "saved", updatedAt: 1 })));
+    app.drafts.set("c2", "new");
+    await app.drafts.load();
+    expect(app.drafts.get("c2")).toBe("saved\nnew");
+  });
+});
+
+describe("hot updates", () => {
+  test("staged bundle applies at once when idle, otherwise waits behind the chip", async () => {
+    const { app, bridge } = await boot();
+    await app.hydrate();
+    app.start();
+    app.drafts.set("new", "unsent thought");
+    bridge.emit({ type: "updates.staged", version: "v2" });
+    await tick(20);
+    expect(app.updates.chipVisible.value).toBe(true);
+    expect(bridge.calls.some((c) => c.method === "updates.apply")).toBe(false);
+    app.drafts.set("new", "");
+    app.lastTypedAt = 0;
+    app.updates.maybeApply();
+    await until(() => bridge.calls.some((c) => c.method === "updates.apply"));
+    // Persisted before reloading.
+    expect(bridge.calls.findIndex((c) => c.method === "storage.setMany")).toBeLessThan(bridge.calls.findIndex((c) => c.method === "updates.apply"));
+  });
+});

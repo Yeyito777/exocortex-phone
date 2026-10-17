@@ -2,6 +2,7 @@
  * Per-conversation transcript stores (signals around the pure reducer) plus
  * the bounded on-device cache of recently opened transcripts.
  */
+import { dlog } from "../util/debug";
 import { batch, computed, signal, type ReadonlySignal } from "@preact/signals";
 import type { Event, ToolOutputsLoadedEvent } from "../daemon/types";
 import { emptyTranscript, type Msg, type TranscriptState } from "./transcript/model";
@@ -75,7 +76,10 @@ export class TranscriptStore {
   /** Bounded snapshot for the on-device cache: never a truncated response presented as complete. */
   toCache(): CachedTranscript | null {
     const s = this.current;
-    if (!s.loaded) return null;
+    if (!s.loaded) {
+      dlog("[cache] not loaded", this.convId, s.fromCache, s.messages.length);
+      return null;
+    }
     let messages = s.messages.filter((m) => !(m.kind === "user" && m.optimistic));
     const instructions = messages.find((m) => m.kind === "instructions");
     let body = messages.filter((m) => m.kind !== "instructions").slice(-CACHE_MAX_MESSAGES);

@@ -12,6 +12,7 @@
  *   scroll settles, because setting scrollTop would kill iOS momentum;
  * - jump-to-latest stops momentum and pins to the tail at once.
  */
+import { DEBUG, dlog } from "../../util/debug";
 import type { ReadonlySignal } from "@preact/signals";
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "preact/hooks";
 import type { MessageMetadata, QueuedMessageInfo } from "../../daemon/types";
@@ -143,12 +144,14 @@ export function Transcript({ store }: { store: TranscriptStore }) {
     anchor.current = key ? { key, offset: el!.getBoundingClientRect().top - top } : null;
   };
 
+  const lastSetTop = useRef<number | null>(null);
   const setScrollTop = (v: number) => {
     const sc = scroller.current;
     if (!sc) return;
     programmatic.current += 1;
     sc.scrollTop = v;
-    requestAnimationFrame(() => { programmatic.current = Math.max(0, programmatic.current - 1); });
+    lastSetTop.current = sc.scrollTop; // clamped value the resulting scroll event will report
+    requestAnimationFrame(() => requestAnimationFrame(() => { programmatic.current = Math.max(0, programmatic.current - 1); }));
   };
 
   const correct = () => {
@@ -158,6 +161,7 @@ export function Transcript({ store }: { store: TranscriptStore }) {
     if (!positioned.current) {
       positioned.current = true;
       const saved = app.ui.anchors.get(store.convId);
+      dlog("[transcript] initial", JSON.stringify(saved), ct.children.length, sc.scrollHeight, sc.clientHeight);
       if (saved && !saved.bottom && !saved.key.startsWith("__") && saved.key !== "instructions") {
         const el = ct.querySelector<HTMLElement>(`[data-key="${cssEscape(saved.key)}"]`);
         if (el) {
@@ -190,7 +194,7 @@ export function Transcript({ store }: { store: TranscriptStore }) {
   };
 
   useLayoutEffect(correct);
-  if (import.meta.env.DEV || new URLSearchParams(location.search).has("debug")) {
+  if (DEBUG) {
     (window as unknown as { __transcript?: unknown }).__transcript = { follow, anchor, positioned, programmatic, lastScrollAt };
   }
 
@@ -217,7 +221,10 @@ export function Transcript({ store }: { store: TranscriptStore }) {
     if (!sc) return;
     const top = sc.scrollTop;
     const dist = sc.scrollHeight - sc.clientHeight - top;
-    if (programmatic.current === 0) {
+    // Our own scrollTop writes (incl. clamped ones) never change follow/anchor state.
+    const ours = programmatic.current > 0 || (lastSetTop.current !== null && Math.abs(top - lastSetTop.current) < 1.5 && !app.ui.touching.peek());
+    if (!ours) lastSetTop.current = null;
+    if (!ours) {
       lastScrollAt.current = Date.now();
       if (dist <= FOLLOW_SLACK) follow.current = true;
       else if (top < lastTop.current - 1 || app.ui.touching.peek()) follow.current = false;

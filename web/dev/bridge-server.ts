@@ -272,6 +272,14 @@ async function handle(ws: ServerWebSocket<SessionData>, method: string, params: 
     case "updates.check":
       updates = { ...updates, lastCheckAt: Date.now() };
       return updates;
+    case "updates.apply":
+      if (updates.staged) updates = { current: { version: updates.staged.version, source: "downloaded", createdAt: updates.staged.createdAt }, state: "idle", shellBuild: 100 };
+      console.log("[updates] applied", updates.current.version);
+      return null;
+    case "updates.rollback":
+      updates = { current: { version: currentBundleVersion(), source: "downloaded" }, state: "idle", shellBuild: 100 };
+      console.log("[updates] rolled back to", updates.current.version);
+      return null;
     case "updates.list":
       return { bundles: [{ version: updates.current.version, source: "downloaded", createdAt: new Date().toISOString(), healthy: true, active: true }] };
     case "notifications.status":
