@@ -81,7 +81,10 @@ App root in every build (handy in Safari Web Inspector on the phone).
 | `src/daemon/types.ts` | hand-written re-exports + helpers (`EventOf<T>`, …) |
 | `src/daemon/client.ts` | `DaemonClient`: channel, handshake, `request()` (reqId, timeouts, `accept`, `resolveOn`), reconnect, liveness |
 | `src/state/app.ts` | `App` root: owns stores, routes events (`handleEvent`), user actions |
-| `src/state/sidebar.ts` | conversations/folders maps, tree rows, activity + folder aggregation, queue |
+| `src/state/sidebar.ts` | authoritative + displayed (optimistic) conversation/folder maps, tree and search rows, activity + folder aggregation, queue |
+| `src/state/sidebar-model.ts` | pure sidebar rules: titles/emoji marks, TUI activity semantics, daemon placement (move projection, pin order) |
+| `src/state/sidebar-pending.ts` | optimistic sidebar edits projected over authoritative updates until shown/answered (10 s TTL) |
+| `src/state/sidebar-actions.ts` | `App.sidebarActions`: verified sidebar mutations (pin/mark/mute/rename/clone/title, folders, moves, bulk, delete + undo/redo, folder instructions), multi-select, snackbar, reveal, deep links |
 | `src/state/transcript/model.ts` | display model (`Msg`, `PendingAI`, windows), identity keys, block helpers |
 | `src/state/transcript/reducer.ts` | pure transcript reducer (daemon events + local actions) |
 | `src/state/transcripts.ts` | per-conversation `TranscriptStore` (signals, tool outputs), LRU, on-device cache |
@@ -95,7 +98,7 @@ App root in every build (handy in Safari Web Inspector on the phone).
 | `src/markdown/` | `render.ts` (marked + math + escaping, per-block cache), `lazy.ts` (KaTeX/hljs loaders), `highlight-langs.ts` |
 | `src/theme/` | exact Whale/Cerberus/Tonikawa palettes → CSS vars, `shell.setAppearance` |
 | `src/ui/Root.tsx`, `Pager.tsx` | three pages (settings \| sidebar \| chat) on native scroll-snap, update chip, toasts |
-| `src/ui/sidebar/` | virtualised sidebar, rows, long-press actions, pull-to-refresh |
+| `src/ui/sidebar/` | `Sidebar` page, `rows.tsx`, `press.ts` (long-press timing), `interaction.ts` + `MenuHost.tsx` (anchored cut-out menu, drag-to-move/reorder, edge auto-scroll), `menus.tsx`, `sheets.tsx` (prompts, rename + marks, move picker, folder inspector), `Snackbar` (undo), 60 s clock |
 | `src/ui/chat/` | `ChatScreen` (header), `Transcript` (scroll/anchoring/paging), `messages.tsx` (rows, metadata line), `blocks.tsx` (block renderer registry + images), `Composer` (+ `composer/`: `Editor`, `Picker`, `slots.ts`, reader, settings section), `generation/` (model/effort/speed inspector), `toolstyle.ts` |
 | `src/ui/settings/` | settings page + section registry |
 | `src/ui/overlay/` | sheets (`tall` sheets lay out their own scroll + footer; sheets ride above the keyboard), action sheets, confirmations |
@@ -189,6 +192,17 @@ for a scroll area with a pinned footer). While a sheet is open `app.ui.sheetOpen
 true (hot updates wait). Long read-only text: `openReader(title, text)`
 (`src/ui/ops/common.tsx`, Copy + Share).
 
+**Mutate the sidebar.** Go through `app.sidebarActions` (never raw sidebar
+commands): it applies the daemon's placement rules optimistically, verifies the
+result (most sidebar commands are silent on failure, so each is followed by a
+same-reqId `ping` barrier) and rolls back with a toast. For a new one, add a method there built on
+`mutate(cmd, { edit: { label, expected, answeredBy }, failure })` (`expected` =
+fields per item key `c:<id>` / `f:<id>`). Open a sidebar-style
+anchored menu with `openMenu({ anchor, cutout, quick?, items })`
+(`src/ui/sidebar/interaction.ts`); open any conversation row from elsewhere with
+`app.sidebarActions.openRow(convId, { remote })` (refreshes unknown ids, refuses
+/proxy-remote rows).
+
 **Add a conversation-menu action.** `registerChatMenuActions("my-feature", (app, convId) => [{ label, detail?, icon?, run }])`
 (`src/ui/chat/menu.ts`); entries follow the built-in actions of the chat's `…` menu.
 
@@ -225,6 +239,12 @@ Async work must capture the draft id when it starts and write back to that id.
   sidebar semantics, Markdown.
 * Record new fixtures: `bun e2e/record-fixture.ts <name> "<prompt>"` (creates a
   cheap conversation in `phone-app-test`).
+* `bun e2e/sidebar.ts [--live]` — sidebar: rows, search, long-press timing
+  (lift 0.15 s / menu 0.6 s, measured in the page), cancel on movement, drag
+  preview, header menu + select mode, perf on the real sidebar, themes; `--live`
+  pins/marks/mutes, renames, creates/moves/drags/reorders, clones, deletes +
+  undoes, edits folder instructions — only inside this checkout's
+  `phone-app-test` folder. Touch gestures: `e2e/touch.ts`. Screenshots in `.artifacts/sidebar/`.
 * `bun run e2e` — WebKit with Playwright's iPhone 13 profile (390×664 CSS viewport — Safari chrome excluded; the shell's web view is the full 390×844 — @3x, touch) through the dev bridge:
   sidebar, open chat, history paging with zero anchor drift, live streaming
   with a main-thread lag probe, SSH drop (`--reconnect`), new chat, hot update

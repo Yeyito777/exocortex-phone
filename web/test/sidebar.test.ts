@@ -1,49 +1,159 @@
 import { describe, expect, test } from "bun:test";
-import type { FolderSummary, QueuedMessageInfo } from "../src/daemon/types";
+import type { ConversationTaskSummary, FolderSummary, QueuedMessageInfo } from "../src/daemon/types";
 import { conversationActivity, SidebarStore } from "../src/state/sidebar";
+import { displayTitle, folderIndicator, MARKS, pinnedSortOrder, projectMove, searchTitle, toggleMark } from "../src/state/sidebar-model";
+import { PendingEdits } from "../src/state/sidebar-pending";
 import { summary } from "./fake-daemon";
 
 const folder = (id: string, extra: Partial<FolderSummary> = {}): FolderSummary => ({ id, name: id, parentId: null, createdAt: 1, updatedAt: 1, pinned: false, sortOrder: 0, ...extra });
 const q = (convId: string, extra: Partial<QueuedMessageInfo> = {}): QueuedMessageInfo => ({ id: `q-${convId}`, convId, text: "x", timing: "message-end", source: "daemon", createdAt: 1, ...extra });
+const task = (extra: Partial<ConversationTaskSummary>): ConversationTaskSummary => ({ id: "t", kind: "chrono", title: "t", startedAt: 1000, ...extra });
+const LONG = 6 * 60_000;
 
-describe("activity (TUI semantics)", () => {
-  test("streaming > warning > unread; providerWaiting is a warning; muted notifications hide unread", () => {
+describe("activity (TUI activityindicator.ts / render.ts semantics)", () => {
+  test("streaming > warning > unread; providerWaiting is a warning; muted hides unread", () => {
     expect(conversationActivity(summary("a", { streaming: true }), [], false).kind).toBe("streaming");
     expect(conversationActivity(summary("a", { streaming: true, providerWaiting: true }), [], false).kind).toBe("warning");
     expect(conversationActivity(summary("a", { unread: true }), [], false).kind).toBe("unread");
     expect(conversationActivity(summary("a", { unread: true, notificationsMuted: true }), [], false).kind).toBe(null);
+    expect(conversationActivity(summary("a", { unread: true, muted: true }), [], false).kind).toBe(null);
+    expect(conversationActivity(summary("a", { unread: true }), [], false, true).kind).toBe(null); // muted ancestor folder
     expect(conversationActivity(summary("a", { unread: true }), [q("a", { source: "global-idle" })], false).kind).toBe("warning");
     expect(conversationActivity(summary("a"), [], true).kind).toBe("streaming");
+    // Unread is suppressed while there is model work (incl. a local optimistic send).
+    expect(conversationActivity(summary("a", { unread: true }), [], true).kind).toBe("streaming");
   });
 
-  test("chrono sleep while streaming is a warning, not streaming; badges count tasks", () => {
+  test("only a long chrono sleep inside a streaming turn is a warning; short ones still stream", () => {
+    const long = task({ id: "chrono:sleep:1", chronoMode: "sleep", dueAt: 1000 + LONG });
+    const short = task({ id: "chrono:sleep:2", chronoMode: "sleep", dueAt: 1000 + 60_000 });
+    expect(conversationActivity(summary("a", { streaming: true, tasks: [long] }), [], false).kind).toBe("warning");
+    expect(conversationActivity(summary("a", { streaming: true, tasks: [short] }), [], false).kind).toBe("streaming");
+    // A durable sleep (not streaming) is model work: warning, and unread stays hidden.
+    expect(conversationActivity(summary("a", { unread: true, tasks: [short] }), [], false).kind).toBe("warning");
+    // A wait counts as the turn's own sleep only with a chrono:wait: id.
+    expect(conversationActivity(summary("a", { unread: true, tasks: [task({ id: "other", chronoMode: "wait" })] }), [], false).kind).toBe("unread");
+    expect(conversationActivity(summary("a", { tasks: [task({ id: "chrono:wait:9", chronoMode: "wait" })] }), [], false).kind).toBe("warning");
+  });
+
+  test("badges: ◆ subagents + Agent/Workflow tasks, $ other commands, ◷ chrono except sleep/wait", () => {
     const tasks = [
-      { id: "1", kind: "chrono" as const, title: "s", startedAt: 1, chronoMode: "sleep" as const },
-      { id: "2", kind: "chrono" as const, title: "w", startedAt: 1, chronoMode: "wake" as const },
-      { id: "3", kind: "background" as const, title: "b", startedAt: 1, toolName: "Agent" },
+      task({ id: "1", chronoMode: "sleep" }),
+      task({ id: "2", chronoMode: "wake" }),
+      task({ id: "w", chronoMode: "wait" }),
+      task({ id: "3", kind: "background", toolName: "Agent" }),
+      task({ id: "4", kind: "background", toolName: "Workflow" }),
     ];
-    const a = conversationActivity(summary("a", { streaming: true, tasks, subagentCount: 2, backgroundTaskCount: 3 }), [], false);
-    expect(a.kind).toBe("warning");
-    expect(a.agents).toBe(3);
-    expect(a.commands).toBe(2);
-    expect(a.chrono).toBe(1);
+    const a = conversationActivity(summary("a", { tasks, subagentCount: 2, backgroundTaskCount: 3 }), [], false);
+    expect(a).toMatchObject({ agents: 4, commands: 1, chrono: 1 });
+  });
+});
+
+describe("titles & marks", () => {
+  test("first line, mark stripped for display, Untitled chat when blank", () => {
+    expect(displayTitle({ title: "🔥 Fix the build\nmore" })).toBe("Fix the build");
+    expect(displayTitle({ title: "  " })).toBe("Untitled chat");
+    // Search keeps marks on ASCII-led titles and strips them from emoji-led ones.
+    expect(searchTitle({ title: "🐛 crash" })).toBe("crash");
+    expect(searchTitle({ title: "a 🐛 crash" })).toBe("a 🐛 crash");
+  });
+
+  test("toggleMark sets, swaps and toggles off", () => {
+    expect(toggleMark("hello", "🔥")).toBe("🔥 hello");
+    expect(toggleMark("🔥 hello", "🐛")).toBe("🐛 hello");
+    expect(toggleMark("🔥 hello", "🔥")).toBe("hello");
+    expect(toggleMark("🔥 hello", null)).toBe("hello");
+    expect(MARKS).toHaveLength(9);
+  });
+});
+
+describe("placement (daemon moveSidebarItems mirrored)", () => {
+  const maps = (convs: ReturnType<typeof summary>[], folders: FolderSummary[] = []) => ({
+    conversations: new Map(convs.map((c) => [c.id, c])),
+    folders: new Map(folders.map((f) => [f.id, f])),
+  });
+
+  test("moving into a folder unpins and goes to the top of its unpinned section", () => {
+    const m = maps([summary("a", { pinned: true, sortOrder: 3 }), summary("b", { folderId: "f", sortOrder: -2 }), summary("c", { folderId: "f", pinned: true, sortOrder: 0 })], [folder("f")]);
+    const p = projectMove(m, [{ type: "conversation", id: "a" }], "f", undefined);
+    expect(p?.get("c:a")).toEqual({ parentId: "f", pinned: false, sortOrder: -4 });
+  });
+
+  test("a reorder lands at the midpoint between neighbours of the same pinned group", () => {
+    const m = maps([summary("a", { sortOrder: 0 }), summary("b", { sortOrder: 10 }), summary("c", { sortOrder: 20 })]);
+    const p = projectMove(m, [{ type: "conversation", id: "c" }], null, { type: "conversation", id: "b" }, { preservePinned: true });
+    expect(p?.get("c:c")).toEqual({ parentId: null, pinned: false, sortOrder: 5 });
+    const bottom = projectMove(m, [{ type: "conversation", id: "a" }], null, undefined, { preservePinned: true, placement: "bottom" });
+    expect(bottom?.get("c:a")?.sortOrder).toBe(21);
+  });
+
+  test("a folder never moves into itself or below itself", () => {
+    const m = maps([], [folder("f"), folder("g", { parentId: "f" })]);
+    expect(projectMove(m, [{ type: "folder", id: "f" }], "g", undefined)).toBeNull();
+    expect(projectMove(m, [{ type: "folder", id: "g" }], null, undefined)?.get("f:g")?.parentId).toBe(null);
+  });
+
+  test("pin → bottom of the pinned section; unpin → top of the unpinned one", () => {
+    const m = maps([summary("p1", { pinned: true, sortOrder: 4 }), summary("u1", { sortOrder: -3 }), summary("x", { sortOrder: 7 })]);
+    expect(pinnedSortOrder(m, { type: "conversation", id: "x" }, true)).toBe(5);
+    expect(pinnedSortOrder(m, { type: "conversation", id: "p1" }, false)).toBe(-4);
+  });
+});
+
+describe("pending edits", () => {
+  test("overlay until shown, then settles; TTL drops an unanswered edit", () => {
+    let now = 0;
+    const p = new PendingEdits(() => now);
+    const convs = new Map([["a", summary("a")]]);
+    const edit = p.add({ label: "a", expected: new Map([["c:a", { pinned: true, sortOrder: 0 }]]) });
+    expect(p.overlay(convs, new Map()).conversations.get("a")?.pinned).toBe(true);
+    // An unrelated authoritative list (still unpinned) does not flicker it back.
+    p.observeState(convs, new Map());
+    expect(p.overlay(convs, new Map()).conversations.get("a")?.pinned).toBe(true);
+    const pinned = new Map([["a", summary("a", { pinned: true })]]);
+    p.observeState(pinned, new Map());
+    expect(edit.acknowledged).toBe(true);
+    expect(p.overlay(pinned, new Map()).conversations).toBe(pinned);
+    p.add({ label: "a", expected: new Map([["c:a", { marked: true }]]) });
+    now = 11_000;
+    expect(p.overlay(convs, new Map()).conversations).toBe(convs);
+  });
+
+  test("removed items disappear from the displayed maps", () => {
+    const p = new PendingEdits();
+    const convs = new Map([["a", summary("a")], ["b", summary("b")]]);
+    p.add({ label: "a", expected: new Map([["c:a", { removed: true }]]) });
+    expect([...p.overlay(convs, new Map()).conversations.keys()]).toEqual(["b"]);
   });
 });
 
 describe("SidebarStore", () => {
-  test("tree: pinned first, folders nest, expanded folders show children; aggregates bubble up", () => {
+  test("tree: pinned header, nested dividers, expanded folders; aggregates bubble up", () => {
     const s = new SidebarStore();
     s.replaceAll([
       summary("root1", { sortOrder: 2 }),
       summary("pin", { pinned: true, sortOrder: 9 }),
-      summary("inner", { folderId: "f2", streaming: true }),
+      summary("inner", { folderId: "f2", streaming: true, subagentCount: 2 }),
       summary("inner2", { folderId: "f2", unread: true }),
+      summary("pinnedInner", { folderId: "f1", pinned: true }),
     ], [folder("f1", { sortOrder: 1 }), folder("f2", { parentId: "f1" })]);
     expect(s.rows.value.map((r) => r.key)).toEqual(["h:pinned", "c:pin", "d:root", "f:f1", "c:root1"]);
     s.toggleFolder("f1");
     s.toggleFolder("f2");
-    expect(s.rows.value.map((r) => r.key)).toEqual(["h:pinned", "c:pin", "d:root", "f:f1", "f:f2", "c:inner", "c:inner2", "c:root1"]);
-    expect(s.folderActivity.value.get("f1")).toEqual({ count: 2, streaming: 1, warning: false, unread: 1 });
+    expect(s.rows.value.map((r) => r.key)).toEqual(["h:pinned", "c:pin", "d:root", "f:f1", "c:pinnedInner", "d:f1", "f:f2", "c:inner", "c:inner2", "c:root1"]);
+    expect(s.folderActivity.value.get("f1")).toMatchObject({ count: 3, streaming: 1, warning: false, unread: 1, agents: 2 });
+  });
+
+  test("folder indicator: accent count > warning > unread unless muted; providerWaiting is not aggregated as a warning", () => {
+    const s = new SidebarStore();
+    s.replaceAll([summary("w", { folderId: "f", streaming: true, providerWaiting: true }), summary("u", { folderId: "f", unread: true })], [folder("f", { muted: true })]);
+    const a = s.folderActivity.value.get("f")!;
+    expect(a.warning).toBe(false);
+    expect(folderIndicator(a, true)).toEqual({ kind: "streaming", count: 1 });
+    expect(folderIndicator({ ...a, streaming: 0 }, true)).toBeNull();
+    expect(folderIndicator({ ...a, streaming: 0 }, false)).toEqual({ kind: "unread" });
+    // The conversation inside a muted folder is effectively muted.
+    expect(s.activity.value.get("u")?.kind).toBe(null);
   });
 
   test("sidebar_state_patched upserts/removes; reordered patches sortOrder; identical lists keep identity", () => {
@@ -59,11 +169,43 @@ describe("SidebarStore", () => {
     expect(s.conversations.value.get("b")?.sortOrder).toBe(-5);
   });
 
-  test("search matches titles, newest first", () => {
+  test("search: titles (marks stripped) and folder names across folders, flat, pinned first then sortOrder", () => {
     const s = new SidebarStore();
-    s.replaceAll([summary("a", { title: "Whale facts", updatedAt: 1 }), summary("b", { title: "whale songs", updatedAt: 5 }), summary("c", { title: "krill" })], []);
+    s.replaceAll([
+      summary("a", { title: "Whale facts", sortOrder: 5 }),
+      summary("b", { title: "🐛 whale songs", sortOrder: 1, folderId: "f" }),
+      summary("p", { title: "whale pinned", pinned: true, sortOrder: 9 }),
+      summary("c", { title: "krill" }),
+    ], [folder("f", { name: "Whales", sortOrder: 3 })]);
     s.search.value = "WHALE";
-    expect(s.rows.value.map((r) => r.key)).toEqual(["h:search", "c:b", "c:a"]);
+    expect(s.rows.value.map((r) => r.key)).toEqual(["h:search", "c:p", "c:b", "f:f", "c:a"]);
+    expect(s.searchCount.value).toBe(4);
+    s.search.value = "🐛";
+    expect(s.searchCount.value).toBe(0);
+  });
+
+  test("an optimistic new chat survives a list that predates it; the daemon's row replaces it", () => {
+    const s = new SidebarStore();
+    s.replaceAll([summary("a")], []);
+    s.addOptimistic(summary("new", { title: "", streaming: true }));
+    s.apply({ type: "conversations_list", conversations: [summary("a")], folders: [] });
+    expect(s.conversations.value.has("new")).toBe(true);
+    expect(s.cacheSnapshot().conversations.map((c) => c.id)).toEqual(["a"]);
+    s.apply({ type: "conversations_list", conversations: [summary("a"), summary("new", { title: "Real" })], folders: [] });
+    s.apply({ type: "conversations_list", conversations: [summary("a")], folders: [] });
+    expect(s.conversations.value.has("new")).toBe(false);
+  });
+
+  test("pending edits are projected over fresh authoritative data and kept out of the cache", () => {
+    const s = new SidebarStore();
+    s.replaceAll([summary("a"), summary("b")], []);
+    s.pending.add({ label: "a", expected: new Map([["c:a", { pinned: true, sortOrder: 0 }]]) });
+    s.refreshPending();
+    s.apply({ type: "conversation_updated", summary: summary("a", { messageCount: 9 }) });
+    expect(s.conversations.value.get("a")).toMatchObject({ pinned: true, messageCount: 9 });
+    expect(s.cacheSnapshot().conversations.find((c) => c.id === "a")?.pinned).toBe(false);
+    s.apply({ type: "sidebar_state_patched", conversations: [summary("a", { pinned: true, messageCount: 9 })] });
+    expect(s.pending.size).toBe(0);
   });
 
   test("queue_updated keeps unsettled optimistic shadows only", () => {

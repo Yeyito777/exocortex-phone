@@ -26,6 +26,7 @@ import { Persist } from "./persist";
 import { QueueOps } from "./queue-ops";
 import { SettingsStore } from "./settings";
 import { SidebarStore } from "./sidebar";
+import { SidebarActions } from "./sidebar-actions";
 import { TRANSCRIPT_EVENTS } from "./transcript/reducer";
 import { Transcripts } from "./transcripts";
 import { TurnOps, TURN_TEXT } from "./turns";
@@ -62,6 +63,8 @@ export class App {
   readonly persist: Persist;
   readonly client: DaemonClient;
   readonly sidebar = new SidebarStore();
+  /** Sidebar mutations, multi-select, undo snackbar (state/sidebar-actions.ts). */
+  readonly sidebarActions: SidebarActions = new SidebarActions(this);
   readonly daemon = new DaemonInfoStore();
   readonly settings: SettingsStore;
   readonly drafts: DraftStore;
@@ -156,6 +159,8 @@ export class App {
 
   /** Start network + background work (after first render). */
   start(): void {
+    let lastSavedRev = -1;
+    this.sidebarActions.start();
     this.disposers.push(
       this.client.onEvents((events) => {
         const t0 = performance.now();
@@ -185,16 +190,19 @@ export class App {
         const streaming = id ? this.transcripts.peek(id)?.streaming.value ?? false : false;
         this.sidebar.localStreaming.value = streaming ? id : null;
       }),
-      // Persist the sidebar snapshot shortly after it changes.
+      // Persist the authoritative (pre-optimistic) sidebar: 500 ms after structural
+      // changes, lazily after live-only ones (never per streaming update).
       effect(() => {
-        void this.sidebar.conversations.value;
-        void this.sidebar.folders.value;
+        void this.sidebar.authConversations.value;
+        void this.sidebar.authFolders.value;
+        const rev = this.sidebar.structureRev.value;
         if (!this.sidebar.loaded.value) return;
-        this.persist.schedule("cache/sidebar", 3000, () => ({
+        const structural = rev !== lastSavedRev;
+        lastSavedRev = rev;
+        this.persist.schedule("cache/sidebar", structural ? 500 : 3000, () => ({
           v: 1,
           savedAt: Date.now(),
-          conversations: [...this.sidebar.conversations.value.values()],
-          folders: [...this.sidebar.folders.value.values()],
+          ...this.sidebar.cacheSnapshot(),
         } satisfies SidebarCache));
       }),
       effect(() => {
@@ -343,7 +351,7 @@ export class App {
 
   openURL(url: string): void {
     const m = /^exocortex:\/\/conversation\/([A-Za-z0-9._-]+)/.exec(url);
-    if (m) this.openConversation(m[1]!);
+    if (m) void this.sidebarActions.openDeepLink(m[1]!);
   }
 
   // ── navigation ────────────────────────────────────────────────────
@@ -512,6 +520,7 @@ export class App {
     store.dispatch({ type: "local_send", text, startedAt, ...(summary?.model ? { model: summary.model } : {}), ...(images ? { images } : {}) });
     this.drafts.clear(convId);
     this.haptic("light");
+    this.sidebarActions.bumpToTop(convId);
     try {
       // The daemon acknowledges a send only by starting the turn (or echoing our user message).
       await this.client.request({ type: "send_message", convId, text, startedAt, ...(images?.length ? { images } : {}) }, {
@@ -566,13 +575,14 @@ export class App {
     const now = Date.now();
     let minOrder = 0;
     for (const c of this.sidebar.conversations.value.values()) if (!c.pinned && (c.folderId ?? null) === folderId && c.sortOrder < minOrder) minOrder = c.sortOrder;
+    for (const f of this.sidebar.folders.value.values()) if (!f.pinned && (f.parentId ?? null) === folderId && f.sortOrder < minOrder) minOrder = f.sortOrder;
     const placeholder: ConversationSummary = {
       id: convId, provider: defaults?.provider ?? "anthropic", model: defaults?.model ?? "", effort: defaults?.effort ?? "high", fastMode: defaults?.fastMode ?? false,
       createdAt: now, updatedAt: now, messageCount: 1, title: "", marked: false, pinned: false, streaming: true, unread: false,
       sortOrder: minOrder - 1, folderId,
     };
     batch(() => {
-      this.sidebar.upsert(placeholder);
+      this.sidebar.addOptimistic(placeholder);
       this.ui.openConvId.value = convId;
     });
     const store = this.transcripts.get(convId);
@@ -648,6 +658,7 @@ export class App {
 
   dispose(): void {
     for (const d of this.disposers.splice(0)) d();
+    this.sidebarActions.dispose();
     this.voice.dispose();
     this.client.stop();
     this.updates.stop();

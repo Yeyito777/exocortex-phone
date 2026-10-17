@@ -178,6 +178,70 @@ final class ShellUITests: XCTestCase {
         Thread.sleep(forTimeInterval: 2)
     }
 
+    /// Real web app (build without EXO_EMBED_HARNESS): open the chat titled
+    /// `WEB_CHAT`, else the first chat in a `phone-app-test` folder
+    /// (read-only: load_conversation), focus the
+    /// composer, and check the page stays put while the composer rides the
+    /// keyboard. Nothing is sent.
+    func testWebAppComposerKeyboard() throws {
+        app.launch()
+        let folder = app.staticTexts["phone-app-test"].firstMatch
+        let composer = app.textViews.firstMatch
+        // The web app restores the last open chat; otherwise open one.
+        let settings = app.buttons["Settings"].firstMatch
+        let deadline = Date().addingTimeInterval(20)
+        while !folder.exists && !composer.exists && !settings.exists && Date() < deadline { Thread.sleep(forTimeInterval: 0.3) }
+        attach("launched")
+        if !composer.exists, let title = ProcessInfo.processInfo.environment["WEB_CHAT"] {
+            // A specific top-level chat (opening is read-only).
+            let chatRow = app.staticTexts[title].firstMatch
+            XCTAssertTrue(chatRow.waitForExistence(timeout: 10), "chat \(title) not in the sidebar")
+            chatRow.tap()
+        } else if !composer.exists {
+            XCTAssertTrue(folder.exists, "sidebar did not load")
+            // First chat row inside the folder (indented, right below it). The
+            // folder's open state persists, so only expand it when needed.
+            func firstChat() -> XCUIElement? {
+                let folderBottom = folder.frame.maxY
+                return app.staticTexts.allElementsBoundByIndex.first {
+                    $0.frame.minY > folderBottom + 10 && $0.frame.minY < folderBottom + 60
+                        && $0.frame.minX > 16 && $0.frame.minX < 40
+                }
+            }
+            if firstChat() == nil {
+                folder.tap()
+                Thread.sleep(forTimeInterval: 1.5)
+            }
+            try XCTUnwrap(firstChat(), "no chat inside phone-app-test").tap()
+        }
+        XCTAssertTrue(composer.waitForExistence(timeout: 15), "chat did not open")
+        Thread.sleep(forTimeInterval: 2)
+        attach("chat-open")
+        if ProcessInfo.processInfo.environment["DUMP_TREE"] == "1" { print(app.debugDescription) }
+        let topButton = app.buttons.allElementsBoundByIndex.filter { $0.frame.minY > 40 && $0.frame.minY < 140 }.first
+        // Re-query by label: index-bound elements re-resolve after layout changes.
+        let top = app.buttons[try XCTUnwrap(topButton, "no top bar button").label].firstMatch
+        let topBefore = top.frame
+        let composerBefore = composer.frame
+
+        composer.tap()
+        let keyboard = app.keyboards.firstMatch
+        XCTAssertTrue(keyboard.waitForExistence(timeout: 5))
+        Thread.sleep(forTimeInterval: 1.2)
+        attach("composer-focused")
+        XCTAssertEqual(top.frame.minY, topBefore.minY, accuracy: 0.5, "page shifted when the composer focused")
+        XCTAssertLessThanOrEqual(composer.frame.maxY, keyboard.frame.minY + 1, "composer is under the keyboard")
+        XCTAssertGreaterThan(composer.frame.maxY, keyboard.frame.minY - 120, "composer is far above the keyboard")
+        XCTAssertLessThan(composer.frame.minY, composerBefore.minY, "composer did not follow the keyboard")
+        composer.typeText("draft only, not sent")
+        Thread.sleep(forTimeInterval: 0.5)
+        XCTAssertEqual(top.frame.minY, topBefore.minY, accuracy: 0.5, "page shifted while typing")
+        attach("typed")
+        // Clear the draft again (never send).
+        composer.typeText(String(repeating: XCUIKeyboardKey.delete.rawValue, count: 24))
+        Thread.sleep(forTimeInterval: 0.5)
+    }
+
     private func open(_ url: String) {
         XCUIDevice.shared.system.open(URL(string: url)!)
         let springboard = XCUIApplication(bundleIdentifier: "com.apple.springboard")
