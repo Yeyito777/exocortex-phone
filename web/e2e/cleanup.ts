@@ -23,10 +23,15 @@ if (!yes) {
   process.exit(0);
 }
 for (const c of ours) {
-  await d.request({ type: "delete_conversation", convId: c.id }, { accept: (e) => e.type === "ack" || e.type === "conversation_deleted" }).catch((e) => console.log("delete failed", c.id, String(e)));
+  // Acknowledged only by the conversation_deleted broadcast (no reqId).
+  const gone = d.waitFor((e) => e.type === "conversation_deleted" && e.convId === c.id, 20000);
+  d.send({ type: "delete_conversation", convId: c.id });
+  await gone.then(() => console.log("deleted", c.id), (e) => console.log("delete failed", c.id, String(e)));
 }
 if (folder && !others.length && folder.name === "phone-app-test") {
-  await d.request({ type: "delete_folder", folderId: folder.id, mode: "recursive" }, { accept: (e) => e.type === "ack" }).catch((e) => console.log("folder delete failed", String(e)));
+  const gone = d.waitFor((e) => e.type === "sidebar_state_patched" && (e.removedFolderIds ?? []).includes(folder.id), 20000);
+  d.send({ type: "delete_folder", folderId: folder.id, mode: "recursive" });
+  await gone.then(() => console.log("deleted folder", folder.id), (e) => console.log("folder delete failed", String(e)));
   saveTestState({ conversations: [] });
 } else {
   saveTestState({ ...st, conversations: [] });

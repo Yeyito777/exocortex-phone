@@ -1,7 +1,7 @@
 /** Sidebar page: search, nested folders, activity, pull-to-refresh, long-press actions. */
 import { memo } from "preact/compat";
 import { useEffect, useRef, useState } from "preact/hooks";
-import type { ConversationSummary, FolderSummary } from "../../daemon/types";
+import type { ConversationSummary, Event, FolderSummary } from "../../daemon/types";
 import type { ConvActivity, FolderActivity, SidebarRow } from "../../state/sidebar";
 import { useApp } from "../context";
 import { TopBar } from "../common/TopBar";
@@ -235,9 +235,22 @@ function folderActions(app: App, folder: FolderSummary): void {
   });
 }
 
+/**
+ * Sidebar mutations. Several are acknowledged only by their broadcast (no
+ * reqId): mark → conversation_marked, delete → conversation_deleted, pin_folder
+ * → sidebar_state_patched. Those resolve on the matching broadcast.
+ */
 async function mutate(app: App, cmd: Parameters<App["client"]["request"]>[0]): Promise<void> {
+  const target = (cmd as { convId?: string; folderId?: string });
+  const resolveOn = (e: Event): boolean => {
+    if (cmd.type === "mark_conversation") return e.type === "conversation_marked" && e.convId === target.convId;
+    if (cmd.type === "delete_conversation") return e.type === "conversation_deleted" && e.convId === target.convId;
+    if (cmd.type === "pin_folder") return e.type === "sidebar_state_patched" && !!e.folders?.some((f) => f.id === target.folderId);
+    if (cmd.type === "pin_conversation") return (e.type === "conversation_updated" && e.summary.id === target.convId) || (e.type === "sidebar_state_patched" && !!e.conversations?.some((c) => c.id === target.convId));
+    return false;
+  };
   try {
-    await app.client.request(cmd, { accept: (e) => e.type === "ack" || e.type === "conversations_list" });
+    await app.client.request(cmd, { accept: (e) => e.type === "ack", resolveOn });
   } catch (err) {
     app.ui.toast(err instanceof Error ? err.message : String(err), "error");
   }
