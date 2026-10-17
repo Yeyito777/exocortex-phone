@@ -1,0 +1,135 @@
+/**
+ * Find in chat (PAR-331, PAR-339): searches the loaded transcript (debounced
+ * 180 ms, case- and diacritic-insensitive, ≤500 results). Each preview starts
+ * 80 characters before the match (≤350 characters) under its role label.
+ * Tapping a result closes the sheet, scrolls to the message and pauses
+ * following. "Load all & search" pages in the rest of the history first.
+ */
+import { useEffect, useMemo, useState } from "preact/hooks";
+import type { App } from "../../state/app";
+import type { Msg } from "../../state/transcript/model";
+import type { TranscriptStore } from "../../state/transcripts";
+import { useApp } from "../context";
+import { openSheet } from "../overlay/overlay";
+import { transcriptControl } from "./control";
+import { isHiddenMsg } from "./messages";
+import { msgPlainText, roleLabel, type PlainTextEnv } from "./plaintext";
+import "./search.css";
+
+export const SEARCH_DEBOUNCE_MS = 180;
+export const SEARCH_MAX_RESULTS = 500;
+const PREVIEW_BEFORE = 80;
+const PREVIEW_MAX = 350;
+
+/** Lower-case, diacritics removed, with a map from folded offsets to original offsets. */
+export function fold(text: string): { folded: string; map: number[] } {
+  let folded = "";
+  const map: number[] = [];
+  for (let i = 0; i < text.length; i++) {
+    const c = text[i]!;
+    const f = /[\u0000-\u007f]/.test(c) ? c.toLowerCase() : c.normalize("NFD").replace(/\p{M}/gu, "").toLowerCase();
+    for (let k = 0; k < f.length; k++) map.push(i);
+    folded += f;
+  }
+  map.push(text.length);
+  return { folded, map };
+}
+
+export interface SearchHit {
+  key: string;
+  role: string;
+  preview: string;
+  /** Match range inside `preview`. */
+  start: number;
+  end: number;
+}
+
+export function searchMessages(msgs: readonly Msg[], query: string, env: PlainTextEnv, max = SEARCH_MAX_RESULTS): SearchHit[] {
+  const q = fold(query.trim()).folded;
+  if (!q) return [];
+  const hits: SearchHit[] = [];
+  for (const m of msgs) {
+    if (isHiddenMsg(m)) continue;
+    const text = msgPlainText(m, env);
+    if (!text) continue;
+    const { folded, map } = fold(text);
+    for (let at = folded.indexOf(q); at >= 0; at = folded.indexOf(q, at + q.length)) {
+      const s = map[at]!;
+      const e = map[at + q.length]!;
+      const from = Math.max(0, s - PREVIEW_BEFORE);
+      const to = Math.min(text.length, from + PREVIEW_MAX);
+      const raw = text.slice(from, to);
+      const lead = from > 0 ? "…" : "";
+      const preview = `${lead}${raw.replace(/\s+/g, " ")}${to < text.length ? "…" : ""}`;
+      // Whitespace collapsing shifts offsets: recompute the match inside the collapsed preview.
+      const before = `${lead}${text.slice(from, s).replace(/\s+/g, " ")}`;
+      const matchLen = text.slice(s, e).replace(/\s+/g, " ").length;
+      hits.push({ key: m.key, role: roleLabel(m), preview, start: before.length, end: Math.min(preview.length, before.length + matchLen) });
+      if (hits.length >= max) return hits;
+    }
+  }
+  return hits;
+}
+
+export function openFindInChat(app: App, store: TranscriptStore): void {
+  openSheet((close) => <FindSheet store={store} onPick={(key) => { close(); setTimeout(() => transcriptControl(store.convId)?.reveal(key), 240); }} />, { title: "Find in chat" });
+}
+
+/** Page in all older history (bounded), resolving when done. */
+export async function loadAllHistory(app: App, store: TranscriptStore, maxPages = 60): Promise<void> {
+  for (let i = 0; i < maxPages; i++) {
+    const w = store.current.window;
+    if (!w.hasOlder || (w.startIndex <= 0 && w.startBlockIndex <= 0)) return;
+    const start = w.startIndex;
+    app.loadOlder(store.convId);
+    if (!store.loadingOlder.peek()) return;
+    await new Promise<void>((resolve) => {
+      const off = store.loadingOlder.subscribe((l) => { if (!l) { queueMicrotask(() => off()); resolve(); } });
+    });
+    if (store.olderError.peek() || store.current.window.startIndex === start) return;
+  }
+}
+
+function FindSheet({ store, onPick }: { store: TranscriptStore; onPick(key: string): void }) {
+  const app = useApp();
+  const [query, setQuery] = useState("");
+  const [debounced, setDebounced] = useState("");
+  const [loadingAll, setLoadingAll] = useState(false);
+  useEffect(() => {
+    const t = setTimeout(() => setDebounced(query), SEARCH_DEBOUNCE_MS);
+    return () => clearTimeout(t);
+  }, [query]);
+  const state = store.state.value!;
+  const hits = useMemo(() => searchMessages([...state.messages, ...state.tail], debounced, {
+    tools: app.daemon.tools.peek(), styles: app.daemon.externalStyles.peek(), outputs: store.toolOutputs.peek(), withOutputs: false,
+  }), [state.messages, state.tail, debounced]);
+  const hasOlder = state.window.hasOlder;
+  const loadAll = async () => {
+    setLoadingAll(true);
+    try { await loadAllHistory(app, store); } finally { setLoadingAll(false); }
+  };
+  return (
+    <div class="find">
+      <div class="find-bar">
+        <input class="find-input" type="search" placeholder="Search this conversation" aria-label="Search this conversation" value={query} autoFocus enterKeyHint="search"
+          onInput={(e) => setQuery((e.target as HTMLInputElement).value)} />
+        <span class="meta find-count" aria-live="polite">{debounced.trim() ? `${hits.length >= SEARCH_MAX_RESULTS ? "500+" : hits.length} result${hits.length === 1 ? "" : "s"}` : ""}</span>
+      </div>
+      {hasOlder && (
+        <div class="find-note meta">
+          <span>Search covers loaded history. Load earlier messages to search further.</span>
+          <button class="text-btn small" disabled={loadingAll} onClick={() => void loadAll()}>{loadingAll ? "Loading…" : "Load all & search"}</button>
+        </div>
+      )}
+      <div class="find-results">
+        {hits.map((h) => (
+          <button class="find-hit" key={`${h.key}:${h.start}:${h.preview.length}`} onClick={() => { app.haptic("selection"); onPick(h.key); }}>
+            <span class="eyebrow find-role">{h.role}</span>
+            <span class="find-preview">{h.preview.slice(0, h.start)}<mark>{h.preview.slice(h.start, h.end)}</mark>{h.preview.slice(h.end)}</span>
+          </button>
+        ))}
+        {debounced.trim() && !hits.length && <div class="find-empty meta">No matches in the loaded history.</div>}
+      </div>
+    </div>
+  );
+}

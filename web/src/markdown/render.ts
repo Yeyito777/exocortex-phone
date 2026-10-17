@@ -250,10 +250,39 @@ function renderTokenHtml(raw: string, token: Tokens.Generic, links: Record<strin
  * Render to top-level blocks. Kicks off lazy library loads when needed.
  * `streaming`: the last block is still growing (cheap render, not cached).
  */
+/**
+ * Streaming text only grows at its end: re-lex from the start of the previous
+ * last block instead of the whole text (lexing a 50 KB answer every frame is
+ * the dominant cost of a long stream). Everything before that block is
+ * final in Markdown's block grammar.
+ */
+type LexResult = ReturnType<typeof marked.lexer>;
+const streamLex: { text: string; tokens: LexResult }[] = [];
+function lexStreaming(text: string, store = true): LexResult {
+  const prev = streamLex.find((e) => text.startsWith(e.text) && e.text.length > 0);
+  if (!prev && !store) return marked.lexer(text);
+  let tokens: LexResult;
+  if (prev) {
+    let k = prev.tokens.length - 1;
+    while (k >= 0 && prev.tokens[k]!.type === "space") k -= 1;
+    let offset = 0;
+    for (let i = 0; i < k; i++) offset += prev.tokens[i]!.raw.length;
+    const tail = marked.lexer(text.slice(offset));
+    tokens = [...prev.tokens.slice(0, Math.max(0, k)), ...tail] as LexResult;
+    (tokens as unknown as { links: unknown }).links = { ...prev.tokens.links, ...tail.links };
+    if (!store) return tokens;
+    streamLex.splice(streamLex.indexOf(prev), 1);
+  } else tokens = marked.lexer(text);
+  streamLex.unshift({ text, tokens });
+  if (streamLex.length > 4) streamLex.pop();
+  return tokens;
+}
+
 export function renderMarkdown(text: string, streaming = false): RenderedBlock[] {
   needsKatex = false;
   needsHljs = false;
-  const tokens = marked.lexer(text);
+  // A just-completed stream reuses its lexed prefix too (the final render must not re-lex 50 KB).
+  const tokens = lexStreaming(text, streaming);
   let last = tokens.length - 1;
   while (last >= 0 && tokens[last]!.type === "space") last -= 1;
   const out: RenderedBlock[] = [];

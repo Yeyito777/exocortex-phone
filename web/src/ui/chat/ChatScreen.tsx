@@ -7,6 +7,7 @@ import { IconChevronLeft, IconCopy, IconMore, IconRefresh, IconStop } from "../i
 import { openActionSheet } from "../overlay/overlay";
 import { Composer } from "./Composer";
 import { Transcript } from "./Transcript";
+import { transcriptMenuActions } from "./chat-menu";
 import "./chat.css";
 
 export function ChatScreen() {
@@ -72,7 +73,7 @@ function ChatHeader({ convId }: { convId: string | null }) {
       actions: [
         ...(streaming ? [{ label: "Stop", icon: <IconStop />, run: () => app.abort(convId) }] : []),
         { label: "Reload conversation", icon: <IconRefresh />, run: () => app.requestLoad(convId) },
-        { label: "Copy conversation link", icon: <IconCopy />, run: () => app.copy(`exocortex://conversation/${convId}`) },
+        ...transcriptMenuActions(app, convId),
         { label: "Copy conversation id", icon: <IconCopy />, run: () => app.copy(convId) },
       ],
     });

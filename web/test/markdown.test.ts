@@ -129,3 +129,13 @@ describe("markdown performance", () => {
     expect(ms).toBeLessThan(120);
   });
 });
+
+describe("incremental streaming lexing", () => {
+  test("rendering a growing text in steps equals rendering it whole", () => {
+    const full = "# Title\n\nPara one with **bold**.\n\n- a\n- b\n\n```ts\nconst x = 1;\n```\n\n| a | b |\n|---|---|\n| 1 | 2 |\n\nHeading\n===\n\nEnd $x^2$ text.";
+    let last: string[] = [];
+    for (let i = 1; i <= full.length; i += 7) last = renderMarkdown(full.slice(0, i), true).map((b) => b.html);
+    last = renderMarkdown(full, true).map((b) => b.html);
+    expect(last).toEqual(renderMarkdown(full).map((b) => b.html));
+  });
+});

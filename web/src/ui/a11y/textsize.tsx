@@ -8,6 +8,7 @@
 import { useLayoutEffect } from "preact/hooks";
 import { useApp } from "../context";
 import "./text-size.css";
+import "./settings-section";
 
 export const TEXT_SIZES: readonly { label: string; scale: number }[] = [
   { label: "Extra small", scale: 0.82 },

@@ -8,7 +8,18 @@ import type { Msg } from "../../state/transcript/model";
 const LINE = 21.75; // 14.5px × 1.5
 const CHAR_W = 8.7; // monospace advance at 14.5px
 
+const memo = new WeakMap<Msg, { width: number; scale: number; h: number }>();
+
+/** Memoised per message object (messages keep identity while unchanged). */
 export function estimateRowHeight(m: Msg, width: number, scale = 1): number {
+  const hit = memo.get(m);
+  if (hit && hit.width === width && hit.scale === scale) return hit.h;
+  const h = estimate(m, width, scale);
+  memo.set(m, { width, scale, h });
+  return h;
+}
+
+function estimate(m: Msg, width: number, scale: number): number {
   const cols = Math.max(20, Math.floor(width / (CHAR_W * scale)));
   const lines = (text: string, c = cols) => text.split("\n").reduce((n, l) => n + Math.max(1, Math.ceil(l.length / c)), 0);
   const line = LINE * scale;

@@ -30,3 +30,12 @@ html.text-large { --topbar-h: calc(44px * min(var(--text-scale), 2.4) * 0.8); }
 .sb-row { --sb-scale: min(var(--text-scale), 1.24); }
 .sb-row .sb-title { font-size: calc(15px * var(--sb-scale)); }
 .sb-row .meta, .sb-row .activity { font-size: calc(11px * var(--sb-scale)); }
+/* settings row */
+.textsize-row { display: flex; align-items: center; gap: 6px; min-height: 52px; }
+.textsize-btn { width: 44px; height: 44px; display: inline-flex; align-items: center; justify-content: center; color: var(--secondary-accent); font-weight: 700; }
+.textsize-btn:disabled { opacity: 0.3; }
+.textsize-btn.small-a { font-size: 12px; }
+.textsize-btn.big-a { font-size: 20px; }
+.textsize-slider { width: 120px; accent-color: var(--accent); }
+.textsize-sample { padding: 4px 0 10px; font-size: calc(14.5px * var(--text-scale)); color: var(--muted); }
+.textsize-sample code { color: var(--secondary-accent); }
