@@ -466,7 +466,9 @@ export class VoiceStore {
       for (const s of sv.segments) void this.app.bridge.call("audio.delete", { recordingId: s.recordingId }).catch(() => {});
       this.app.notifyHaptic("success");
     } catch (e) {
-      fail(e instanceof RequestTimeoutError ? VOICE_TEXT.timeout : e instanceof Error ? e.message : String(e));
+      const msg = e instanceof Error ? e.message : String(e);
+      // The daemon reports silence as an error ("…returned an empty result").
+      fail(e instanceof RequestTimeoutError ? VOICE_TEXT.timeout : /empty (result|transcript)|no speech/i.test(msg) ? VOICE_TEXT.noSpeech : msg);
     }
   }
 

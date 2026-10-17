@@ -14,6 +14,7 @@
  *   POST /__dev/media  {"method":"media.pickDocuments","result":{…}} | {"method":…,"error":"cancelled: …"}
  *                      overrides the next call of that method (queue, FIFO)
  *   POST /__dev/audio?say=hello%20there   the next recording(s) contain this speech (say= clears)
+ *   POST /__dev/audio?durationMs=60       recordings are silence of this length (durationMs= clears)
  *   POST /__dev/audio-interrupt?reason=interruption   the system stops the current recording
  *   POST /__dev/audio-permission?status=denied        permission answer (default granted)
  */
@@ -32,6 +33,7 @@ export function createMediaStubs(opts: { dir: string; emit: Emit }) {
   let photoSeq = 0;
   let permission: "granted" | "denied" | "undetermined" = "granted";
   let sayText: string | null = null;
+  let forcedDurationMs: number | null = null;
   let active: { id: string; startedAt: number; timer: ReturnType<typeof setInterval> } | null = null;
 
   const wavPath = (id: string) => join(audioDir, `${id.replace(/[^A-Za-z0-9._-]/g, "_")}.wav`);
@@ -58,9 +60,9 @@ export function createMediaStubs(opts: { dir: string; emit: Emit }) {
     const durationMs = Math.max(0, Date.now() - startedAt);
     let wav: Buffer | null = null;
     if (sayText) wav = await speechWAV(sayText).catch(() => null);
-    if (!wav) wav = silenceWAV(durationMs);
+    if (!wav) wav = silenceWAV(forcedDurationMs ?? durationMs);
     writeFileSync(wavPath(id), wav);
-    const rec: Recording = { recordingId: id, mimeType: "audio/wav", durationMs: sayText ? wavDurationMs(wav) : durationMs, sizeBytes: wav.length, createdAt: startedAt };
+    const rec: Recording = { recordingId: id, mimeType: "audio/wav", durationMs: wavDurationMs(wav), sizeBytes: wav.length, createdAt: startedAt };
     writeFileSync(metaPath(id), JSON.stringify(rec));
     return rec;
   }
@@ -159,9 +161,9 @@ export function createMediaStubs(opts: { dir: string; emit: Emit }) {
       return Response.json({ ok: true, queued: q.length });
     }
     if (url.pathname === "/__dev/audio") {
-      const say = url.searchParams.get("say");
-      sayText = say ? say : null;
-      return Response.json({ ok: true, say: sayText });
+      if (url.searchParams.has("say")) sayText = url.searchParams.get("say") || null;
+      if (url.searchParams.has("durationMs")) forcedDurationMs = Number(url.searchParams.get("durationMs")) || null;
+      return Response.json({ ok: true, say: sayText, durationMs: forcedDurationMs });
     }
     if (url.pathname === "/__dev/audio-permission") {
       const s = url.searchParams.get("status");
