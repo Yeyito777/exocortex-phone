@@ -10,6 +10,8 @@
  *   cache/sidebar         { savedAt, conversations, folders }
  *   cache/conv/<convId>   CachedTranscript (recently opened, bounded)
  *   cache/daemon          { tools, styles, providers, defaults }
+ *   attachments/<id>      { v, draftId, items } composer attachments per draft (state/attachments.ts)
+ *   voice/<id>            SavedVoice: a draft's untranscribed recording segments (state/voice.ts)
  *   cache/usage           { v, providers: { [id]: { usage, receivedAt } } } (ops/stores.ts)
  *   push/token            { token, environment, at } (ops/notify.ts; no relay yet, docs/PUSH.md)
  *   diag/log              LogEntry[] recent shell.log warn/error (ops/diagnostics.ts)

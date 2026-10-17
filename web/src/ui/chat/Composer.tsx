@@ -20,7 +20,8 @@ import { openActionSheet } from "../overlay/overlay";
 import { Editor, type EditorHandle, type EditorState } from "./composer/Editor";
 import { Picker } from "./composer/Picker";
 import { DraftNotices } from "./composer/DraftNotices";
-import { composerError, composerExtensions, extensionBusy, extensionContentCount, extensionReplacingRow, type ComposerSlotProps } from "./composer/slots";
+import { composerError, composerExtensions, extensionBusy, extensionContentCount, extensionReplacingRow, registerComposerExtension, type ComposerSlotProps } from "./composer/slots";
+import { MEDIA_COMPOSER_EXTENSION } from "../media/extension";
 import "./composer/settings";
 import "./composer/composer.css";
 
@@ -30,6 +31,9 @@ const HEAD_H = 44;
 const MAX_PICKER_H = 240;
 const MIN_PICKER_H = 88;
 const INLINE_NAMES = new Set(INLINE_COMMANDS.map((c) => c.name));
+
+// Attachments + voice (src/ui/media): "+", mic, tray, recording strip, paste, errors.
+registerComposerExtension(MEDIA_COMPOSER_EXTENSION);
 
 export function Composer({ draftId, convId }: { draftId: string; convId: string | null }) {
   const app = useApp();

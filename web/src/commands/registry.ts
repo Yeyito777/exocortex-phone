@@ -64,14 +64,14 @@ export function registerCommand(cmd: SlashCommand, opts: { fallback?: boolean } 
   if (i >= 0) {
     if (opts.fallback) return;
     const prev = COMMANDS[i]!;
-    // A feature module taking over a built-in keeps its completion metadata unless it brings its own.
+    // A feature module taking over a built-in keeps its completion metadata unless it brings its
+    // own; its own argument handling (no inherited isModifier) takes precedence.
     COMMANDS[i] = fallbacks.has(cmd.name)
       ? {
         ...cmd,
         usage: cmd.usage ?? prev.usage,
         choices: cmd.choices ?? prev.choices,
         getArgs: cmd.getArgs ?? prev.getArgs,
-        isModifier: cmd.isModifier ?? prev.isModifier,
         rank: cmd.rank ?? prev.rank,
       }
       : cmd;

@@ -4,6 +4,7 @@ import { Sidebar } from "./sidebar/Sidebar";
 import { ChatScreen } from "./chat/ChatScreen";
 import { SettingsPage } from "./settings/Settings";
 import { OverlayHost } from "./overlay/overlay";
+import { ImageViewerHost } from "./media/ImageViewer";
 import { IconDownload } from "./icons";
 import "./ops";
 import "./root.css";
@@ -17,6 +18,7 @@ export function Root() {
       <UpdateChip />
       <Toasts />
       <OverlayHost />
+      <ImageViewerHost />
     </>
   );
 }

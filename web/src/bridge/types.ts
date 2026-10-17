@@ -166,8 +166,8 @@ export type BridgeEvent =
   | { type: "push.token"; token: string; environment: "development" | "production" }
   | { type: "push.error"; error: string }
   | { type: "push.received"; data: unknown }
-  | { type: "audio.level"; level: number }
-  | { type: "audio.interrupted"; recordingId: string }
+  | { type: "audio.level"; level: number; recordingId?: string; elapsedMs?: number }
+  | { type: "audio.interrupted"; recordingId: string; reason?: "interruption" | "background" | "stopped" | "limit" | string }
   | { type: "audio.playbackEnded"; recordingId: string }
   | ({ type: "keyboard" } & KeyboardInfo)
   | { type: "app.state"; state: AppState }

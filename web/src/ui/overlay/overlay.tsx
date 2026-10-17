@@ -27,6 +27,8 @@ interface OverlayEntry {
   title?: string;
   render(close: () => void): ComponentChildren;
   onClose?: () => void;
+  /** Return false to refuse backdrop/swipe dismissal (e.g. while waiting for the daemon). */
+  canClose?: () => boolean;
   /** Fixed-height sheet whose body lays out its own scroll area (and footer). */
   tall?: boolean;
 }
@@ -36,7 +38,7 @@ let seq = 0;
 
 export const overlayOpen = () => stack.value.length > 0;
 
-export function openSheet(render: OverlayEntry["render"], opts: { title?: string; onClose?: () => void; tall?: boolean } = {}): () => void {
+export function openSheet(render: OverlayEntry["render"], opts: { title?: string; onClose?: () => void; tall?: boolean; canClose?: () => boolean } = {}): () => void {
   const entry: OverlayEntry = { id: ++seq, render, ...opts };
   stack.value = [...stack.value, entry];
   return () => closeOverlay(entry.id);
@@ -125,11 +127,15 @@ function SheetFrame({ entry }: { entry: OverlayEntry }) {
     if (!sheet.current) return;
     sheet.current.style.transition = "";
     sheet.current.style.transform = "";
-    if (d && d.dy > 90) close();
+    if (d && d.dy > 90) dismiss();
+  };
+  const dismiss = () => {
+    if (entry.canClose && !entry.canClose()) return;
+    close();
   };
   return (
     <div class={`overlay${shown && !closing ? " shown" : ""}`}>
-      <div class="overlay-backdrop" onClick={close} />
+      <div class="overlay-backdrop" onClick={dismiss} />
       <div class={`sheet${entry.tall ? " tall" : ""}`} ref={sheet} role="dialog" aria-label={entry.title}>
         <div class="sheet-grabber" onTouchStart={onTouchStart} onTouchMove={onTouchMove} onTouchEnd={onTouchEnd}>
           <span />

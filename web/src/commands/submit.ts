@@ -45,7 +45,8 @@ function errorText(err: unknown): string {
 export async function submitPrompt(app: App, text: string, opts: SubmitOptions = {}): Promise<boolean> {
   const scope: CommandScope = { convId: app.ui.openConvId.value, draftId: app.currentDraftId() };
   const images = opts.images?.length ? opts.images : undefined;
-  if (!text.trim() && !images) return false;
+  const hasAttachments = !!images || (opts.attachmentCount ?? 0) > 0;
+  if (!text.trim() && !hasAttachments) return false;
   app.composer.setError(scope.draftId, null);
   app.composer.dismissNotice(scope.draftId);
   const fail = (message: string): false => {
@@ -66,7 +67,7 @@ export async function submitPrompt(app: App, text: string, opts: SubmitOptions =
     // `/compact /queue 5m`: a queueable command deferred by /queue goes through the modifier path.
     const deferred = QUEUEABLE.has(inv.name) && /(?:^|\s)\/queue(?:\s|$)/.test(resolved);
     if (command && !deferred && !command.isModifier?.(resolved)) {
-      if (opts.attachmentCount || images) return fail("Slash commands cannot carry attachments. Remove them or send a regular message.");
+      if (hasAttachments && command.name !== "queue") return fail("Slash commands cannot carry attachments. Remove them or send a regular message.");
       app.drafts.clear(scope.draftId);
       app.composer.setSubmitting(scope.draftId, true);
       try {
@@ -124,14 +125,14 @@ export async function submitPrompt(app: App, text: string, opts: SubmitOptions =
 
   let body = inline.text.trim();
   if (inline.queue) {
-    if (!body && !images) {
+    if (!body && !hasAttachments) {
       app.drafts.clear(scope.draftId);
       showNotice(app, scope, "Nothing to queue.", { level: "warning" });
       return false;
     }
     return queueGlobalIdle(app, scope, expandMacros(body, app.daemon.macroEnvironment.value), text, inline.queue, images);
   }
-  if (!body && !images) {
+  if (!body && !hasAttachments) {
     // Only modifiers: settings changed, nothing to send.
     app.drafts.clear(scope.draftId);
     return true;
