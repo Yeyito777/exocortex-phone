@@ -92,7 +92,7 @@ await check("settings: notifications toggle asks permission; push token shown", 
 });
 
 await check("settings: connection card, SSH, security, storage, updates, privacy, about", async () => {
-  for (const id of ["connection", "storage", "updates", "privacy", "about"]) {
+  for (const id of ["connection", "drafts", "updates", "privacy", "about"]) {
     const sec = p.locator(`[data-section="${id}"]`);
     assert(await sec.count(), `missing section ${id}`);
   }

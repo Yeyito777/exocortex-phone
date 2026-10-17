@@ -1,7 +1,7 @@
 /**
  * Settings sections owned by the ops features: usage limits (5), notifications
  * (15), connection card + SSH + security (20, replaces the built-in), local
- * storage (25), app updates (30, replaces), privacy & diagnostics (80) and
+ * storage + draft state (25, replaces "drafts"), app updates (30, replaces), privacy & diagnostics (80) and
  * about (90, replaces).
  */
 import { DENIED_MESSAGE } from "../../state/ops/notify";
@@ -124,9 +124,17 @@ function StorageSection() {
       app.ui.toast("Cached chats cleared");
     },
   });
+  const drafts = app.drafts.loadState.value;
   return (
     <>
       <div class="ops-settings-note">Drafts and failed recordings are protected on this iPhone. Clearing chat snapshots does not erase them.</div>
+      {drafts === "loading" && <div class="meta ops-settings-note">Reading saved drafts…</div>}
+      {drafts === "failed" && (
+        <>
+          <div class="meta error-text ops-settings-note">Saved drafts could not be read. They are left untouched; new typing is kept in memory until they load. Retry when this iPhone is unlocked.</div>
+          <button class="ops-row-btn" onClick={() => void app.drafts.load()}>Retry protected draft storage</button>
+        </>
+      )}
       <button class="ops-row-btn" onClick={clear}>Clear cached chats</button>
     </>
   );
@@ -187,7 +195,8 @@ function AboutSection() {
 registerSettingsSection({ id: "usage", title: "Usage limits", order: 5, Component: UsageSection });
 registerSettingsSection({ id: "notifications", title: "Notifications", order: 15, Component: NotificationsSection });
 registerSettingsSection({ id: "connection", title: "Connection", order: 20, Component: ConnectionSection });
-registerSettingsSection({ id: "storage", title: "Local storage", order: 25, Component: StorageSection });
+// Replaces the built-in "drafts" section (its draft-storage state is shown here, PAR-326).
+registerSettingsSection({ id: "drafts", title: "Local storage", order: 25, Component: StorageSection });
 registerSettingsSection({ id: "updates", title: "App updates", order: 30, Component: UpdatesSection });
 registerSettingsSection({ id: "privacy", title: "Privacy & diagnostics", order: 80, Component: PrivacySection });
 registerSettingsSection({ id: "about", title: "About", order: 90, Component: AboutSection });
