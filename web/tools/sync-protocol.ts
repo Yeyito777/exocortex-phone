@@ -20,6 +20,8 @@ if (!exoDir || !outDir) {
 }
 const srcDir = resolve(exoDir, "shared/src");
 const ENTRY = "protocol";
+/** Browser-side display helpers the phone renders with, vendored beside the protocol (PAR-116, PAR-118). */
+const EXTRA_ENTRIES = ["model-display", "generation-throughput"];
 
 const IMPORT_RE = /(?:^|\n)\s*(import|export)\s+(type\s+)?([^"';]*?\s+from\s+)?["']([^"']+)["']/g;
 
@@ -72,8 +74,8 @@ const declDir = mkdtempSync(join(tmpdir(), "exo-protocol-"));
 const tsc = spawnSync(
   join(import.meta.dir, "../node_modules/.bin/tsc"),
   [
-    sourcePath(ENTRY),
-    "--declaration", "--emitDeclarationOnly",
+    sourcePath(ENTRY), ...EXTRA_ENTRIES.map(sourcePath),
+    "--ignoreConfig", "--declaration", "--emitDeclarationOnly",
     "--outDir", declDir, "--rootDir", srcDir,
     "--skipLibCheck", "--target", "es2022", "--module", "esnext", "--moduleResolution", "bundler",
     "--types", "bun", "--typeRoots", join(import.meta.dir, "../node_modules/@types"),
@@ -84,7 +86,7 @@ const tsc = spawnSync(
 if (tsc.error) throw tsc.error;
 
 const files = new Map<string, string>(); // out file name -> contents
-const queue: string[] = [ENTRY];
+const queue: string[] = [ENTRY, ...EXTRA_ENTRIES];
 const seen = new Set<string>();
 while (queue.length) {
   const mod = queue.shift()!;
