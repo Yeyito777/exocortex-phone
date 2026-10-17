@@ -45,7 +45,8 @@ function QueueEditor({ queueId, onDone, setBusy }: { queueId: string; onDone: ()
       setBusy(false);
       onDone();
     } catch (err) {
-      setError(err instanceof Error ? err.message : String(err));
+      const msg = err instanceof Error ? err.message : String(err);
+      setError(/not found/i.test(msg) ? "This entry was already delivered or removed, so the edit was not saved." : msg);
       app.notifyHaptic("error");
     } finally {
       setBusy(false);
@@ -55,7 +56,7 @@ function QueueEditor({ queueId, onDone, setBusy }: { queueId: string; onDone: ()
   return (
     <div class="sheet-form">
       {error && <div class="sheet-error" role="alert">{error}</div>}
-      {gone && <div class="sheet-note warning-text">This entry was delivered or removed meanwhile.</div>}
+      {gone && !error && <div class="sheet-note warning-text">This entry was delivered or removed meanwhile.</div>}
       {q.command && <div class="sheet-note">Runs {q.command.name} when ready; edit its arguments.</div>}
       {imagesIncomplete && <div class="sheet-note">Some image bytes are not available on this phone, so this entry can't be saved with its images. Remove them to edit.</div>}
       <textarea ref={ta} class="sheet-textarea" rows={6} value={text} onInput={(e) => setText((e.target as HTMLTextAreaElement).value)} aria-label="Queued message text" />

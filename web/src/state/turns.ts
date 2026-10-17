@@ -102,7 +102,8 @@ export class TurnOps {
     const store = this.app.transcripts.peek(convId);
     if (!store) return { ok: false, reason: TURN_TEXT.notRewindable };
     const s = store.current;
-    if (msg.optimistic || msg.idx === undefined || !msg.unwindFingerprint) return { ok: false, reason: "This message has no rewind point yet." };
+    if (msg.optimistic) return { ok: false, reason: "This message is still being sent." };
+    if (msg.idx === undefined || !msg.unwindFingerprint) return { ok: false, reason: "Not synced with history yet. Reload the conversation, then try again." };
     if (msg.contextCheckpoint?.editable === false) return { ok: false, reason: "Compaction locked this message; it can't be rewound." };
     if (msg.images?.some((img) => !img.base64)) return { ok: false, reason: TURN_TEXT.imagesMissing };
     if (this.app.isStreaming(convId)) return { ok: false, reason: "Stop the response before rewinding." };

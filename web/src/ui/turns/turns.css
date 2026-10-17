@@ -17,7 +17,7 @@
 }
 .sheet-form { display: flex; flex-direction: column; gap: 10px; padding: 4px 16px 8px; }
 .sheet-note { font-size: 13px; color: var(--muted); line-height: 1.45; }
-.sheet-note.accent-text { color: var(--secondary-accent); font-size: var(--fs-meta); }
+.sheet-note.accent-text { color: var(--text); font-size: var(--fs-meta); }
 .sheet-note.warning-text { color: var(--warning); }
 .sheet-error { font-size: 13px; color: var(--error); line-height: 1.4; }
 .sheet-textarea {

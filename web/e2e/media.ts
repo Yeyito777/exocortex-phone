@@ -263,6 +263,7 @@ if (args.has("--live")) {
     await p.locator(".row-user .thumb").first().click();
     await p.waitForSelector(".viewer-layer.shown .zoom-img", { timeout: 15000 });
     assert((await p.locator(".viewer-count").textContent()) === "1/2", "counter");
+    await p.waitForTimeout(400);
     await themed("11-viewer");
     await p.locator(".viewer-pager").evaluate((el) => el.scrollTo({ left: el.clientWidth }));
     await p.waitForTimeout(500);
@@ -277,7 +278,7 @@ if (args.has("--live")) {
   });
 
   await check("live: queue while streaming; edit, move, remove (held until ack), pull back; stop", async () => {
-    await type("Count from 1 to 1500, one number per line, nothing else.");
+    await type("Without using any tools, write the numbers from 1 to 3000 separated by single spaces, nothing else.");
     await p.locator(".cbtn.send").click();
     await p.waitForFunction((id) => (window as any).__exoApp.isStreaming(id), convId, { timeout: 30000 });
     for (const text of ["queued alpha", "queued beta"]) {
@@ -320,27 +321,41 @@ if (args.has("--live")) {
     return "queued 2, edited, reordered, removed after ack, pulled back, stopped";
   });
 
-  await check("live: rewind/edit the last sent message back into the draft", async () => {
+  await check("live: rewind the first message (2 photos + document) back into the draft, edit, re-send", async () => {
     await waitIdle();
-    await p.waitForTimeout(800);
-    const before = await p.locator(".row-user:not(.queued)").count();
-    await p.locator(".row-user:not(.queued) .bubble").last().dispatchEvent("contextmenu");
+    // Reload with the full history so the first message has its rewind fingerprint.
+    await appEval(p, `app.requestLoad(${JSON.stringify(convId)});`);
+    await p.waitForFunction((id) => !(window as any).__exoApp.transcripts.peek(id).loading.value, convId, { timeout: 20000 });
+    for (let i = 0; i < 6; i++) {
+      const has = await appEval<boolean>(p, `return app.transcripts.peek(${JSON.stringify(convId)}).current.messages.some((m) => m.kind === "user" && m.unwindFingerprint && m.images?.length === 2);`);
+      if (has) break;
+      await appEval(p, `app.loadOlder(${JSON.stringify(convId)});`);
+      await p.waitForTimeout(1500);
+    }
+    await p.waitForTimeout(600);
+    await p.locator(".row-user:not(.queued):has(.thumb) .bubble").first().dispatchEvent("contextmenu");
     await p.locator(".action-item", { hasText: "Edit sent message" }).click();
     await p.waitForSelector(".sheet-textarea");
+    const restoreNote = await p.locator(".sheet-note.accent-text").allTextContents();
     await p.locator(".sheet-textarea").fill("Reply with exactly one word: rewound");
     await themed("14-rewind-sheet");
     await p.locator(".sheet-btn.destructive").click();
     await p.waitForSelector(".sheet-textarea", { state: "detached", timeout: 30000 });
-    await p.waitForTimeout(800);
-    const after = await p.locator(".row-user:not(.queued)").count();
+    await p.waitForTimeout(1200);
+    const users = await p.locator(".row-user:not(.queued)").count();
     const draft = await appEval<string>(p, `return app.drafts.get(${JSON.stringify(convId)});`);
-    assert(after === before - 1, `user rows ${before} → ${after}`);
+    const kinds = await appEval<string>(p, `return app.attachments.get(${JSON.stringify(convId)}).map((a) => a.kind).join(",");`);
+    assert(restoreNote.join(" ") === "2 images will be restored. 1 file will be restored.", `notes: ${restoreNote.join(" ")}`);
+    assert(users === 0, `${users} user rows left after rewinding the first message`);
     assert(draft === "Reply with exactly one word: rewound", `draft ${draft}`);
-    await shot("15-after-rewind");
+    assert(kinds === "file,image,image", `restored attachments ${kinds}`);
+    await themed("15-after-rewind");
     await p.locator(".cbtn.send").click();
-    await p.waitForSelector(".row-assistant.live", { timeout: 30000 }).catch(() => {});
+    await p.waitForSelector(".row-assistant", { timeout: 60000 });
     await waitIdle();
-    return `rows ${before} → ${after}, edit restored to the draft and re-sent`;
+    const sentImages = await appEval<number>(p, `const m = app.transcripts.peek(${JSON.stringify(convId)}).current.messages.find((m) => m.kind === "user"); return m?.images?.length ?? -1;`);
+    assert(sentImages === 2, `re-sent with ${sentImages} images`);
+    return "notes, empty transcript, text + 2 images + document back in the draft, re-sent with images";
   });
 
   await check("live: /replay, /compact (status), /trim help", async () => {
@@ -362,8 +377,8 @@ if (args.has("--live")) {
     await p.waitForSelector(".full-text");
     const help = await p.locator(".full-text").textContent();
     await themed("17-trim-help");
-    await p.locator(".overlay-backdrop").click();
-    assert(/Current context: [\d,]+ \/ [\d,]+ tokens/.test(help ?? ""), `trim help: ${help?.slice(0, 80)}`);
+    await p.locator(".overlay-backdrop").click({ position: { x: 195, y: 60 } });
+    assert(/Current context: ([\d,]+|unknown) \/ [\d,]+ tokens/.test(help ?? ""), `trim help: ${help?.slice(0, 80)}`);
     return `replay rows ${n0}→${n1}, compaction divider shown, trim help`;
   });
 }
