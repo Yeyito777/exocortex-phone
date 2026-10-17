@@ -1,0 +1,229 @@
+/** Prompt syntax, macros, fuzzy slash search, inline modifiers, queue targets, chrono (§10). */
+import { describe, expect, test } from "bun:test";
+import { CHRONO_USAGE, parseChronoArgs } from "../src/commands/chrono";
+import { parseInline, type InlineEnv } from "../src/commands/inline";
+import { expandMacros, macroCatalog } from "../src/commands/macros";
+import { matchQueueTarget, parseDurationMs } from "../src/commands/queuetargets";
+import { applyShorthands, findSlashShorthands, searchSlash } from "../src/commands/slashsearch";
+import { completionContext, highlightSpans, invocation, leadingSuggestions, resolveShorthands, suggestionsFor, unescapeLiteral, type SlashEnv } from "../src/commands/syntax";
+import { modelArgs } from "../src/commands/args";
+import { PROVIDERS } from "./providers";
+
+const ENV_PATHS = { repoRoot: "/srv/exo", storageDir: "/srv/store", externalToolsDir: "/srv/tools", externalToolsTrashDir: "/srv/trash", pathStyle: "posix" as const, installedToolDirs: ["discord-cli", "gmail-cli"] };
+
+function slashEnv(): SlashEnv {
+  const commands = ["/help", "/model", "/default-model", "/effort", "/fast", "/ultrafast", "/new", "/rename", "/goal", "/queue", "/theme"];
+  return {
+    commandRoots: commands.map((name) => ({ name, desc: `${name} command` })),
+    macros: macroCatalog(ENV_PATHS),
+    commandArgs: (root) => (root === "/model" ? modelArgs(PROVIDERS, "/model")
+      : root === "/goal" ? { "/goal": [{ name: "pause", desc: "" }, { name: "resume", desc: "" }] }
+      : root === "/theme" ? { "/theme": [{ name: "whale", desc: "" }, { name: "cerberus", desc: "" }] } : {}),
+    inlineArgs: (root) => (root === "/model" ? modelArgs(PROVIDERS, "/model")
+      : root === "/effort" ? { "/effort": [{ name: "low", desc: "" }, { name: "high", desc: "" }] }
+      : root === "/fast" || root === "/ultrafast" ? { [root]: [{ name: "on", desc: "" }, { name: "off", desc: "" }] } : {}),
+    customModelProviders: new Set(["openai"]),
+    queueTargetEnd: () => null,
+  };
+}
+
+describe("macros (PAR-207/208)", () => {
+  test("catalog is generated from the TUI and fills daemon paths", () => {
+    const c = macroCatalog(ENV_PATHS);
+    expect(c.items.map((i) => i.name)).toContain("/consider");
+    expect(c.expansions["/commit exocortex"]).toContain("/srv/exo");
+    expect(c.args["/tool uninstall"]!.map((a) => a.name)).toEqual(["discord", "gmail"]);
+    expect(c.expansions["/tool uninstall gmail"]).toContain("/srv/tools/gmail-cli");
+  });
+  test("without an environment: placeholders and the resolve-on-daemon prefix", () => {
+    const c = macroCatalog(null);
+    expect(c.expansions["/html"]).toStartWith("Resolve the <daemon-...> path placeholders");
+    expect(c.expansions["/html"]).toContain("<daemon-storage>/playground");
+    expect(c.expansions["/go"]).toBe("Go ahead and implement that");
+  });
+  test("expansion: anywhere, longest nested prefix, trailing words kept, one pass, URLs untouched", () => {
+    expect(expandMacros("/go", ENV_PATHS)).toBe("Go ahead and implement that");
+    expect(expandMacros("ok /plan other now", ENV_PATHS)).toStartWith("ok Draft a plan for this as a prompt for another instance.");
+    expect(expandMacros("ok /plan other now", ENV_PATHS)).toEndWith(" now");
+    expect(expandMacros("a\n/fix\nb /go", ENV_PATHS)).toBe("a\nGo ahead and fix it\nb Go ahead and implement that");
+    expect(expandMacros("see https://x.com/go and a/go", ENV_PATHS)).toBe("see https://x.com/go and a/go");
+    expect(expandMacros("/unknownmacro stays", ENV_PATHS)).toBe("/unknownmacro stays");
+    // Expansion text containing a slash word is not expanded again.
+    expect(expandMacros("/todo", ENV_PATHS)).toBe("Make a <name>-todo.md for this with items - [ ] and finish it sequentially.");
+  });
+  test("/tool uninstall <name> for a tool not in the catalog keeps the explicit request", () => {
+    expect(expandMacros("/tool uninstall twitter now", ENV_PATHS)).toStartWith("Uninstall the twitter external tool on the connected daemon host.");
+  });
+});
+
+describe("prompt syntax (PAR-199, 203, 204, 235)", () => {
+  const macros = macroCatalog(null);
+  test("// escape sends one literal slash", () => {
+    expect(unescapeLiteral("//go now")).toBe("/go now");
+    expect(unescapeLiteral("  //x")).toBe("  /x");
+    expect(unescapeLiteral("/go")).toBeNull();
+  });
+  test("invocation: commands, not macros, not paths or //", () => {
+    expect(invocation("/model a b", macros)).toEqual({ name: "/model", args: "a b" });
+    expect(invocation("/nope x", macros)).toEqual({ name: "/nope", args: "x" });
+    expect(invocation("/go", macros)).toBeNull();
+    expect(invocation("/usr/bin/env", macros)).toBeNull();
+    expect(invocation("/file.txt please", macros)).toBeNull();
+    expect(invocation("//model", macros)).toBeNull();
+    expect(invocation("hello /model", macros)).toBeNull();
+  });
+  test("completion context at a collapsed caret, through the current word", () => {
+    expect(completionContext("/mo", 3)).toMatchObject({ start: 0, end: 3, query: "/mo", leading: true, kind: "slash" });
+    expect(completionContext("/model anth", 11)).toMatchObject({ start: 0, query: "/model anth", leading: true });
+    const mid = completionContext("please /co and more", 10)!;
+    expect(mid).toMatchObject({ start: 7, end: 10, query: "/co", leading: false });
+    // Mid-word caret extends the replaced range through the word (no duplicated suffix).
+    expect(completionContext("/modxl", 4)).toMatchObject({ start: 0, end: 6, query: "/mod" });
+    expect(completionContext("/mo", 1, 3)).toBeNull(); // selection
+    expect(completionContext("https://x.com/go", 16)).toBeNull();
+    expect(completionContext("//go", 4)).toBeNull();
+    expect(completionContext("line one\n/go", 12)).toMatchObject({ start: 9, leading: false });
+  });
+  test("UTF-16 / emoji safe offsets", () => {
+    const t = "🐋 /go";
+    const c = completionContext(t, t.length)!;
+    expect(t.slice(c.start, c.end)).toBe("/go");
+  });
+  test("path tokens", () => {
+    expect(completionContext("look at ~/", 10)).toMatchObject({ kind: "path", query: "~/", start: 8 });
+    expect(completionContext("cat /etc/ho", 11)).toMatchObject({ kind: "path", query: "/etc/ho" });
+    expect(completionContext("./src", 5)).toMatchObject({ kind: "path" });
+    expect(completionContext("/etc", 4)).toMatchObject({ kind: "slash" });
+  });
+});
+
+describe("slash search (PAR-198, 200, 201, 236)", () => {
+  const env = slashEnv();
+  test("leading: commands then macros; exact match stays selectable", () => {
+    const all = leadingSuggestions(env, "/");
+    expect(all[0]!.name).toBe("/help");
+    expect(all.some((x) => x.name === "/consider")).toBe(true);
+    expect(leadingSuggestions(env, "/model")[0]!.name).toBe("/model");
+  });
+  test("nested fuzzy: /model opus → full path, shallow first", () => {
+    const r = leadingSuggestions(env, "/model opus");
+    expect(r[0]!.insertText).toBe("/model anthropic claude-opus-5-5");
+    const anchored = leadingSuggestions(env, "/model ");
+    expect(anchored.map((x) => x.name)).toEqual(["anthropic", "openai"]);
+    expect(anchored[0]!.insertText).toBe("/model anthropic");
+  });
+  test("mid-message: macros and inline modifiers only", () => {
+    const c = completionContext("fix /mo", 7)!;
+    const r = suggestionsFor(env, c);
+    expect(r.map((x) => x.name)).toContain("/model");
+    expect(r.map((x) => x.name)).not.toContain("/rename");
+    const g = suggestionsFor(env, completionContext("fix /goa", 8)!);
+    expect(g).toEqual([]);
+  });
+  test("submit resolves a single-line shorthand to its first suggestion; no-match input is left", () => {
+    expect(resolveShorthands(env, "/mod opus")).toBe("/model anthropic claude-opus-5-5");
+    expect(resolveShorthands(env, "/rename My chat")).toBe("/rename My chat");
+    expect(resolveShorthands(env, "/goal fix the tests")).toBe("/goal fix the tests");
+    expect(resolveShorthands(env, "/theme cer")).toBe("/theme cerberus");
+  });
+  test("inline modifier shorthand stops at prose", () => {
+    expect(resolveShorthands(env, "please /model haiku fix this")).toBe("please /model anthropic claude-haiku-5-5 fix this");
+    expect(resolveShorthands(env, "hi /effort hi there")).toBe("hi /effort high there");
+  });
+  test("raw search API", () => {
+    const roots = [{ name: "/alpha", desc: "" }, { name: "/beta", desc: "" }];
+    expect(searchSlash("/lph", roots, () => ({})).map((x) => x.name)).toEqual(["/alpha"]);
+    const sh = findSlashShorthands("/bet", { prompt: (raw) => searchSlash(raw, roots, () => ({})), inlineRoots: new Set(), inlineArgs: () => ({}) });
+    expect(applyShorthands("/bet", sh)).toBe("/beta");
+  });
+});
+
+describe("highlighting (PAR-210)", () => {
+  const env = slashEnv();
+  test("valid commands with args, macros anywhere, custom model ids", () => {
+    const text = "/model anthropic claude-haiku-5-5 do it /go now";
+    const spans = highlightSpans(env, text).map((s) => text.slice(s.start, s.end));
+    expect(spans).toEqual(["/model anthropic claude-haiku-5-5", "/go"]);
+    const custom = "/model openai my-custom please";
+    expect(highlightSpans(env, custom).map((s) => custom.slice(s.start, s.end))).toEqual(["/model openai my-custom"]);
+    expect(highlightSpans(env, "hello /rename x")).toEqual([]);
+  });
+});
+
+describe("inline modifiers (PAR-209)", () => {
+  const base: InlineEnv = {
+    providers: PROVIDERS,
+    generation: { provider: "anthropic", model: "claude-opus-5-5", effort: "max", fastMode: false },
+    convId: "c1", streaming: false,
+    queueTargets: { conversations: new Map(), folders: new Map() },
+  };
+  test("valid modifiers are stripped and applied in order on a simulated selection", () => {
+    const r = parseInline("please /model anthropic claude-haiku-5-5 summarise /effort medium", base);
+    expect(r.error).toBeUndefined();
+    expect(r.text).toBe("please summarise");
+    expect(r.selection).toEqual({ provider: "anthropic", model: "claude-haiku-5-5", effort: "medium", fastMode: false });
+    expect(r.notices[0]).toBe("Model set to anthropic/claude-haiku-5-5 (effort low)");
+  });
+  test("one invalid modifier rejects the whole message", () => {
+    const r = parseInline("a /model anthropic nope b /effort low", base);
+    expect(r.error).toContain("Unknown model for provider anthropic");
+    expect(r.text).toBe("a /model anthropic nope b /effort low");
+    expect(parseInline("x /model anthropic claude-haiku-5-5", { ...base, streaming: true }).error).toContain("streaming");
+    expect(parseInline("x /ultrafast", base).error).toBe("Ultrafast is not advertised for this model/account.");
+  });
+  test("an effort the model does not support is plain text; /fast on a provider without it too", () => {
+    const r = parseInline("try /effort xhigh", base);
+    expect(r.text).toBe("try /effort xhigh");
+    expect(r.selection).toBeUndefined();
+    expect(parseInline("go /fast", base).selection).toBeUndefined();
+  });
+  test("speed toggles and explicit on/off", () => {
+    const oa = { ...base, generation: { provider: "openai" as const, model: "gpt-6-sol", effort: "low" as const, fastMode: false as const } };
+    expect(parseInline("go /fast", oa).selection?.fastMode).toBe(true);
+    expect(parseInline("go /ultrafast on", oa).selection?.fastMode).toBe("ultrafast");
+    expect(parseInline("go /fast off", { ...oa, generation: { ...oa.generation, fastMode: true } }).selection?.fastMode).toBe(false);
+    // Switching to a model without fast mode turns it off.
+    const r = parseInline("x /model openai gpt-6-luna", { ...oa, generation: { ...oa.generation, fastMode: true } });
+    expect(r.selection).toMatchObject({ model: "gpt-6-luna", fastMode: false, effort: "medium" });
+  });
+  test("standalone /model views are not modifiers", () => {
+    expect(parseInline("/model", base).selection).toBeUndefined();
+    expect(parseInline("/model anthropic", base).error).toBeUndefined();
+  });
+  test("/queue: global, delay, conversation target", () => {
+    expect(parseInline("later /queue", base)).toMatchObject({ text: "later", queue: { type: "global" } });
+    expect(parseInline("/queue 2h 30m ping me", base)).toMatchObject({ text: "ping me", queue: { type: "delay", delayMs: 9_000_000, label: "2h 30m" } });
+    const conversations = new Map([["c9", { id: "c9", title: "Deploy notes", updatedAt: 5, createdAt: 1, folderId: null } as never]]);
+    const r = parseInline("/queue deploy notes then summarise", { ...base, queueTargets: { conversations, folders: new Map() } });
+    expect(r).toMatchObject({ text: "then summarise", queue: { type: "conversation", convId: "c9" } });
+  });
+});
+
+describe("queue targets & durations", () => {
+  test("durations", () => {
+    expect(parseDurationMs("8h3m1s")).toBe(8 * 3600_000 + 3 * 60_000 + 1000);
+    expect(parseDurationMs("5")).toBeNull();
+    expect(parseDurationMs("soon")).toBeNull();
+  });
+  test("folder targets with the folder icon and paths", () => {
+    const folders = new Map([["f1", { id: "f1", name: "work", parentId: null } as never], ["f2", { id: "f2", name: "infra", parentId: "f1" } as never]]);
+    const m = matchQueueTarget({ conversations: new Map(), folders }, "/queue 📁 work/infra deploy", 6);
+    expect(m?.target).toMatchObject({ type: "folder", folderId: "f2", label: "work/infra" });
+  });
+});
+
+describe("/chrono parsing (PAR-223)", () => {
+  const now = new Date(2026, 9, 17, 10, 0, 0).getTime();
+  test("once, repeat, list, cancel, errors", () => {
+    expect(parseChronoArgs("", now)).toEqual({ action: "list" });
+    expect(parseChronoArgs("cancel ab12cd34", now)).toEqual({ action: "cancel", scheduleId: "ab12cd34" });
+    expect(parseChronoArgs("in 2h 30m check the build", now)).toEqual({ action: "create", at: now + 9_000_000, message: "check the build" });
+    const daily = parseChronoArgs("every day at 9am standup !echo hi", now) as { at: number; repeat: unknown; message: string };
+    expect(daily.repeat).toEqual({ unit: "day" });
+    expect(new Date(daily.at).getHours()).toBe(9);
+    expect(parseChronoArgs("every weekday at 8:30 !make test", now)).toMatchObject({ repeat: { unit: "week", weekdays: ["mon", "tue", "wed", "thu", "fri"] }, command: "make test" });
+    expect(parseChronoArgs("tomorrow", now)).toEqual({ error: "Add a time to the day, such as tomorrow 9am or fri 17:30." });
+    expect(parseChronoArgs("whenever", now)).toEqual({ error: CHRONO_USAGE });
+    expect(parseChronoArgs("in 5m", now)).toEqual({ error: "Add a message to send, or !command to run in the shell." });
+  });
+});

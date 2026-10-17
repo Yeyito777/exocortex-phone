@@ -60,7 +60,7 @@ export function invocation(text: string, macros: MacroCatalog): { name: string; 
 /** Path-like token at the caret: `~`, `~/…`, `./…`, `../…` or `/a/…` (PAR-235). */
 export function pathToken(token: string): boolean {
   return token === "~" || token.startsWith("~/") || token.startsWith("./") || token.startsWith("../")
-    || (token.startsWith("/") && token.length > 1 && token.indexOf("/", 1) > 0);
+    || (token.startsWith("/") && !token.startsWith("//") && token.indexOf("/", 1) > 0);
 }
 
 /**

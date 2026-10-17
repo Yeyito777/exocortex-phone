@@ -60,7 +60,9 @@ export async function submitPrompt(app: App, text: string, opts: SubmitOptions =
   const inv = invocation(resolved, env.macros);
   if (inv) {
     const command = getCommand(inv.name);
-    if (command && !command.isModifier?.(resolved)) {
+    // `/compact /queue 5m`: a queueable command deferred by /queue goes through the modifier path.
+    const deferred = QUEUEABLE.has(inv.name) && /(?:^|\s)\/queue(?:\s|$)/.test(resolved);
+    if (command && !deferred && !command.isModifier?.(resolved)) {
       if (opts.attachmentCount || images) return fail("Slash commands cannot carry attachments. Remove them or send a regular message.");
       app.drafts.clear(scope.draftId);
       app.composer.setSubmitting(scope.draftId, true);
