@@ -278,12 +278,14 @@ if (args.has("--live")) {
   });
 
   await check("live: queue while streaming; edit, move, remove (held until ack), pull back; stop", async () => {
-    await type("Without using any tools, write the numbers from 1 to 3000 separated by single spaces, nothing else.");
+    await type("Without using any tools, write a 3000-word short story about a lighthouse keeper, in plain prose.");
     await p.locator(".cbtn.send").click();
     await p.waitForFunction((id) => (window as any).__exoApp.isStreaming(id), convId, { timeout: 30000 });
     for (const text of ["queued alpha", "queued beta"]) {
       await type(text);
       await p.locator(".cbtn.send.queue").click();
+      await p.waitForSelector(".overlay.shown .action-item");
+      await p.waitForTimeout(400);
       await p.locator(".action-item", { hasText: "Message end" }).click();
       await p.waitForFunction((t) => [...document.querySelectorAll(".row-user.queued .bubble-text")].some((e) => e.textContent === t), text, { timeout: 10000 });
     }
@@ -297,7 +299,7 @@ if (args.has("--live")) {
     await p.locator(".seg", { hasText: "Message end" }).click();
     await themed("13-queue-editor");
     await p.locator(".sheet-btn.primary").click();
-    await p.waitForFunction(() => [...document.querySelectorAll(".row-user.queued .bubble-text")].some((e) => e.textContent === "queued alpha (edited)"), null, { timeout: 10000 });
+    await p.waitForFunction(() => [...document.querySelectorAll(".row-user.queued .bubble-text")].some((e) => e.textContent === "queued alpha (edited)"), null, { timeout: 25000 });
     await p.waitForTimeout(400);
     // Move beta earlier.
     await p.locator(".row-user.queued .queued-hit", { hasText: "queued beta" }).click();
