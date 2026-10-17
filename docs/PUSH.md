@@ -71,10 +71,13 @@ exocortexd ──NDJSON (46281)──▶ push relay (inside exocortex-phone-upda
 
 ## Native shell needs
 
-None for the basic flow: `push.register`, the token events and tap routing
-exist in bridgeVersion 1. The app needs the *Push Notifications* capability and
-`aps-environment` entitlement in the signed build (check `ios/project.yml`);
-if they are missing, `push.error` reports it and the Settings row shows it.
+No new bridge methods: `push.register`, the token events and tap routing exist
+in bridgeVersion 1. But the current build ships **without** the
+`aps-environment` entitlement (see `ios/README.md` → Push), so `push.register`
+rejects with `unavailable` and Settings → Notifications shows "Push token:
+Unavailable …". Enabling it is a one-time Mac rebuild (entitlements file +
+`CODE_SIGN_ENTITLEMENTS`, steps in `ios/README.md`); the web side then picks the
+token up with no further change.
 
 ## Effort
 
