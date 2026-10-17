@@ -61,6 +61,10 @@ final class SSHConnection {
     private var userDisconnected = false
     private var identity: DeviceIdentity?
 
+    /// Inbound channel bytes prove the link is alive even when a probe
+    /// reply is queued behind bulk data (head-of-line blocking).
+    private let activity = LinkActivity()
+
     private var channels: [String: OpenChannel] = [:]
     private var channelCounter = 0
 
@@ -177,6 +181,9 @@ final class SSHConnection {
             authenticationMethod: .ed25519(username: SSHConfiguration.username, privateKey: identity.privateKey),
             hostKeyValidator: .trustedKeys([hostKey]),
             reconnect: .never,
+            // NIOSSH sizes each channel's receive window to the maximum
+            // packet size (default 128 KiB), capping throughput at ~window/RTT.
+            protocolOptions: [.maximumPacketSize(SSHConfiguration.channelWindowBytes)],
             connectTimeout: .milliseconds(Int64(SSHConfiguration.tcpConnectTimeout * 1000))
         )
         guard let root = rootChannel(of: client) else {
@@ -300,6 +307,7 @@ final class SSHConnection {
         let token = probeToken
         let generation = generation
         let root = session.root
+        let sentAt = LinkActivity.now()
         let promise = root.eventLoop.makePromise(of: GlobalRequest.TCPForwardingResponse?.self)
         root.eventLoop.execute {
             do {
@@ -315,12 +323,17 @@ final class SSHConnection {
         } catch let error as NIOSSHError where error.type == .globalRequestRefused {
             // The expected answer.
         } catch is TimeoutError {
-            alive = false
+            alive = activity.lastInbound > sentAt
         } catch {
             alive = root.isActive
         }
         guard generation == self.generation, token == probeToken else { return }
         probeInFlight = false
+        let elapsedMs = Int((LinkActivity.now() - sentAt) / 1_000_000)
+        if elapsedMs > 1500 || !alive {
+            let inboundAgeMs = Int((LinkActivity.now() - activity.lastInbound) / 1_000_000)
+            log.info("probe took \(elapsedMs) ms (alive \(alive), last inbound \(inboundAgeMs) ms ago)")
+        }
         if !alive { reconnectNow(reason: reason) }
     }
 
@@ -359,6 +372,7 @@ final class SSHConnection {
         let channelId = "c\(channelCounter)"
         let channelSink = sink(channelId)
         let flow = ForwardedFlowControl()
+        let activity = self.activity
         let client = session.client
         let channel: Channel
         do {
@@ -375,7 +389,7 @@ final class SSHConnection {
             ) {
                 try await unsafeClient.createDirectTCPIPChannel(using: settings) { channel in
                     flow.bind(channel)
-                    return channel.pipeline.addHandler(ForwardedByteHandler(sink: channelSink, flowControl: flow))
+                    return channel.pipeline.addHandler(ForwardedByteHandler(sink: channelSink, flowControl: flow, activity: activity))
                 }
             }
         } catch {
@@ -449,4 +463,22 @@ struct SSHShellError: Error, LocalizedError {
     let message: String
     init(_ message: String) { self.message = message }
     var errorDescription: String? { message }
+}
+
+/// Monotonic time of the last inbound channel bytes (any thread).
+final class LinkActivity: @unchecked Sendable {
+    private let lock = NSLock()
+    private var last: UInt64 = 0
+
+    static func now() -> UInt64 { DispatchTime.now().uptimeNanoseconds }
+
+    func touch() {
+        let now = Self.now()
+        lock.lock(); last = now; lock.unlock()
+    }
+
+    var lastInbound: UInt64 {
+        lock.lock(); defer { lock.unlock() }
+        return last
+    }
 }

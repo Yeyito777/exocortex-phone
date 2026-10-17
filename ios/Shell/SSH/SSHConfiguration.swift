@@ -25,6 +25,11 @@ enum SSHConfiguration {
     /// Shorter deadline for the probe right after foreground / path changes.
     static let quickProbeTimeout = 3.0
 
+    /// Per-channel receive window (see SSHConnection.establish). Larger
+    /// windows raise bulk throughput but queue more data ahead of control
+    /// replies on slow links; keepalives therefore also count inbound bytes.
+    static let channelWindowBytes = 1 << 20
+
     static let backoffInitial = 0.5
     static let backoffCap = 15.0
 }
