@@ -111,8 +111,9 @@ fail2ban bans sources that keep failing auth.
 While active and connected it long-polls `GET /v1/wait?have=<last seen>` over an
 SSH channel to `127.0.0.1:46283` (one request per channel; the server always
 sends `Content-Length` + `Connection: close`), and does `GET /v1/current` on
-foreground/connect/`updates.check`. New releases download missing objects (4 at
-a time, SHA-256 + size verified), materialise into `.staging-<v>`, re-verify,
+foreground/connect/`updates.check`. A 404 means no release is published yet:
+the shell stays on its bundle without error or backoff. New releases download
+missing objects (a pool of 8 requests, SHA-256 + size verified), materialise into `.staging-<v>`, re-verify,
 rename, then `updates.staged`. Skipped: releases already running, rejected
 ones, `minShellBuild` > shell build (`skipped_min_shell` reported once), and
 versions older than the embedded bundle. Activation: `updates.apply`,
@@ -128,7 +129,7 @@ launches never reached `shell.ready`, the next launch boots the embedded bundle
 (the active one is rejected). The next page learns about any of these from
 `hello.launch.rolledBackFrom`. Every boot, staging, activation, rollback,
 timeout, crash, skipped release, JS error and batched warn/error log is POSTed
-to `/v1/report` (queued on disk while offline). Old bundles and unreferenced
+to `/v1/report` in batches of ≤ 100 (queued on disk while offline). Old bundles and unreferenced
 objects are garbage-collected.
 
 ## Adding a bridge method (additively)
