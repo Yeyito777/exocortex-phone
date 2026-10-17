@@ -216,7 +216,7 @@ final class Bridge {
         on("media.pickPhotos") { params in try await shell.media.pickPhotos(limit: try params.optionalInt("limit") ?? 10) }
         on("media.takePhoto") { _ in try await shell.media.takePhoto() }
         on("media.pickDocuments") { params in
-            try await shell.media.pickDocuments(maxTextChars: try params.optionalInt("maxTextChars") ?? 200_000)
+            try await shell.media.pickDocuments(maxTextChars: try params.optionalInt("maxTextChars") ?? MediaNormalizer.defaultMaxTextChars)
         }
         on("media.clipboardImage") { _ in try await shell.media.clipboardImage() }
         on("media.save") { params in
