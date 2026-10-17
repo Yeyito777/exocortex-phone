@@ -355,6 +355,15 @@ describe("queue", () => {
     expect(app.sidebar.queue.value.some((q) => q.text === "third")).toBe(false);
   });
 
+  test("queue_notice: toast plus a notice row in its conversation", async () => {
+    const { app, daemon } = await ready();
+    daemon.push({ type: "queue_notice", queueId: "q9", convId: "c1", message: "Wait target was deleted; message dropped.", level: "warning" } as Event);
+    await until(() => app.transcripts.peek("c1")!.current.messages.some((m) => m.kind === "system"));
+    const row = app.transcripts.peek("c1")!.current.messages.find((m) => m.kind === "system")!;
+    expect(row).toMatchObject({ text: "Wait target was deleted; message dropped.", color: "warning" });
+    expect(app.ui.toasts.value.at(-1)?.level).toBe("warning");
+  });
+
   test("/queue parses durations before titles, then conversations and folders", async () => {
     const { app } = await ready();
     expect(parseDurationMs("2h30m")).toBe(9_000_000);

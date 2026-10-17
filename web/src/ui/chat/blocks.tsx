@@ -159,6 +159,10 @@ function openFullText(title: string, text: string): void {
 
 export function ImageStrip({ images, convId }: { images: (ImageRef | ImageAttachment)[]; convId: string }) {
   if (!images.length) return null;
+  // No bytes and no preview id (PAR-255): a plain count instead of empty tiles.
+  if (images.every((img) => !("base64" in img && img.base64) && !("id" in img ? img.id : img.imageId))) {
+    return <div class="image-missing meta">{images.length} image attachment{images.length === 1 ? "" : "s"}</div>;
+  }
   return (
     <div class="image-strip hscroll">
       {images.map((img, i) => <Thumb key={i} img={img} convId={convId} all={images} index={i} />)}

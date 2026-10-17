@@ -272,6 +272,8 @@ export class App {
         break;
       case "queue_notice":
         if (!convId || convId === this.ui.openConvId.value) this.ui.toast(e.message, e.level === "error" ? "error" : "warning");
+        // PAR-263: also a notice row in the conversation it concerns.
+        if (convId) this.transcripts.peek(convId)?.dispatch({ type: "system_message", convId, text: e.message, color: e.level === "error" ? "error" : "warning" });
         break;
       case "error":
         if (!e.reqId && (!convId || convId === this.ui.openConvId.value)) this.ui.toast(e.message, "error");

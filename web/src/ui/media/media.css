@@ -158,3 +158,6 @@
 .composer.voice-active > .cbtn.attach,
 .composer.voice-active > .composer-grow,
 .composer.voice-active > .composer-actions { display: none; }
+
+/* Transcript: images whose bytes and preview id are both gone (PAR-255). */
+.image-missing { padding: 6px 10px; border: var(--hair) dashed color-mix(in srgb, var(--border) 70%, transparent); align-self: flex-end; }
