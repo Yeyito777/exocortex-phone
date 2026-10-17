@@ -34,6 +34,7 @@ final class Updater {
     private var watchdogArmed = false
     private var readyThisPage = false
     private var crashTimes: [Date] = []
+    private var crashVersion: String?
     private var appActive = true
     private var backgroundedAt: Date?
 
@@ -155,10 +156,13 @@ final class Updater {
         record.failedBoots = 0
         record.createdAt = boot.createdAt
         state.records[boot.version] = record
+        let wasFirstBoot = boot.firstBoot
+        // Later reloads of this bundle are not first boots (no watchdog).
+        boot.firstBoot = false
         state.launchesWithoutReady = 0
         persist()
         reporter.report("booted", message: boot.version,
-                        data: ["source": .string(boot.source.rawValue), "firstBoot": .bool(boot.firstBoot)])
+                        data: ["source": .string(boot.source.rawValue), "firstBoot": .bool(wasFirstBoot)])
         emitState()
     }
 
@@ -202,6 +206,7 @@ final class Updater {
 
     func webContentProcessCrashed() {
         let now = Date()
+        if crashVersion != boot.version { crashTimes = []; crashVersion = boot.version }
         crashTimes = crashTimes.filter { now.timeIntervalSince($0) < Self.crashWindow } + [now]
         reporter.report("webview_crash", message: boot.version, data: ["recentCrashes": .int(crashTimes.count)])
         if crashTimes.count >= Self.crashLimit, boot.source == .downloaded {

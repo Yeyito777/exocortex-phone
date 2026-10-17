@@ -68,8 +68,8 @@ struct BootBundle: Sendable {
     let root: URL
     let entry: String
     let createdAt: String?
-    /// Never reached `shell.ready` before this boot.
-    let firstBoot: Bool
+    /// Has not reached `shell.ready` yet (cleared once it does).
+    var firstBoot: Bool
 }
 
 enum BundlePath {
