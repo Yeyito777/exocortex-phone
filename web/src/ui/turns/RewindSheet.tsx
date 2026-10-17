@@ -9,7 +9,8 @@ import type { App } from "../../state/app";
 import type { UserMsg } from "../../state/transcript/model";
 import { useApp } from "../context";
 import { openActionSheet, openSheet, type SheetAction } from "../overlay/overlay";
-import { IconPencil, IconRewind } from "../media/icons";
+import { IconBackground, IconPencil, IconRewind } from "../media/icons";
+import { registerChatMenuActions } from "../chat/menu";
 import { orderQueued } from "./QueuedRow";
 import { queueLabel } from "../../state/queue-ops";
 import { splitEnvelopes } from "../../state/attachments";
@@ -133,3 +134,11 @@ export function openEditPicker(app: App, convId: string): void {
   }
   openActionSheet({ title: "Edit…", actions });
 }
+
+// Chat menu: Edit… (PAR-268) and, while a tool runs, Move tool to background (PAR-265).
+registerChatMenuActions("turns", (app, convId) => [
+  ...(app.isStreaming(convId) && app.turns.toolRunning(convId)
+    ? [{ label: "Move tool to background", icon: <IconBackground />, run: () => app.turns.backgroundTool(convId) }]
+    : []),
+  { label: "Edit…", detail: "Rewind a sent message or edit the queue", icon: <IconPencil />, run: () => openEditPicker(app, convId) },
+]);

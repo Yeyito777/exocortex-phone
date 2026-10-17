@@ -1,0 +1,90 @@
+/**
+ * Read-only queries to the hot-update server on whale (127.0.0.1:46283,
+ * docs/UPDATES.md) over a raw SSH channel: one HTTP/1.1 GET per channel, the
+ * server closes after the response. Used for the release history (notes) and
+ * recent device reports on the diagnostics screens.
+ */
+import type { Bridge } from "../../bridge/types";
+
+export const UPDATE_SERVER_PORT = 46283;
+
+export interface ReleaseInfo {
+  version: string;
+  createdAt: string;
+  notes?: string;
+  applyImmediately?: boolean;
+  minShellBuild?: number;
+  files?: number;
+}
+
+export interface DeviceReport {
+  at: string;
+  event: string;
+  bundleVersion?: string;
+  message?: string;
+  device?: string;
+  deviceId?: string;
+  shellBuild?: number;
+}
+
+function decodeBase64(b64: string): Uint8Array {
+  const bin = atob(b64);
+  const out = new Uint8Array(bin.length);
+  for (let i = 0; i < bin.length; i++) out[i] = bin.charCodeAt(i);
+  return out;
+}
+
+/** Split a raw HTTP/1.1 response (Content-Length bodies, never chunked). */
+export function parseHttpResponse(bytes: Uint8Array): { status: number; body: string } {
+  const text = new TextDecoder().decode(bytes);
+  const sep = text.indexOf("\r\n\r\n");
+  if (sep < 0) throw new Error("Malformed response from the update server.");
+  const status = Number(/^HTTP\/1\.[01] (\d{3})/.exec(text)?.[1] ?? 0);
+  return { status, body: text.slice(sep + 4) };
+}
+
+export async function httpGet(bridge: Bridge, path: string, timeoutMs = 15_000): Promise<{ status: number; body: string }> {
+  const { channelId } = await bridge.call("channel.open", { port: UPDATE_SERVER_PORT, framing: "raw" });
+  const chunks: Uint8Array[] = [];
+  return new Promise((resolve, reject) => {
+    let done = false;
+    const finish = (err?: Error) => {
+      if (done) return;
+      done = true;
+      clearTimeout(timer);
+      offData();
+      offClosed();
+      if (err) { bridge.send("channel.close", { channelId }); reject(err); return; }
+      const total = chunks.reduce((n, c) => n + c.length, 0);
+      const all = new Uint8Array(total);
+      let o = 0;
+      for (const c of chunks) { all.set(c, o); o += c.length; }
+      try { resolve(parseHttpResponse(all)); } catch (e) { reject(e as Error); }
+    };
+    const timer = setTimeout(() => finish(new Error("The update server did not answer.")), timeoutMs);
+    const offData = bridge.on("channel.data", (e) => { if (e.channelId === channelId) chunks.push(decodeBase64(e.base64)); });
+    const offClosed = bridge.on("channel.closed", (e) => { if (e.channelId === channelId) finish(chunks.length ? undefined : new Error(e.error ?? "The update server closed the connection.")); });
+    const req = `GET ${path} HTTP/1.1\r\nHost: 127.0.0.1:${UPDATE_SERVER_PORT}\r\nConnection: close\r\n\r\n`;
+    bridge.call("channel.write", { channelId, data: req }).catch((err: unknown) => finish(err instanceof Error ? err : new Error(String(err))));
+  });
+}
+
+export async function fetchReleases(bridge: Bridge): Promise<ReleaseInfo[]> {
+  const r = await httpGet(bridge, "/v1/releases");
+  if (r.status !== 200) throw new Error(`Update server answered ${r.status}.`);
+  const list = JSON.parse(r.body) as (ReleaseInfo & { files?: unknown[] })[];
+  return list.map((m) => ({
+    version: m.version,
+    createdAt: m.createdAt,
+    ...(m.notes ? { notes: m.notes } : {}),
+    ...(m.applyImmediately ? { applyImmediately: true } : {}),
+    ...(m.minShellBuild ? { minShellBuild: m.minShellBuild } : {}),
+    ...(Array.isArray(m.files) ? { files: m.files.length } : {}),
+  }));
+}
+
+export async function fetchReports(bridge: Bridge, n = 40): Promise<DeviceReport[]> {
+  const r = await httpGet(bridge, `/v1/reports?n=${n}`);
+  if (r.status !== 200) throw new Error(`Update server answered ${r.status}.`);
+  return JSON.parse(r.body) as DeviceReport[];
+}

@@ -6,9 +6,9 @@ import { formatTokens } from "../format";
 import { IconChevronLeft, IconCopy, IconMore, IconRefresh, IconStop } from "../icons";
 import { openActionSheet } from "../overlay/overlay";
 import { Composer } from "./Composer";
+import { chatMenuActions } from "./menu";
+import { ChatOverlays } from "../ops/chat/ChatOverlays";
 import { Transcript } from "./Transcript";
-import { openEditPicker } from "../turns/RewindSheet";
-import { IconBackground, IconPencil } from "../media/icons";
 import "./chat.css";
 
 export function ChatScreen() {
@@ -19,6 +19,7 @@ export function ChatScreen() {
   return (
     <div class="chat-page">
       <ChatHeader convId={convId} />
+      <ChatOverlays convId={convId} />
       {convId ? <Transcript key={convId} store={app.transcripts.get(convId)} /> : <NewChatEmpty folderId={folderId} />}
       <Composer key={draftId} draftId={draftId} convId={convId} />
     </div>
@@ -73,11 +74,10 @@ function ChatHeader({ convId }: { convId: string | null }) {
       message: [`${label}${effort ? ` · ${effort}` : ""}`, ctx != null ? `${ctx.toLocaleString("en-US")} context tokens` : null].filter(Boolean).join(" · "),
       actions: [
         ...(streaming ? [{ label: "Stop", icon: <IconStop />, run: () => app.abort(convId) }] : []),
-        ...(streaming && app.turns.toolRunning(convId) ? [{ label: "Move tool to background", icon: <IconBackground />, run: () => app.turns.backgroundTool(convId) }] : []),
-        { label: "Edit…", detail: "Rewind a sent message or edit the queue", icon: <IconPencil />, run: () => openEditPicker(app, convId) },
         { label: "Reload conversation", icon: <IconRefresh />, run: () => app.requestLoad(convId) },
         { label: "Copy conversation link", icon: <IconCopy />, run: () => app.copy(`exocortex://conversation/${convId}`) },
         { label: "Copy conversation id", icon: <IconCopy />, run: () => app.copy(convId) },
+        ...chatMenuActions(app, convId),
       ],
     });
   };

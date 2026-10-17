@@ -191,6 +191,8 @@ function currentBundleVersion(): string {
 // media.* / audio.* stand-ins (photos, documents, a fake recorder); see media-stubs.ts.
 const media = createMediaStubs({ dir: `${STORAGE_DIR}-audio`, emit: (events) => broadcast(events) });
 
+/** Bundles applied over in this dev session (fake `updates.list` history). */
+const bundleHistory: { version: string; source: string; createdAt: string }[] = [];
 let updates: UpdateStatus = { current: { version: currentBundleVersion(), source: "downloaded" }, state: "idle", shellBuild: 100 };
 
 // ── Method dispatch ─────────────────────────────────────────────────
@@ -281,7 +283,10 @@ async function handle(ws: ServerWebSocket<SessionData>, method: string, params: 
       updates = { ...updates, lastCheckAt: Date.now() };
       return updates;
     case "updates.apply":
-      if (updates.staged) updates = { current: { version: updates.staged.version, source: "downloaded", createdAt: updates.staged.createdAt }, state: "idle", shellBuild: 100 };
+      if (updates.staged) {
+        bundleHistory.push({ version: updates.current.version, source: updates.current.source, createdAt: updates.current.createdAt ?? new Date().toISOString() });
+        updates = { current: { version: updates.staged.version, source: "downloaded", createdAt: updates.staged.createdAt }, state: "idle", shellBuild: 100 };
+      }
       console.log("[updates] applied", updates.current.version);
       return null;
     case "updates.rollback":
@@ -289,7 +294,12 @@ async function handle(ws: ServerWebSocket<SessionData>, method: string, params: 
       console.log("[updates] rolled back to", updates.current.version);
       return null;
     case "updates.list":
-      return { bundles: [{ version: updates.current.version, source: "downloaded", createdAt: new Date().toISOString(), healthy: true, active: true }] };
+      return {
+        bundles: [
+          { version: updates.current.version, source: updates.current.source, createdAt: updates.current.createdAt ?? new Date().toISOString(), healthy: true, active: true },
+          ...bundleHistory.slice(-2).reverse().map((b) => ({ ...b, healthy: true, active: false })),
+        ],
+      };
     case "notifications.status":
     case "notifications.request":
       return { authorization: "authorized" };
@@ -301,6 +311,10 @@ async function handle(ws: ServerWebSocket<SessionData>, method: string, params: 
     case "share.present":
       console.log("[share]", JSON.stringify(p).slice(0, 200));
       return { completed: false };
+    case "push.register":
+      // Fake APNs token so the push wiring can be exercised (docs/PUSH.md).
+      setTimeout(() => broadcast([{ type: "push.token", token: "dev0000" + Buffer.from(String(Date.now())).toString("hex"), environment: "development" }]), 30);
+      return null;
     default:
       if (method.startsWith("haptics.")) {
         if (process.env.EXO_LOG_HAPTICS) console.log("[haptic]", method, JSON.stringify(p));

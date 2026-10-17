@@ -83,7 +83,6 @@ function Appearance() {
       <Toggle label="Expand thinking" detail="Show reasoning open by default" k="expandThinking" />
       <Toggle label="Expand tool calls" detail="Show tool output open by default" k="expandTools" />
       <Toggle label="Haptics" k="haptics" />
-      <Toggle label="Completion notifications" detail="When a chat finishes in the background" k="notifyOnComplete" />
     </>
   );
 }
