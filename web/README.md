@@ -1,0 +1,189 @@
+# exocortex-phone / web
+
+The hot-updatable half of the iPhone app: the entire UI, the daemon protocol
+client and all state. It runs in the Swift shell's WKWebView (`exo://app/`), in
+a desktop browser via the dev bridge, and in `bun test` via a fake bridge.
+Read `../docs/ARCHITECTURE.md`, `../docs/BRIDGE.md` and `../AGENTS.md` first.
+
+Stack: Vite + Preact + `@preact/signals` + TypeScript (strict), bun. No UI
+libraries. `marked` for Markdown; KaTeX and highlight.js are lazy chunks.
+
+```sh
+bun install
+bun run dev            # dev bridge (ssh whale) + Vite on http://127.0.0.1:5173
+bun run build          # tsc + vite → dist/ (relative URLs, hashed assets, dist/bundle.json)
+bun run serve:dist     # dev bridge also serving dist/ on http://127.0.0.1:5199
+bun test               # unit + fixture-replay tests (no network)
+bun run e2e            # Playwright WebKit, iPhone 13, against the real daemon (read-only)
+bun run e2e -- --live  # + one cheap send/stream and a new chat in phone-app-test
+bun e2e/cleanup.ts --yes   # delete what e2e/fixtures created on the daemon
+bun run sync-protocol  # re-vendor the daemon protocol (scripts/sync-protocol.sh)
+bun run publish -- --notes "…"   # ship to the phone (scripts/publish.ts)
+```
+
+Open the dev page with an iPhone-sized window; `?safe=47,34` simulates the
+notch/home-indicator insets, `?debug` enables diagnostic logs and debug
+globals, `?bridge=fake` runs with no daemon at all. `window.__exoApp` is the
+App root in every build (handy in Safari Web Inspector on the phone).
+
+## Data flow
+
+```
+ native shell ──events──▶ bridge/ ──channel.lines──▶ daemon/client.ts ──Event[]──▶ state/app.ts handleEvent
+   (WKWebView)  ◀─calls──         ◀──channel.write──   (reqId, handshake,            │ routes to stores:
+                                                          reconnect, liveness)       ├─ sidebar.ts      (conversations, folders, queue, activity)
+                                                                                     ├─ transcripts.ts  → transcript/reducer.ts (pure)
+                                                                                     ├─ daemon-info.ts  (tools, providers, defaults, usage)
+ ui/ components ◀── signals (fine-grained) ─────────────────────────────────────────┘  ui.ts / drafts.ts / settings.ts / updates.ts
+      │ user actions
+      └──▶ App methods (openConversation, submit, loadOlder, abort, …) ──▶ client.request(...)
+ persist.ts ⇄ bridge storage.* (sidebar/transcript caches, drafts, ui state, settings)
+```
+
+* **Boot** (`src/main.tsx`): detect bridge → `shell.hello` → `App.hydrate()`
+  (one `storage.getMany`: settings, ui, sidebar cache, daemon cache, the open
+  chat's transcript) → first render → `shell.ready` → `App.start()` (daemon
+  connection, update watcher, cache warm-up). The reload after a hot update
+  lands on the same page, chat and scroll anchor.
+* **Connection** (`daemon/client.ts`): opens a `lines` channel to
+  `127.0.0.1:46281`, sends `client_capabilities`, runs `onConnected` hooks (the
+  App sends `load_conversation` for the open chat *before* the multi-MB
+  bootstrap), then `ping` (whose answer is the bootstrap: tools, usage,
+  `conversations_list`, queue…). Status `ready` after `pong`. On
+  `channel.closed` pending requests fail with `ConnectionLostError` and it
+  reconnects (backoff 250 ms → 8 s; immediately on `ssh.state` connected).
+  A silent channel is detected by an idle `ping {updateStatusOnly}` probe and
+  on foreground after ≥3 s in background.
+* **Transcript** (`state/transcript/`): `reduceTranscript(state, event)` is
+  pure and keeps object identity of unchanged messages. Messages are keyed by
+  identity (`u:<startedAt>`, `a:<startedAt>`, `#n` for repeats) so the
+  optimistic echo → live tail → completed → canonical history transitions
+  never remount a row. The live tail (`pending`) follows the TUI: snapshots
+  (`streaming_started` blocks, `streaming_sync`, `history_updated.pendingAI`)
+  reconcile chunks; injected user turns commit the visible segment early and
+  completion subtracts it (`pending.committed`). History windows carry
+  absolute entry/block cursors; older pages prepend and split AI entries join.
+* **Rendering**: the transcript re-renders the live tail at most once per frame
+  (`useRafSignal`), Markdown is split per top-level block with an HTML cache so
+  streaming only touches the growing block, rows use `content-visibility`.
+  Scroll anchoring is manual (WebKit has no CSS scroll anchoring); see the
+  header comment of `ui/chat/Transcript.tsx` for the rules.
+
+## Module map
+
+| path | what |
+|---|---|
+| `src/main.tsx` | boot, error forwarding (`shell.log` error), gesture/keyboard plumbing |
+| `src/bridge/` | `types.ts` Bridge contract (BRIDGE.md v1), `native.ts`, `dev.ts`, `fake.ts`, `base.ts` (event fan-out), `methods.ts` (v1 list), `index.ts` `detectBridge()` |
+| `src/daemon/protocol/` | **generated** by `scripts/sync-protocol.sh` — never edit |
+| `src/daemon/types.ts` | hand-written re-exports + helpers (`EventOf<T>`, …) |
+| `src/daemon/client.ts` | `DaemonClient`: channel, handshake, `request()` (reqId, timeouts, `accept`, `resolveOn`), reconnect, liveness |
+| `src/state/app.ts` | `App` root: owns stores, routes events (`handleEvent`), user actions |
+| `src/state/sidebar.ts` | conversations/folders maps, tree rows, activity + folder aggregation, queue |
+| `src/state/transcript/model.ts` | display model (`Msg`, `PendingAI`, windows), identity keys, block helpers |
+| `src/state/transcript/reducer.ts` | pure transcript reducer (daemon events + local actions) |
+| `src/state/transcripts.ts` | per-conversation `TranscriptStore` (signals, tool outputs), LRU, on-device cache |
+| `src/state/{drafts,settings,ui,updates,daemon-info,images,persist}.ts` | drafts (debounced), settings, navigation/anchors/toasts, hot-update policy, bootstrap data, `get_image` previews, storage wrapper |
+| `src/commands/registry.ts` | slash commands |
+| `src/markdown/` | `render.ts` (marked + math + escaping, per-block cache), `lazy.ts` (KaTeX/hljs loaders), `highlight-langs.ts` |
+| `src/theme/` | exact Whale/Cerberus/Tonikawa palettes → CSS vars, `shell.setAppearance` |
+| `src/ui/Root.tsx`, `Pager.tsx` | three pages (settings \| sidebar \| chat) on native scroll-snap, update chip, toasts |
+| `src/ui/sidebar/` | virtualised sidebar, rows, long-press actions, pull-to-refresh |
+| `src/ui/chat/` | `ChatScreen` (header), `Transcript` (scroll/anchoring/paging), `messages.tsx` (rows, metadata line), `blocks.tsx` (block renderer registry + images), `Composer`, `toolstyle.ts` |
+| `src/ui/settings/` | settings page + section registry |
+| `src/ui/overlay/` | sheets, action sheets, confirmations |
+| `src/ui/common/` | `TopBar` (with page rail), `VirtualList` |
+| `dev/bridge-server.ts` | dev bridge (ssh channels, file storage in `.dev-storage/`, fake updates, `/__dev/*` hooks) |
+| `test/` | unit tests; `fixtures/*.ndjson` = recorded real daemon traffic (`e2e/record-fixture.ts`) |
+| `e2e/` | Playwright WebKit suite, scripted daemon client, cleanup, screenshot tour, montage |
+
+## Conventions
+
+* **State** lives in stores as signals; components read `.value` (auto
+  subscribe) and call App actions. Keep reducers pure and return the same
+  object when nothing changed. Prefer one signal per independently changing
+  thing over one big object.
+* **Never use localStorage/IndexedDB** — persist through `app.persist`
+  (`storage.*`), keys documented at the top of `src/state/persist.ts`. Keys are
+  `/`-separated `[A-Za-z0-9._-]` segments (`keySegment()` sanitises ids).
+* **Bridge**: check `bridge.has("method")` before calling anything newer than
+  v1; unknown events are ignored by design. Fire-and-forget with `bridge.send`.
+* **Daemon**: every command goes through `app.client.request()` (or `send()` for
+  fire-and-forget). Many commands are answered by a correlated event (`ack`,
+  `conversation_created`, …); some only by a broadcast — use `resolveOn`
+  (send_message resolves on `streaming_started`/`user_message` with its
+  `startedAt`). Never leave optimistic UI looking successful after a failure.
+* **Safety**: the dev bridge talks to the real daemon. Follow `../AGENTS.md`
+  (mutations only inside your own `phone-app-test` folder, cheapest model —
+  set `app.ui.newChatModel` — and clean up).
+* **Styling**: CSS next to the component (`*.css` imported by it), theme tokens
+  as `var(--kebab-token)`, monospace everywhere, square corners, hairlines
+  (`var(--hair)`), ≥44 px touch targets. Inputs are ≥16 px (no focus zoom).
+* **Haptics** via `app.haptic(style)`; copy via `app.copy(text)`; external links
+  via `app.openExternal(url)`.
+
+## Extension points
+
+**Add a daemon command / feature.** Commands and events are typed from the
+vendored protocol (`Command`, `Event`, `EventOf<"x">`). For a new action, add a
+method on `App` (or a small store module under `src/state/` owned by `App`)
+that calls `this.client.request({...}, { accept: (e) => e.type === "…" })`.
+For new events, route them in `App.handleEvent` (or give the store an
+`apply(e): boolean` like `SidebarStore`/`DaemonInfoStore` and call it there).
+Conversation-scoped events that change the transcript belong in
+`transcript/reducer.ts` (add the type to `TRANSCRIPT_EVENTS`, add a test in
+`test/transcript-reducer.test.ts`). If the protocol changed upstream, run
+`bun run sync-protocol` first.
+
+**Add a block renderer.** In any module imported at startup:
+```tsx
+import { registerBlockRenderer } from "../ui/chat/blocks";
+registerBlockRenderer("tool_call", ({ block, ctx }) => <MyToolView block={block} ctx={ctx} />);
+```
+`ctx` gives `app`, `store`, `convId`, a stable disclosure `key`
+(`isExpanded/toggleExpanded` in `ui/chat/expansion.ts`), `live`/`growing`
+flags and the paired tool `results`. Per-tool special cases can switch on
+`block.toolName` inside the `tool_call` renderer.
+
+**Add a slash command.** Append to `COMMANDS` in `src/commands/registry.ts` or
+call `registerCommand({ name, description, args?, needsConversation?, run(app, args) })`.
+The composer shows suggestions while typing `/…` and turns Send into Run;
+throwing from `run` shows the error and restores the draft.
+
+**Add a settings section.** `registerSettingsSection({ id, title, order, Component })`
+from `src/ui/settings/sections.tsx` (built-ins use orders 10–90). Reuse
+`Field`/`Toggle`; new persisted settings go in `Settings` + `DEFAULT_SETTINGS`
+(`src/state/settings.ts`).
+
+**Add a sheet / menu.** `openActionSheet({ title, message?, actions: [{ label, detail?, icon?, destructive?, run }] })`,
+`confirmAction({...})`, or a custom body with `openSheet((close) => <View onDone={close} />, { title })`
+(`src/ui/overlay/overlay.tsx`). While a sheet is open `app.ui.sheetOpen` is
+true (hot updates wait).
+
+**Add a page-level view / gesture.** Pages are the three children of `<Pager>`
+in `ui/Root.tsx`; keep them mounted (visibility gates work, not identity).
+Navigate with `app.setPage()` / `app.openConversation()`.
+
+**Add a native capability.** Additive per `../docs/BRIDGE.md`: add the method to
+`BridgeMethods` (+ `methods.ts` if it is v1), implement it in
+`dev/bridge-server.ts` and `FakeBridge`, and guard callers with `bridge.has()`.
+
+## Testing
+
+* `bun test` — reducer (incl. replay of recorded real streams), daemon client
+  against a scripted fake daemon (handshake order, correlation, timeouts,
+  reconnect, SSH drop, liveness), App flows on `FakeBridge` (cold start from
+  cache, send/stream/queue/abort/failure, new chat, drafts, hot update policy),
+  sidebar semantics, Markdown.
+* Record new fixtures: `bun e2e/record-fixture.ts <name> "<prompt>"` (creates a
+  cheap conversation in `phone-app-test`).
+* `bun run e2e` — WebKit iPhone 13 (390×844 @3x, touch) through the dev bridge:
+  sidebar, open chat, history paging with zero anchor drift, live streaming
+  with a main-thread lag probe, SSH drop (`--reconnect`), new chat, hot update
+  landing in place, themes. Screenshots in `.artifacts/`.
+  `bun e2e/tour.ts` takes a screenshot tour; `bun e2e/montage.ts out.png a.png b.png`
+  makes a contact sheet.
+
+Dev bridge hooks (`curl -X POST`): `/__dev/drop` (SSH drop), `/__dev/stage?version=V[&applyImmediately=1]`
+(staged update), `/__dev/keyboard?height=336` (keyboard), `/__dev/event` (any
+native event, JSON body), `GET /__dev/calls` (recent bridge calls).

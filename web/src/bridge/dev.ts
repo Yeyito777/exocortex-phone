@@ -99,5 +99,7 @@ export function defaultDevBridgeURL(): string {
   const param = new URLSearchParams(location.search).get("bridge");
   if (param && /^wss?:/.test(param)) return param;
   const proto = location.protocol === "https:" ? "wss:" : "ws:";
+  // Under `bun run dev` the page is served by Vite; talk to the bridge server directly.
+  if (import.meta.env?.DEV) return `${proto}//${location.hostname}:${import.meta.env.VITE_BRIDGE_PORT ?? "5199"}/__bridge`;
   return `${proto}//${location.host}/__bridge`;
 }
