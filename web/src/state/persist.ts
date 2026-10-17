@@ -6,6 +6,7 @@
  *   settings              Settings
  *   ui                    UiSnapshot (page, open chat, scroll anchors, expanded folders)
  *   drafts/<id>           Draft (per conversation; `new` / `new.<folderId>` for unsent new chats)
+ *   draftcfg/<id>         DraftConfig: sparse model/effort/speed overrides of a draft (schemaVersion 2)
  *   cache/sidebar         { savedAt, conversations, folders }
  *   cache/conv/<convId>   CachedTranscript (recently opened, bounded)
  *   cache/daemon          { tools, styles, providers, defaults }

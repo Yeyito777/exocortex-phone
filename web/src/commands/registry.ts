@@ -1,96 +1,113 @@
 /**
- * Slash commands typed in the composer (`/name args`). To add one, append a
- * `SlashCommand` to COMMANDS (or call `registerCommand` from a feature module).
- * `run` gets the App, so it can use any action/store; throw to show an error
- * and restore the draft.
+ * Slash commands typed at the start of the composer (`/name args`). Add one
+ * with `registerCommand({ name, description, run })` from any module imported
+ * at startup (built-ins live in ./builtin/). `run` gets the App and a
+ * `CommandContext` (notices, guards); throw (or `ctx.fail`) to show the error
+ * in the composer and restore the draft. Commands only run from an explicit
+ * Run tap: completion inserts text and never executes (PAR-199).
  */
 import type { App } from "../state/app";
-import { isThemeName, THEMES } from "../theme/themes";
+import type { CompletionItem } from "./macros";
+
+export type { CompletionItem };
+
+export interface CommandContext {
+  /** "/name" as typed. */
+  name: string;
+  /** Whitespace-split arguments. */
+  argv: string[];
+  convId: string | null;
+  draftId: string;
+  /** Show a local, selectable result notice; long ones also open the full reader. */
+  notice(text: string, opts?: { level?: "info" | "warning" | "error"; reader?: boolean; title?: string }): void;
+  /** Abort with a message for the composer error label. */
+  fail(message: string): never;
+  /** "Usage: /name" unless there are no arguments. */
+  noArgs(): void;
+  /** The open conversation, or "/name needs an existing conversation." */
+  requireConversation(): string;
+  /** "Stop generation before using /name." while the chat streams. */
+  requireIdle(): void;
+}
 
 export interface SlashCommand {
   /** Without the leading slash. */
   name: string;
   description: string;
-  /** Optional argument hint shown in suggestions, e.g. "<name>". */
+  /** Short argument hint, e.g. "<title>" (shown in suggestions). */
   args?: string;
+  /** Full usage, e.g. "/rename [title]" (hint footer, /help). */
+  usage?: string;
+  /** First-level argument choices. */
+  choices?: CompletionItem[];
+  /** Nested argument choices keyed by "/name arg …" (may include "/name"). */
+  getArgs?(app: App): Record<string, CompletionItem[]>;
   /** Available only with an open conversation. */
   needsConversation?: boolean;
-  run(app: App, args: string): void | Promise<void>;
+  /** True when this text is a prompt modifier (e.g. "/fast hello") rather than this command. */
+  isModifier?(text: string): boolean;
+  /** Lower ranks lead the picker (common configuration/navigation first). */
+  rank?: number;
+  run(app: App, args: string, ctx: CommandContext): void | Promise<void>;
 }
 
-const COMMANDS: SlashCommand[] = [
-  {
-    name: "new",
-    description: "Start a new chat (in the current chat's folder)",
-    run(app) {
-      const open = app.ui.openConvId.value;
-      const folderId = open ? app.sidebar.conversations.value.get(open)?.folderId ?? null : app.ui.newChatFolderId.value;
-      app.openConversation(null, { folderId });
-    },
-  },
-  {
-    name: "stop",
-    description: "Stop the running turn",
-    needsConversation: true,
-    async run(app) {
-      const id = app.ui.openConvId.value;
-      if (id) await app.abort(id);
-    },
-  },
-  {
-    name: "rename",
-    description: "Rename this chat",
-    args: "<title>",
-    needsConversation: true,
-    async run(app, args) {
-      const id = app.ui.openConvId.value;
-      if (!id || !args.trim()) throw new Error("Usage: /rename <title>");
-      await app.client.request({ type: "rename_conversation", convId: id, title: args.trim() }, { accept: (e) => e.type === "ack" });
-    },
-  },
-  {
-    name: "theme",
-    description: "Switch theme",
-    args: Object.keys(THEMES).join("|"),
-    run(app, args) {
-      const name = args.trim().toLowerCase();
-      if (!isThemeName(name)) throw new Error(`Unknown theme. Try: ${Object.keys(THEMES).join(", ")}`);
-      app.settings.update({ theme: name });
-    },
-  },
-  {
-    name: "reload",
-    description: "Reload the conversation from the daemon",
-    needsConversation: true,
-    run(app) {
-      const id = app.ui.openConvId.value;
-      if (id) app.requestLoad(id);
-    },
-  },
-];
+const COMMANDS: SlashCommand[] = [];
+const fallbacks = new Set<string>();
 
-export function registerCommand(cmd: SlashCommand): void {
+/**
+ * Register (or replace) a command. `fallback` registrations never replace an
+ * existing command, and are replaced by any later non-fallback one, so a
+ * feature module can own a command regardless of import order.
+ */
+export function registerCommand(cmd: SlashCommand, opts: { fallback?: boolean } = {}): void {
   const i = COMMANDS.findIndex((c) => c.name === cmd.name);
-  if (i >= 0) COMMANDS[i] = cmd;
-  else COMMANDS.push(cmd);
+  if (i >= 0) {
+    if (opts.fallback) return;
+    COMMANDS[i] = cmd;
+    fallbacks.delete(cmd.name);
+    return;
+  }
+  COMMANDS.push(cmd);
+  if (opts.fallback) fallbacks.add(cmd.name);
 }
 
 export function listCommands(): readonly SlashCommand[] {
   return COMMANDS;
 }
 
+export function getCommand(name: string): SlashCommand | undefined {
+  const n = name.startsWith("/") ? name.slice(1) : name;
+  return COMMANDS.find((c) => c.name === n);
+}
+
+/** Commands sorted for the picker: by rank, then registration order. */
+export function rankedCommands(): SlashCommand[] {
+  return COMMANDS.map((c, i) => ({ c, i })).sort((a, b) => (a.c.rank ?? 100) - (b.c.rank ?? 100) || a.i - b.i).map((x) => x.c);
+}
+
 /** Match `/name args` against registered commands (exact name). */
 export function findCommand(text: string): { command: SlashCommand; args: string } | null {
   const m = /^\/([a-z][\w-]*)(?:\s+([\s\S]*))?$/i.exec(text.trim());
   if (!m) return null;
-  const command = COMMANDS.find((c) => c.name === m[1]!.toLowerCase());
+  const command = getCommand(m[1]!.toLowerCase());
   return command ? { command, args: m[2] ?? "" } : null;
 }
 
-/** Suggestions for a partially typed `/na…` token. */
+/** Nested argument registry for one command (or all), keyed "/name …". */
+export function commandArgs(app: App, name?: string): Record<string, CompletionItem[]> {
+  const out: Record<string, CompletionItem[]> = {};
+  for (const c of COMMANDS) {
+    if (name && `/${c.name}` !== name) continue;
+    if (c.choices?.length) out[`/${c.name}`] = c.choices;
+    if (c.getArgs) Object.assign(out, c.getArgs(app));
+  }
+  return out;
+}
+
+/** Suggestions for a partially typed `/na…` token (name prefix only). */
 export function suggestCommands(text: string, hasConversation: boolean): SlashCommand[] {
   const m = /^\/([\w-]*)$/.exec(text);
   if (!m) return [];
   const prefix = m[1]!.toLowerCase();
-  return COMMANDS.filter((c) => c.name.startsWith(prefix) && (!c.needsConversation || hasConversation));
+  return rankedCommands().filter((c) => c.name.startsWith(prefix) && (!c.needsConversation || hasConversation));
 }

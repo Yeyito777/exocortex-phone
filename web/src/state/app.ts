@@ -29,10 +29,19 @@ import { Transcripts } from "./transcripts";
 import { UiStore, type Page, type UiSnapshot } from "./ui";
 import { UpdatesStore } from "./updates";
 import { applyTheme } from "../theme/apply";
-import { findCommand } from "../commands/registry";
+import "../commands/builtin";
+import { submitPrompt, type SubmitOptions } from "../commands/submit";
+import { ComposerStore } from "./composer";
+import { GenerationStore } from "./generation";
 
 const OLDER_PAGE_TURNS = 15;
 const INITIAL_BACKFILL_TURNS = 10;
+
+/** Which draft a send came from, and the text to put back if it fails. */
+export interface SendOrigin {
+  draftId?: string;
+  restoreText?: string;
+}
 
 interface SidebarCache {
   v: 1;
@@ -52,6 +61,10 @@ export class App {
   readonly transcripts: Transcripts;
   readonly images: ImageStore;
   readonly updates: UpdatesStore;
+  /** Model/effort/speed of chats and drafts, daemon defaults (§13). */
+  readonly generation: GenerationStore;
+  /** Composer errors, draft notices, in-flight submissions (§9). */
+  readonly composer = new ComposerStore();
   readonly ssh = signal<SSHState | null>(null);
   readonly appState = signal<"active" | "inactive" | "background">("active");
   readonly identity = signal<{ publicKey: string; fingerprint: string } | null>(null);
@@ -72,6 +85,11 @@ export class App {
     this.ui = new UiStore(this.persist, () => [...this.sidebar.expanded.value]);
     this.transcripts = new Transcripts(this.persist);
     this.images = new ImageStore(this.client);
+    this.generation = new GenerationStore(this.persist, this.daemon, this.client, () => this.sidebar.conversations.value, (id) => {
+      const s = this.transcripts.peek(id)?.current;
+      return s ? { provider: s.provider, model: s.model, effort: s.effort, fastMode: s.fastMode } : null;
+    });
+    this.generation.onSummaryPatch = (id, patch) => this.sidebar.patch(id, patch);
     this.updates = new UpdatesStore(bridge, {
       isIdle: () => this.isIdle(),
       isSafe: () => !this.ui.touching.value && !this.ui.sheetOpen.value && Date.now() - this.lastTypedAt > 2500,
@@ -151,6 +169,7 @@ export class App {
     void this.bridge.call("ssh.status").then((s) => { this.ssh.value = s; }, () => {});
     void this.bridge.call("identity.get").then((id) => { this.identity.value = id; }, () => {});
     void this.drafts.load();
+    void this.generation.load();
     this.client.start();
     this.updates.start();
     const tap = this.hello.launch.notificationTap;
@@ -398,29 +417,11 @@ export class App {
    * Submit the composer text for the open chat: a slash command, a new
    * conversation, a direct send, or (while a turn runs) a queued message.
    */
-  async submit(text: string, opts: { timing?: QueueTiming; images?: ImageAttachment[] } = {}): Promise<boolean> {
-    const trimmed = text.trim();
-    if (!trimmed && !opts.images?.length) return false;
-    const command = findCommand(trimmed);
-    if (command) {
-      const draftId = this.currentDraftId();
-      this.drafts.clear(draftId);
-      try {
-        await command.command.run(this, command.args);
-      } catch (err) {
-        this.drafts.set(draftId, text);
-        this.ui.toast(err instanceof Error ? err.message : String(err), "error");
-        return false;
-      }
-      return true;
-    }
-    const convId = this.ui.openConvId.value;
-    if (!convId) return this.newConversation(text, this.ui.newChatFolderId.value, opts.images);
-    if (this.isStreaming(convId)) return this.queueMessage(convId, text, opts.timing ?? "message-end", opts.images);
-    return this.sendMessage(convId, text, opts.images);
+  async submit(text: string, opts: SubmitOptions = {}): Promise<boolean> {
+    return submitPrompt(this, text, opts);
   }
 
-  async sendMessage(convId: string, text: string, images?: ImageAttachment[]): Promise<boolean> {
+  async sendMessage(convId: string, text: string, images?: ImageAttachment[], send: SendOrigin = {}): Promise<boolean> {
     const store = this.transcripts.get(convId);
     const startedAt = Date.now();
     const summary = this.sidebar.conversations.value.get(convId);
@@ -438,13 +439,12 @@ export class App {
     } catch (err) {
       // Never leave a message looking sent after telling the user it failed.
       store.dispatch({ type: "local_send_failed", startedAt });
-      if (!this.drafts.get(convId)) this.drafts.set(convId, text);
-      this.ui.toast(`Not sent: ${err instanceof Error ? err.message : String(err)}`, "error");
+      this.failSend(send.draftId ?? convId, send.restoreText ?? text, `Not sent: ${err instanceof Error ? err.message : String(err)}`);
       return false;
     }
   }
 
-  async queueMessage(convId: string, text: string, timing: QueueTiming, images?: ImageAttachment[]): Promise<boolean> {
+  async queueMessage(convId: string, text: string, timing: QueueTiming, images?: ImageAttachment[], send: SendOrigin = {}): Promise<boolean> {
     const queueId = uuid().toLowerCase();
     const optimistic = { id: queueId, convId, text, timing, source: "daemon" as const, createdAt: Date.now(), ...(images?.length ? { images } : {}) };
     this.sidebar.addOptimisticQueue(optimistic);
@@ -455,8 +455,7 @@ export class App {
       return true;
     } catch (err) {
       this.sidebar.removeQueued(queueId);
-      if (!this.drafts.get(convId)) this.drafts.set(convId, text);
-      this.ui.toast(`Not queued: ${err instanceof Error ? err.message : String(err)}`, "error");
+      this.failSend(send.draftId ?? convId, send.restoreText ?? text, `Not queued: ${err instanceof Error ? err.message : String(err)}`);
       return false;
     }
   }
@@ -466,12 +465,15 @@ export class App {
     this.client.request({ type: "unqueue_message", queueId }).catch((err: unknown) => this.ui.toast(String(err instanceof Error ? err.message : err), "error"));
   }
 
-  async newConversation(text: string, folderId: string | null, images?: ImageAttachment[]): Promise<boolean> {
+  async newConversation(text: string, folderId: string | null, images?: ImageAttachment[], send: SendOrigin = {}): Promise<boolean> {
     const convId = newConversationId();
     const startedAt = Date.now();
-    const draftId = newDraftId(folderId);
+    const draftId = send.draftId ?? newDraftId(folderId);
+    // Only explicit overrides go on the wire; the daemon applies its own defaults (PAR-277).
     const pick = this.ui.newChatModel.value;
-    const defaults = pick ? { ...this.daemon.defaults.value?.defaults, ...pick } : this.daemon.defaults.value?.defaults;
+    const overrides = { ...this.generation.wireOverrides(draftId), ...(pick ? { provider: pick.provider, model: pick.model, ...(pick.effort ? { effort: pick.effort } : {}) } : {}) };
+    const resolved = this.generation.forDraft(draftId);
+    const defaults = { ...resolved, ...overrides };
     const now = Date.now();
     let minOrder = 0;
     for (const c of this.sidebar.conversations.value.values()) if (!c.pinned && (c.folderId ?? null) === folderId && c.sortOrder < minOrder) minOrder = c.sortOrder;
@@ -493,11 +495,13 @@ export class App {
     try {
       const created = await this.client.request<ConversationCreatedEvent>({
         type: "new_conversation", convId, title: "pending", folderId,
-        ...(pick ? { provider: pick.provider, model: pick.model, ...(pick.effort ? { effort: pick.effort } : {}) } : {}),
+        ...overrides,
         initialMessage: { text, startedAt, ...(images?.length ? { images } : {}) },
       }, { accept: (e) => e.type === "conversation_created" });
       store.dispatch({ type: "local_send_accepted", startedAt });
       this.sidebar.patch(convId, { provider: created.provider, model: created.model, effort: created.effort, fastMode: created.fastMode });
+      // The draft's overrides now live on the conversation; the next new chat inherits again.
+      this.generation.setDraftConfig(draftId, {});
       if (this.ui.openConvId.value !== convId) this.client.send({ type: "unsubscribe", convId });
       return true;
     } catch (err) {
@@ -509,10 +513,21 @@ export class App {
           this.ui.newChatFolderId.value = folderId;
         }
       });
-      if (!this.drafts.get(draftId)) this.drafts.set(draftId, text);
-      this.ui.toast(`Could not start the chat: ${err instanceof Error ? err.message : String(err)}`, "error");
+      this.failSend(draftId, send.restoreText ?? text, `Could not start the chat: ${err instanceof Error ? err.message : String(err)}`);
       return false;
     }
+  }
+
+  /**
+   * A send failed: restore the text into its originating draft (after the
+   * draft's newer text, if any) and show the error there (PAR-185/189).
+   */
+  private failSend(draftId: string, text: string, message: string): void {
+    const cur = this.drafts.get(draftId);
+    if (!cur) this.drafts.set(draftId, text);
+    else if (cur !== text) this.drafts.set(draftId, `${text}\n${cur}`);
+    this.composer.setError(draftId, message);
+    if (draftId !== this.currentDraftId()) this.ui.toast(message, "error");
   }
 
   async abort(convId: string): Promise<void> {
