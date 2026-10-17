@@ -1,0 +1,84 @@
+/**
+ * Boot sequence (cold start must be instant):
+ *   1. detect + start the bridge (shell.hello)
+ *   2. hydrate stores from native storage (sidebar, open transcript, settings, ui)
+ *   3. first render → shell.ready (marks this bundle healthy for the watchdog)
+ *   4. start network: daemon connection, update watcher, background cache warm-up
+ */
+import { render } from "preact";
+import { detectBridge } from "./bridge";
+import type { Bridge } from "./bridge/types";
+import { App } from "./state/app";
+import { AppContext } from "./ui/context";
+import { Root } from "./ui/Root";
+import "./styles/base.css";
+import "./styles/markdown.css";
+
+function installErrorForwarding(bridge: Bridge): void {
+  let sent = 0;
+  const forward = (message: string, data?: unknown) => {
+    if (sent++ > 50) return; // never flood the report log
+    bridge.send("shell.log", { level: "error", message, ...(data !== undefined ? { data } : {}) });
+  };
+  window.addEventListener("error", (e: ErrorEvent) => forward(`js error: ${e.message}`, { source: e.filename, line: e.lineno, col: e.colno, stack: e.error?.stack }));
+  window.addEventListener("unhandledrejection", (e: PromiseRejectionEvent) => {
+    const r = e.reason;
+    forward(`unhandled rejection: ${r instanceof Error ? r.message : String(r)}`, r instanceof Error ? { stack: r.stack } : undefined);
+  });
+}
+
+function installGestureTracking(app: App): void {
+  const set = (v: boolean) => { if (app.ui.touching.peek() !== v) app.ui.touching.value = v; };
+  const onTouch = (e: TouchEvent) => set(e.touches.length > 0);
+  window.addEventListener("touchstart", onTouch, { passive: true, capture: true });
+  window.addEventListener("touchend", onTouch, { passive: true, capture: true });
+  window.addEventListener("touchcancel", onTouch, { passive: true, capture: true });
+}
+
+function installKeyboardLayout(app: App): void {
+  const root = document.documentElement;
+  app.bridge.on("keyboard", (k) => {
+    root.style.setProperty("--kb-duration", `${Math.max(0, k.duration)}s`);
+    if (k.curve) root.style.setProperty("--kb-curve", k.curve);
+    root.style.setProperty("--kb", `${k.visible ? Math.max(0, k.height) : 0}px`);
+  });
+  // WebKit must never shift the page for the focused input: undo any attempt.
+  addEventListener("scroll", () => { if (scrollX || scrollY) scrollTo(0, 0); }, { passive: true });
+  const vv = window.visualViewport;
+  vv?.addEventListener("scroll", () => { if (vv.offsetTop) scrollTo(0, 0); });
+}
+
+function devSafeAreas(): void {
+  // ?safe=47,34 simulates an iPhone's insets in desktop browsers.
+  const p = new URLSearchParams(location.search).get("safe");
+  if (!p) return;
+  const [top = "0", bottom = "0"] = p.split(",");
+  document.documentElement.style.setProperty("--sat", `${top}px`);
+  document.documentElement.style.setProperty("--sab", `${bottom}px`);
+}
+
+async function boot(): Promise<void> {
+  devSafeAreas();
+  const bridge = detectBridge();
+  installErrorForwarding(bridge);
+  await bridge.start();
+  const app = new App(bridge);
+  (window as unknown as { __exoApp?: App }).__exoApp = app;
+  installGestureTracking(app);
+  installKeyboardLayout(app);
+  await app.hydrate();
+  const mount = document.getElementById("app")!;
+  render(<AppContext.Provider value={app}><Root /></AppContext.Provider>, mount);
+  requestAnimationFrame(() => {
+    bridge.send("shell.ready", { version: bridge.hello.bundle.version });
+    app.start();
+  });
+}
+
+boot().catch((err: unknown) => {
+  const mount = document.getElementById("app")!;
+  const text = err instanceof Error ? `${err.message}\n${err.stack ?? ""}` : String(err);
+  mount.innerHTML = `<div class="boot-error"><b>Exocortex failed to start.</b><pre></pre></div>`;
+  mount.querySelector("pre")!.textContent = text;
+  try { window.webkit?.messageHandlers?.exo?.postMessage({ method: "shell.log", params: { level: "error", message: `boot failed: ${text}` } }); } catch { /* nothing else to do */ }
+});

@@ -1,0 +1,40 @@
+.topbar {
+  flex: none;
+  position: relative;
+  z-index: 5;
+  padding-top: var(--sat);
+  background: color-mix(in srgb, var(--app-background) 92%, transparent);
+  -webkit-backdrop-filter: blur(18px) saturate(1.4);
+  backdrop-filter: blur(18px) saturate(1.4);
+  border-bottom: var(--hair) solid color-mix(in srgb, var(--border) 55%, transparent);
+}
+.topbar-row {
+  display: flex;
+  align-items: center;
+  min-height: var(--topbar-h);
+  padding: 0 4px;
+  gap: 2px;
+}
+.topbar-side { display: flex; align-items: center; flex: none; min-width: 44px; }
+.topbar-side.right { justify-content: flex-end; }
+.topbar-center { flex: 1; min-width: 0; display: flex; align-items: center; }
+.topbar-rail {
+  position: absolute;
+  left: 0;
+  right: 0;
+  bottom: -1px;
+  display: flex;
+  gap: 3px;
+  padding: 0 0;
+  height: 2px;
+  pointer-events: none;
+}
+.topbar-rail span { flex: 1; background: transparent; transition: background 0.25s; }
+.topbar-rail span.on { background: var(--accent); }
+.topbar-title {
+  font-size: 12px;
+  font-weight: 700;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+  padding: 0 8px;
+}

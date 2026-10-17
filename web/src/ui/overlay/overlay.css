@@ -1,0 +1,57 @@
+.overlay { position: fixed; inset: 0; z-index: 50; pointer-events: none; }
+.overlay.shown { pointer-events: auto; }
+.overlay-backdrop {
+  position: absolute;
+  inset: 0;
+  background: rgb(0 0 0 / 0.55);
+  opacity: 0;
+  transition: opacity 0.22s var(--ease-out);
+}
+.overlay.shown .overlay-backdrop { opacity: 1; }
+.sheet {
+  position: absolute;
+  left: 0;
+  right: 0;
+  bottom: 0;
+  max-height: 82%;
+  display: flex;
+  flex-direction: column;
+  background: var(--sidebar-background);
+  border-top: var(--hair) solid color-mix(in srgb, var(--border) 70%, transparent);
+  padding-bottom: max(var(--sab), 12px);
+  transform: translateY(100%);
+  transition: transform 0.28s var(--ease-out);
+  box-shadow: 0 -12px 40px rgb(0 0 0 / 0.45);
+}
+.overlay.shown .sheet { transform: translateY(0); }
+.sheet-grabber { padding: 8px 16px 6px; touch-action: none; }
+.sheet-grabber > span {
+  display: block;
+  width: 36px;
+  height: 4px;
+  margin: 0 auto 6px;
+  border-radius: 2px;
+  background: color-mix(in srgb, var(--text) 25%, transparent);
+}
+.sheet-title { color: var(--muted); padding: 2px 0 4px; }
+.sheet-body { overflow-y: auto; -webkit-overflow-scrolling: touch; overscroll-behavior: contain; }
+.action-list { display: flex; flex-direction: column; }
+.action-message { padding: 4px 16px 10px; color: var(--muted); font-size: 13px; }
+.action-item {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  min-height: 52px;
+  padding: 8px 16px;
+  text-align: left;
+  border-top: var(--hair) solid color-mix(in srgb, var(--border) 45%, transparent);
+  font-size: 15px;
+}
+.action-item:active { background: var(--selection-background); }
+.action-item:disabled { opacity: 0.35; }
+.action-item.destructive { color: var(--error); }
+.action-item.cancel { justify-content: center; color: var(--muted); }
+.action-icon { width: 22px; height: 22px; color: var(--secondary-accent); display: inline-flex; }
+.action-icon svg { width: 22px; height: 22px; }
+.action-text { display: flex; flex-direction: column; min-width: 0; }
+.action-detail { font-size: var(--fs-meta); color: var(--muted); }
