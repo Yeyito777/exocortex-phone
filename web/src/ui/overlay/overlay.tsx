@@ -47,6 +47,10 @@ export function closeOverlay(id?: number): void {
   entry.onClose?.();
 }
 
+export function closeAllOverlays(): void {
+  for (const e of [...stack.value].reverse()) closeOverlay(e.id);
+}
+
 export function openActionSheet(opts: { title?: string; message?: string; actions: SheetAction[] }): () => void {
   return openSheet((close) => (
     <div class="action-list">

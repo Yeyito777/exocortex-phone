@@ -365,6 +365,7 @@ export class DaemonClient {
       this.log("warn", "channel write failed", errorText(err));
       this.handleClosed(errorText(err));
       this.bridge.send("channel.close", { channelId });
+      void this.bridge.call("ssh.connect").catch(() => {});
     });
   }
 
@@ -436,6 +437,7 @@ export class DaemonClient {
       if (this.generation === generation && !(err instanceof ConnectionLostError)) {
         this.log("warn", "daemon liveness probe failed; reconnecting", errorText(err));
         this.reconnect("The daemon stopped answering.");
+        void this.bridge.call("ssh.connect").catch(() => {});
       }
       return false;
     } finally {

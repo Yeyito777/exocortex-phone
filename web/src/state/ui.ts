@@ -46,6 +46,8 @@ export class UiStore {
   readonly composerFocused = signal(false);
   readonly keyboard = signal({ visible: false, height: 0, duration: 0.25, curve: "ease" });
   readonly sheetOpen = signal(false);
+  /** The pager is between pages (swipe or programmatic transition in progress). */
+  readonly paging = signal(false);
   private toastSeq = 0;
 
   constructor(private readonly persist: Persist, private readonly expanded: () => string[]) {}
