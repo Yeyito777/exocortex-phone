@@ -1,0 +1,27 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no, viewport-fit=cover">
+<meta name="color-scheme" content="dark">
+<title>Exocortex shell harness</title>
+<link rel="stylesheet" href="harness.css">
+</head>
+<body>
+<header>
+  <h1>Shell harness</h1>
+  <div id="summary">waiting for shell.hello…</div>
+</header>
+<main id="main">
+  <section id="selftest"><h2>Self-test</h2><div id="results"></div></section>
+  <section id="controls"></section>
+  <section><h2>Events</h2><pre id="events"></pre></section>
+  <section><h2>Methods</h2><div id="methods"></div></section>
+</main>
+<footer id="composer">
+  <textarea id="input" rows="1" placeholder="Focus me: the page must not shift"></textarea>
+  <button id="send">Echo</button>
+</footer>
+<script src="harness.js"></script>
+</body>
+</html>

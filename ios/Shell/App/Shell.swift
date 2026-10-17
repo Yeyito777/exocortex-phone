@@ -1,0 +1,293 @@
+import Network
+import os
+import UIKit
+
+/// Persisted look of the shell chrome, so a cold launch starts in the web
+/// app's theme colour before the page paints.
+struct Appearance: Codable {
+    var backgroundHex = "#000000"
+    var statusBar = "light"
+
+    var backgroundColor: UIColor { UIColor(hex: backgroundHex) ?? .black }
+    var statusBarStyle: UIStatusBarStyle { statusBar == "dark" ? .darkContent : .lightContent }
+
+    static let defaultsKey = "exo.appearance"
+
+    static func load() -> Appearance {
+        guard let data = UserDefaults.standard.data(forKey: defaultsKey),
+              let appearance = try? JSONDecoder().decode(Appearance.self, from: data) else { return Appearance() }
+        return appearance
+    }
+
+    func save() {
+        if let data = try? JSONEncoder().encode(self) { UserDefaults.standard.set(data, forKey: Self.defaultsKey) }
+    }
+}
+
+/// Composition root: owns every subsystem and the app-level state the
+/// bridge exposes. One per process.
+@MainActor
+final class Shell {
+    static let shared = Shell()
+
+    private let log = Logger(subsystem: "dev.yeyito.exocortex-phone", category: "shell")
+    let events = EventHub()
+    let ssh: SSHConnection
+    let updater: Updater
+    let storage: Storage
+    let notifications: Notifications
+    let audio: AudioRecorder
+    let media = MediaPicker()
+    let haptics = Haptics()
+    private(set) var bridge: Bridge!
+    weak var viewController: ShellViewController?
+
+    private(set) var appearance = Appearance.load()
+    private(set) var appState = "inactive"
+    private var network: JSONValue = ["status": "requiresConnection", "expensive": false, "constrained": false]
+    private var lastPathSignature: String?
+    private let pathMonitor = NWPathMonitor()
+
+    private var helloSeen = false
+    private var launchTap: JSONValue?
+    private var launchURL: String?
+
+    private var webIdleTimerDisabled = false
+    private var recordingAwake = false
+    private var backgroundWorkActive = false
+    private var backgroundTask: UIBackgroundTaskIdentifier = .invalid
+
+    private init() {
+        let appSupport = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
+        try? FileManager.default.createDirectory(at: appSupport, withIntermediateDirectories: true)
+        ssh = SSHConnection(events: events)
+        updater = Updater(ssh: ssh, events: events, appSupport: appSupport)
+        storage = Storage(root: appSupport.appendingPathComponent("storage", isDirectory: true))
+        notifications = Notifications(events: events)
+        audio = AudioRecorder(events: events, appSupport: appSupport)
+        bridge = Bridge(shell: self)
+
+        updater.reloadPage = { [weak self] in self?.reloadPage() }
+        notifications.onTap = { [weak self] tap in self?.notificationTapped(tap) }
+        audio.setRecordingAwake = { [weak self] awake in
+            self?.recordingAwake = awake
+            self?.applyIdleTimer()
+        }
+        media.presenter = { [weak self] in self?.viewController }
+        startEnvironmentMonitors()
+        ssh.connect()
+    }
+
+    // MARK: Page
+
+    func pageWillLoad() {
+        helloSeen = false
+        events.setDeliveryEnabled(false)
+        events.dropChannelEvents()
+        ssh.pageDidReload()
+        audio.stopPlayback()
+        updater.pageWillLoad()
+    }
+
+    func reloadPage() {
+        viewController?.loadBundle()
+    }
+
+    func hello() -> JSONValue {
+        var launch: [String: JSONValue] = [:]
+        if !helloSeen {
+            if let launchTap { launch["notificationTap"] = launchTap }
+            if let launchURL { launch["url"] = .string(launchURL) }
+            launchTap = nil
+            launchURL = nil
+        }
+        if let rolledBack = updater.takeRolledBackFrom() { launch["rolledBackFrom"] = .string(rolledBack) }
+        helloSeen = true
+        events.setDeliveryEnabled(true)
+        let boot = updater.boot
+        return [
+            "bridgeVersion": 1,
+            "shell": ["version": .string(DeviceInfo.shellVersion), "build": .int(DeviceInfo.shellBuild)],
+            "bundle": ["version": .string(boot.version), "source": .string(boot.source.rawValue), "firstBoot": .bool(boot.firstBoot)],
+            "methods": .array(bridge.methodNames.map { .string($0) }),
+            "device": DeviceInfo.json,
+            "appState": .string(appState),
+            "launch": .object(launch),
+        ]
+    }
+
+    var stateJSON: JSONValue {
+        var state: [String: JSONValue] = [
+            "appState": .string(appState),
+            "network": network,
+            "keyboard": viewController?.keyboard ?? ["visible": false, "height": 0],
+        ]
+        if let safeArea = viewController?.safeAreaJSON { state["safeArea"] = safeArea }
+        return .object(state)
+    }
+
+    func webLog(level: String, message: String, data: JSONValue?) {
+        let web = Logger(subsystem: "dev.yeyito.exocortex-phone", category: "web")
+        let detail = data.flatMap { try? $0.jsonData() }.map { String(decoding: $0, as: UTF8.self) } ?? ""
+        switch level {
+        case "debug": web.debug("\(message, privacy: .public) \(detail, privacy: .public)")
+        case "warn":
+            web.warning("\(message, privacy: .public) \(detail, privacy: .public)")
+            updater.reporter.log(level: level, message: message, data: data)
+        case "error":
+            web.error("\(message, privacy: .public) \(detail, privacy: .public)")
+            updater.reporter.log(level: level, message: message, data: data)
+        default: web.info("\(message, privacy: .public) \(detail, privacy: .public)")
+        }
+    }
+
+    // MARK: Launch routing
+
+    func notificationTapped(_ tap: JSONValue) {
+        if helloSeen {
+            events.emit("notifications.tapped", ["tap": tap])
+        } else {
+            launchTap = tap
+        }
+    }
+
+    func openedURL(_ url: URL) {
+        if helloSeen {
+            events.emit("url.open", ["url": .string(url.absoluteString)])
+        } else {
+            launchURL = url.absoluteString
+        }
+    }
+
+    // MARK: Appearance / idle timer
+
+    func setAppearance(_ params: BridgeParams) throws {
+        var next = appearance
+        if let hex = try params.optionalString("backgroundColor") {
+            guard UIColor(hex: hex) != nil else { throw BridgeError.badParams("backgroundColor must be #rrggbb") }
+            next.backgroundHex = hex
+        }
+        if let style = try params.optionalString("statusBarStyle") {
+            guard style == "light" || style == "dark" else { throw BridgeError.badParams("statusBarStyle must be light or dark") }
+            next.statusBar = style
+        }
+        appearance = next
+        next.save()
+        viewController?.applyAppearance(next)
+    }
+
+    func setWebIdleTimerDisabled(_ disabled: Bool) {
+        webIdleTimerDisabled = disabled
+        applyIdleTimer()
+    }
+
+    private func applyIdleTimer() {
+        UIApplication.shared.isIdleTimerDisabled = webIdleTimerDisabled || recordingAwake
+    }
+
+    // MARK: Background work
+
+    func setBackgroundWork(active: Bool, reason: String?) {
+        backgroundWorkActive = active
+        if active, appState == "background" {
+            beginBackgroundTask(name: reason ?? "Exocortex background work")
+        } else if !active {
+            endBackgroundTask()
+        }
+    }
+
+    private func beginBackgroundTask(name: String) {
+        guard backgroundTask == .invalid else { return }
+        backgroundTask = UIApplication.shared.beginBackgroundTask(withName: name) { [weak self] in
+            MainActor.assumeIsolated { self?.endBackgroundTask() }
+        }
+        log.info("background task began: \(name, privacy: .public)")
+    }
+
+    private func endBackgroundTask() {
+        guard backgroundTask != .invalid else { return }
+        UIApplication.shared.endBackgroundTask(backgroundTask)
+        backgroundTask = .invalid
+        log.info("background task ended")
+    }
+
+    // MARK: App lifecycle
+
+    func appStateChanged(_ state: String) {
+        guard state != appState else { return }
+        appState = state
+        events.emit("app.state", ["state": .string(state)])
+        switch state {
+        case "active":
+            endBackgroundTask()
+            haptics.prepareAll()
+            ssh.appDidBecomeActive()
+            updater.appDidBecomeActive()
+        case "background":
+            audio.interruptRecording(reason: "background")
+            updater.appDidEnterBackground()
+            // Always a short grace so the page can persist state; longer
+            // while the page holds background work (streams finishing).
+            beginBackgroundTask(name: backgroundWorkActive ? "Exocortex background work" : "Exocortex persist")
+            if !backgroundWorkActive {
+                Task { [weak self] in
+                    try? await Task.sleep(for: .seconds(5))
+                    guard let self, !self.backgroundWorkActive, self.appState == "background" else { return }
+                    self.endBackgroundTask()
+                }
+            }
+        default:
+            break
+        }
+    }
+
+    private func startEnvironmentMonitors() {
+        pathMonitor.pathUpdateHandler = { [weak self] path in
+            let status: String = switch path.status {
+            case .satisfied: "satisfied"
+            case .unsatisfied: "unsatisfied"
+            default: "requiresConnection"
+            }
+            var event: [String: JSONValue] = [
+                "status": .string(status),
+                "expensive": .bool(path.isExpensive),
+                "constrained": .bool(path.isConstrained),
+            ]
+            let interface: String? = if path.usesInterfaceType(.wifi) { "wifi" }
+                else if path.usesInterfaceType(.cellular) { "cellular" }
+                else if path.usesInterfaceType(.wiredEthernet) { "wired" }
+                else if path.status == .satisfied { "other" } else { nil }
+            if let interface { event["interface"] = .string(interface) }
+            let satisfied = path.status == .satisfied
+            let signature = "\(status)|\(interface ?? "")|\(path.isExpensive)|\(path.isConstrained)"
+            Task { @MainActor in self?.networkChanged(event, satisfied: satisfied, signature: signature) }
+        }
+        pathMonitor.start(queue: DispatchQueue(label: "dev.yeyito.exocortex.path"))
+
+        NotificationCenter.default.addObserver(
+            forName: UIApplication.didReceiveMemoryWarningNotification, object: nil, queue: .main
+        ) { [weak self] _ in
+            MainActor.assumeIsolated { self?.events.emit("memory.warning") }
+        }
+    }
+
+    private func networkChanged(_ event: [String: JSONValue], satisfied: Bool, signature: String) {
+        guard signature != lastPathSignature else { return }
+        let isFirst = lastPathSignature == nil
+        lastPathSignature = signature
+        network = .object(event)
+        events.emit("network", event)
+        if !isFirst { ssh.networkPathChanged(satisfied: satisfied) }
+    }
+}
+
+extension UIColor {
+    convenience init?(hex: String) {
+        var text = hex.trimmingCharacters(in: .whitespaces)
+        guard text.hasPrefix("#") else { return nil }
+        text.removeFirst()
+        guard text.count == 6, let value = UInt32(text, radix: 16) else { return nil }
+        self.init(red: CGFloat((value >> 16) & 0xFF) / 255, green: CGFloat((value >> 8) & 0xFF) / 255,
+                  blue: CGFloat(value & 0xFF) / 255, alpha: 1)
+    }
+}

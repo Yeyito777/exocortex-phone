@@ -1,0 +1,162 @@
+import Foundation
+import UIKit
+import UserNotifications
+
+/// Local notifications, badge, APNs registration, and tap routing. Installed
+/// as the notification-center delegate at launch so cold-launch taps are seen.
+@MainActor
+final class Notifications: NSObject, UNUserNotificationCenterDelegate {
+    private let events: EventHub
+    private let center = UNUserNotificationCenter.current()
+    /// Delivers taps: before the first `shell.hello` they become
+    /// `hello.launch.notificationTap`, afterwards `notifications.tapped` events.
+    var onTap: (JSONValue) -> Void = { _ in }
+
+    nonisolated private static let dataKey = "exoData"
+
+    init(events: EventHub) {
+        self.events = events
+        super.init()
+        center.delegate = self
+    }
+
+    func status() async -> JSONValue {
+        let settings = await center.notificationSettings()
+        return ["authorization": .string(Self.name(settings.authorizationStatus))]
+    }
+
+    func request() async throws -> JSONValue {
+        _ = try? await center.requestAuthorization(options: [.alert, .sound, .badge])
+        return await status()
+    }
+
+    func post(_ params: BridgeParams) async throws {
+        let id = try params.string("id")
+        let content = UNMutableNotificationContent()
+        content.title = try params.string("title")
+        content.body = try params.string("body")
+        if let subtitle = try params.optionalString("subtitle") { content.subtitle = subtitle }
+        if let threadId = try params.optionalString("threadId") { content.threadIdentifier = threadId }
+        if try params.optionalBool("sound") ?? true { content.sound = .default }
+        if let data = params["data"] {
+            content.userInfo = [Self.dataKey: String(decoding: try data.jsonData(), as: UTF8.self)]
+        }
+        try await center.add(UNNotificationRequest(identifier: id, content: content, trigger: nil))
+    }
+
+    func remove(ids: [String]?, threadId: String?) async {
+        var targets = Set(ids ?? [])
+        if let threadId {
+            for notification in await center.deliveredNotifications()
+            where notification.request.content.threadIdentifier == threadId {
+                targets.insert(notification.request.identifier)
+            }
+            for request in await center.pendingNotificationRequests() where request.content.threadIdentifier == threadId {
+                targets.insert(request.identifier)
+            }
+        }
+        if ids == nil && threadId == nil {
+            center.removeAllDeliveredNotifications()
+            center.removeAllPendingNotificationRequests()
+            return
+        }
+        let list = Array(targets)
+        center.removeDeliveredNotifications(withIdentifiers: list)
+        center.removePendingNotificationRequests(withIdentifiers: list)
+    }
+
+    func setBadge(_ count: Int) async throws {
+        try await center.setBadgeCount(max(0, count))
+    }
+
+    // MARK: Push
+
+    /// `aps-environment` from the embedded provisioning profile; nil when
+    /// the build has no push entitlement.
+    static let apsEnvironment: String? = {
+        #if targetEnvironment(simulator)
+        return "development"
+        #else
+        guard let url = Bundle.main.url(forResource: "embedded", withExtension: "mobileprovision"),
+              let data = try? Data(contentsOf: url) else { return nil }
+        let text = String(decoding: data, as: UTF8.self)
+        guard let start = text.range(of: "<?xml"), let end = text.range(of: "</plist>") else { return nil }
+        let plistData = Data(text[start.lowerBound..<end.upperBound].utf8)
+        guard let plist = try? PropertyListSerialization.propertyList(from: plistData, format: nil) as? [String: Any],
+              let entitlements = plist["Entitlements"] as? [String: Any] else { return nil }
+        return entitlements["aps-environment"] as? String
+        #endif
+    }()
+
+    func register() throws {
+        guard Self.apsEnvironment != nil else {
+            throw BridgeError.unavailable("This build has no push entitlement")
+        }
+        UIApplication.shared.registerForRemoteNotifications()
+    }
+
+    func didRegister(token: Data) {
+        let hex = token.map { String(format: "%02x", $0) }.joined()
+        events.emit("push.token", ["token": .string(hex), "environment": .string(Self.apsEnvironment ?? "development")])
+    }
+
+    func didFailToRegister(_ error: Error) {
+        events.emit("push.error", ["error": .string(error.localizedDescription)])
+    }
+
+    func didReceiveRemote(_ userInfo: [AnyHashable: Any]) {
+        events.emit("push.received", ["data": Self.json(userInfo)])
+    }
+
+    // MARK: UNUserNotificationCenterDelegate
+
+    nonisolated func userNotificationCenter(
+        _ center: UNUserNotificationCenter,
+        willPresent notification: UNNotification
+    ) async -> UNNotificationPresentationOptions {
+        // The web app decides whether to post; once posted, always show.
+        // (Remote payloads reach the page as `push.received` via the app
+        // delegate's didReceiveRemoteNotification.)
+        return [.banner, .sound, .list]
+    }
+
+    nonisolated func userNotificationCenter(
+        _ center: UNUserNotificationCenter,
+        didReceive response: UNNotificationResponse
+    ) async {
+        let request = response.notification.request
+        var tap: [String: JSONValue] = ["id": .string(request.identifier)]
+        if !request.content.threadIdentifier.isEmpty { tap["threadId"] = .string(request.content.threadIdentifier) }
+        let userInfo = request.content.userInfo
+        if let encoded = userInfo[Self.dataKey] as? String, let value = try? JSONValue.parse(Data(encoded.utf8)) {
+            tap["data"] = value
+        } else if request.trigger is UNPushNotificationTrigger {
+            tap["data"] = JSONValue(foundation: Self.plistSafe(userInfo))
+        }
+        let value = JSONValue.object(tap)
+        await MainActor.run { self.onTap(value) }
+    }
+
+    // MARK: Helpers
+
+    nonisolated private static func plistSafe(_ userInfo: [AnyHashable: Any]) -> [String: Any] {
+        var result: [String: Any] = [:]
+        for (key, value) in userInfo { result[String(describing: key)] = value }
+        return result
+    }
+
+    nonisolated private static func json(_ userInfo: [AnyHashable: Any]) -> JSONValue {
+        JSONValue(foundation: plistSafe(userInfo))
+    }
+
+    private static func name(_ status: UNAuthorizationStatus) -> String {
+        switch status {
+        case .notDetermined: "notDetermined"
+        case .denied: "denied"
+        case .authorized: "authorized"
+        case .provisional: "provisional"
+        case .ephemeral: "ephemeral"
+        @unknown default: "notDetermined"
+        }
+    }
+}
