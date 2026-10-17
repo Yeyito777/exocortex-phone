@@ -74,7 +74,7 @@ export class FakeBridge extends BaseBridge {
   }
 
   /** Finish the live fake recording (also used to simulate `audio.interrupted`). */
-  stopFakeRecording(pcmBytes = 3200): Recording {
+  stopFakeRecording(pcmBytes = 32000): Recording {
     const id = this.recordingId;
     if (!id) throw "failed: not recording";
     this.recordingId = null;

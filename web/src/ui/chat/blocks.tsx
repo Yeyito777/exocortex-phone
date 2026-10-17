@@ -18,6 +18,7 @@ import { Markdown } from "./Markdown";
 import { isExpanded, toggleExpanded } from "./expansion";
 import { resolveToolStyle } from "./toolstyle";
 import { openSheet } from "../overlay/overlay";
+import { openImageViewer } from "../media/ImageViewer";
 
 export interface BlockContext {
   app: App;
@@ -190,18 +191,5 @@ function imageSource(app: App, img: ImageRef | ImageAttachment, convId: string, 
 }
 
 function openViewer(images: (ImageRef | ImageAttachment)[], index: number, convId: string): void {
-  openSheet(() => <Viewer images={images} index={index} convId={convId} />, { title: `Image ${index + 1}/${images.length}` });
-}
-
-function Viewer({ images, index, convId }: { images: (ImageRef | ImageAttachment)[]; index: number; convId: string }) {
-  const app = useApp();
-  const img = images[index]!;
-  const src = imageSource(app, img, convId, 2048);
-  const name = "name" in img && img.name ? img.name : img.mediaType;
-  return (
-    <div class="viewer">
-      {src.url ? <img src={src.url} alt={name} /> : <div class="meta">{src.status}</div>}
-      <div class="meta viewer-meta">{name}{img.width ? ` · ${img.width}×${img.height}` : ""} · {Math.round(img.sizeBytes / 1024)} KB</div>
-    </div>
-  );
+  openImageViewer({ images, index, convId });
 }

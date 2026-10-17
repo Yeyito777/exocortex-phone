@@ -20,7 +20,8 @@ import type { Msg, PendingAI } from "../../state/transcript/model";
 import type { TranscriptStore } from "../../state/transcripts";
 import { useApp } from "../context";
 import { IconArrowDown } from "../icons";
-import { combineMeta, MessageRow, pendingAsMsg, QueuedRow } from "./messages";
+import { combineMeta, MessageRow, pendingAsMsg } from "./messages";
+import { orderQueued, QueuedRow } from "../turns/QueuedRow";
 
 const FOLLOW_SLACK = 32;
 const JUMP_THRESHOLD = 120;
@@ -319,11 +320,6 @@ function TranscriptStatus({ store, empty }: { store: TranscriptStore; empty: boo
   if (empty && loading) return <div class="transcript-status" data-key="__status"><span class="spinner" /><span class="meta">Loading conversation…</span></div>;
   if (empty && store.state.value!.loaded) return <div class="transcript-status" data-key="__status"><span class="meta">No messages yet</span></div>;
   return <div class="transcript-end" data-key="__end" />;
-}
-
-function orderQueued(q: QueuedMessageInfo[]): QueuedMessageInfo[] {
-  const rank = (m: QueuedMessageInfo) => (m.source === "global-idle" ? 2 : m.timing === "next-turn" ? 0 : 1);
-  return [...q].sort((a, b) => rank(a) - rank(b) || a.createdAt - b.createdAt);
 }
 
 function isPrepend(prev: readonly Msg[], next: readonly Msg[]): boolean {

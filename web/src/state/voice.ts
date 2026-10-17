@@ -480,8 +480,8 @@ export class VoiceStore {
   }
 
   private dismissKeyboard(): void {
-    const el = document.activeElement;
-    if (el instanceof HTMLElement) el.blur();
+    const el = typeof document === "undefined" ? null : document.activeElement;
+    if (el && typeof (el as HTMLElement).blur === "function") (el as HTMLElement).blur();
     this.app.bridge.send("keyboard.dismiss");
   }
 
