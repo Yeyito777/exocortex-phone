@@ -2,8 +2,8 @@
 .reader {
   display: flex;
   flex-direction: column;
-  height: calc(82vh - 56px - max(var(--sab), 12px) - var(--kb));
-  min-height: 240px;
+  flex: 1;
+  min-height: 0;
 }
 .reader-bar {
   flex: none;

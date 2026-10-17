@@ -7,10 +7,6 @@
 html { --fs-body: calc(14.5px * var(--text-scale)); --fs-meta: calc(11px * var(--text-scale)); --fs-eyebrow: calc(10px * var(--text-scale)); --fs-title: calc(15px * var(--text-scale)); }
 :root .chat-title-text { font-size: calc(14px * var(--text-scale)); }
 :root .chat-subtitle { font-size: calc(10.5px * var(--text-scale)); }
-:root .composer-grow, :root .composer-grow textarea { font-size: calc(16px * max(1, var(--text-scale))); }
-.composer-grow { max-height: calc(6 * 1.4em + 16px); }
-:root .suggestion-name { font-size: calc(14px * var(--text-scale)); }
-:root .suggestion-desc { font-size: calc(11px * var(--text-scale)); }
 :root .action-item { font-size: calc(15px * var(--text-scale)); }
 :root .action-message { font-size: calc(13px * var(--text-scale)); }
 :root .toast { font-size: calc(12.5px * var(--text-scale)); }

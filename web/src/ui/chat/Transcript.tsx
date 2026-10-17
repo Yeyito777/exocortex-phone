@@ -95,7 +95,6 @@ export function Transcript({ store }: { store: TranscriptStore }) {
   const follow = useRef(true);
   const anchor = useRef<{ key: string; offset: number } | null>(null);
   const positioned = useRef(false);
-  const programmatic = useRef(0);
   const lastScrollAt = useRef(0);
   const lastTop = useRef(0);
   const heights = useRef(new Map<string, number>());
@@ -201,10 +200,8 @@ export function Transcript({ store }: { store: TranscriptStore }) {
   const setScrollTop = (v: number) => {
     const sc = scroller.current;
     if (!sc) return;
-    programmatic.current += 1;
     sc.scrollTop = v;
     lastSetTop.current = sc.scrollTop; // clamped value the resulting scroll event will report
-    requestAnimationFrame(() => requestAnimationFrame(() => { programmatic.current = Math.max(0, programmatic.current - 1); }));
   };
 
   const scrolling = () => app.ui.touching.peek() || Date.now() - lastScrollAt.current < IDLE_MS;
@@ -362,7 +359,7 @@ export function Transcript({ store }: { store: TranscriptStore }) {
     if (ms > 8) dlog(`[transcript] layout+correct ${ms.toFixed(1)} ms`);
   });
   if (DEBUG) {
-    (window as unknown as { __transcript?: unknown }).__transcript = { follow, anchor, positioned, programmatic, lastScrollAt, drift, win: winRef, heights, reveal: (k: string) => revealRef.current(k), openFileLink: (t: string) => openFileLink(app, store.convId, t) };
+    (window as unknown as { __transcript?: unknown }).__transcript = { follow, anchor, positioned, lastScrollAt, drift, win: winRef, heights, reveal: (k: string) => revealRef.current(k), openFileLink: (t: string) => openFileLink(app, store.convId, t) };
   }
 
   useEffect(() => {
@@ -411,8 +408,10 @@ export function Transcript({ store }: { store: TranscriptStore }) {
     if (!sc) return;
     const top = sc.scrollTop;
     const dist = sc.scrollHeight - sc.clientHeight - top;
-    // Our own scrollTop writes (incl. clamped ones) never change follow/anchor state.
-    const ours = programmatic.current > 0 || (lastSetTop.current !== null && Math.abs(top - lastSetTop.current) < 1.5 && !app.ui.touching.peek());
+    // Our own scrollTop writes (incl. clamped ones) never change follow/anchor state. A scroll event
+    // is ours only if it reports exactly the last value we wrote and no finger is down — never a
+    // time window (a frame-count window swallowed real user scrolls on slow frames).
+    const ours = lastSetTop.current !== null && Math.abs(top - lastSetTop.current) < 1.5 && !app.ui.touching.peek();
     if (!ours) lastSetTop.current = null;
     if (!ours) {
       lastScrollAt.current = Date.now();
@@ -568,7 +567,7 @@ export function Transcript({ store }: { store: TranscriptStore }) {
           <TranscriptStatus store={store} empty={!rows.length && !pending} />
         </div>
       </div>
-      <button class={`jump-latest${jump && !loading && !loadingOlder ? " shown" : ""}`} aria-label="Jump to latest message" aria-hidden={!jump} onClick={jumpToLatest} tabIndex={jump ? 0 : -1}>
+      <button class={`jump-latest${jump && !(loading && !state.loaded) && !loadingOlder ? " shown" : ""}`} aria-label="Jump to latest message" aria-hidden={!jump} onClick={jumpToLatest} tabIndex={jump ? 0 : -1}>
         <IconArrowDown />
       </button>
     </div>

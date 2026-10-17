@@ -27,7 +27,7 @@ export interface ReaderOptions {
 }
 
 export function openReader(opts: ReaderOptions): () => void {
-  return openSheet((close) => <Reader {...opts} onDone={close} />, { title: opts.title });
+  return openSheet((close) => <Reader {...opts} onDone={close} />, { title: opts.title, tall: true });
 }
 
 /** Case-insensitive match offsets (at most `max`). */

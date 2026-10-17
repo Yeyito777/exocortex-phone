@@ -1,5 +1,5 @@
 /* Find in chat sheet (PAR-331). */
-.find { display: flex; flex-direction: column; height: calc(82vh - 56px - max(var(--sab), 12px) - var(--kb)); min-height: 260px; }
+.find { display: flex; flex-direction: column; flex: 1; min-height: 0; }
 .find-bar { flex: none; display: flex; align-items: center; gap: 8px; padding: 0 12px 8px; }
 .find-input {
   flex: 1;

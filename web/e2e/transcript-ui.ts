@@ -337,6 +337,9 @@ await check("keyboard show/hide keeps the tail and the reading anchor (PAR-173, 
 });
 
 await check("jump to latest wins over momentum and is never replayed on the next chat (todo:jump-to-latest)", async () => {
+  await userScroll(-200);
+  const far = await geom();
+  await p.waitForSelector(".jump-latest.shown", { timeout: 3000 }).catch(() => { throw new Error(`jump button hidden at ${JSON.stringify(far)}`); });
   // Simulated user momentum (scroll events moving up) in flight while the button is tapped. Like
   // WebKit's native momentum, it is cancelled when the scroller's overflow is toggled.
   await p.evaluate(() => {

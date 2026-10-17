@@ -42,6 +42,8 @@ await check("tool outputs are prefetched near the viewport and load on tap (PAR-
     if (!has || !(await p.locator(".blk-tool").count())) continue;
     await p.waitForTimeout(2500);
     const prefetched = await p.evaluate((id) => (window as any).__exoApp.transcripts.peek(id).toolOutputs.value.size, id);
+    const pendingInDom = await p.locator("[data-tool-id]").count();
+    if (!prefetched && !pendingInDom) continue; // every mounted tool row already carries its output
     const tool = p.locator(".blk-tool").last();
     await tool.scrollIntoViewIfNeeded();
     await tool.locator(".tool-head").tap();
@@ -49,7 +51,7 @@ await check("tool outputs are prefetched near the viewport and load on tap (PAR-
     await p.waitForFunction(() => !document.querySelector(".blk-tool.open .tool-pending .spinner"), null, { timeout: 15000 });
     const body = await p.locator(".blk-tool.open .tool-body").last().textContent();
     await s.shot("live-01-tool-output");
-    assert(prefetched > 0, "nothing prefetched");
+    assert(prefetched > 0, `nothing prefetched (${pendingInDom} rows still waiting)`);
     assert(body && body.length > 0, "empty tool body");
     return `${id}: ${prefetched} outputs prefetched without a tap; tapped row shows ${body!.length} chars`;
   }
@@ -60,7 +62,9 @@ await check("older history images load through get_image (PAR-108)", async () =>
   const d = new ScriptDaemon();
   const { conversations } = await d.bootstrap();
   let found: string | null = null;
-  for (const c of conversations.filter((c: any) => !c.streaming && !c.unread).sort((a: any, b: any) => b.updatedAt - a.updatedAt).slice(0, 40)) {
+  const pinned = process.env.IMAGE_CONV ? conversations.filter((c: any) => c.id === process.env.IMAGE_CONV) : [];
+  for (const c of [...pinned, ...conversations.filter((c: any) => !c.streaming && !c.unread).sort((a: any, b: any) => b.updatedAt - a.updatedAt).slice(0, 80)]) {
+    if (c.unread || c.streaming) continue;
     const e = await d.request({ type: "load_conversation", convId: c.id, requestedAt: Date.now(), turns: 60 }, { accept: (e) => e.type === "conversation_loaded", timeoutMs: 20000 }).catch(() => null);
     d.send({ type: "unsubscribe", convId: c.id });
     if (e?.entries.some((en: any) => (en.images ?? []).some((i: any) => i.imageId && !i.base64))) { found = c.id; break; }

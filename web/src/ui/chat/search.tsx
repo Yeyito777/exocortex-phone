@@ -72,7 +72,7 @@ export function searchMessages(msgs: readonly Msg[], query: string, env: PlainTe
 }
 
 export function openFindInChat(app: App, store: TranscriptStore): void {
-  openSheet((close) => <FindSheet store={store} onPick={(key) => { close(); setTimeout(() => transcriptControl(store.convId)?.reveal(key), 240); }} />, { title: "Find in chat" });
+  openSheet((close) => <FindSheet store={store} onPick={(key) => { close(); setTimeout(() => transcriptControl(store.convId)?.reveal(key), 240); }} />, { title: "Find in chat", tall: true });
 }
 
 /** Page in all older history (bounded), resolving when done. */
