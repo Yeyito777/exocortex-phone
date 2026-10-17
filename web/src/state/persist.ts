@@ -9,6 +9,8 @@
  *   cache/sidebar         { savedAt, conversations, folders }
  *   cache/conv/<convId>   CachedTranscript (recently opened, bounded)
  *   cache/daemon          { tools, styles, providers, defaults }
+ *   attachments/<id>      { v, draftId, items } composer attachments per draft (state/attachments.ts)
+ *   voice/<id>            SavedVoice: a draft's untranscribed recording segments (state/voice.ts)
  */
 import type { Bridge } from "../bridge/types";
 

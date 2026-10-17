@@ -15,6 +15,7 @@ bun run build          # tsc + vite → dist/ (relative URLs, hashed assets, dis
 bun run serve:dist     # dev bridge also serving dist/ on http://127.0.0.1:5199
 bun test               # unit + fixture-replay tests (no network)
 bun run e2e            # Playwright WebKit, iPhone 13, against the real daemon (read-only)
+bun e2e/media.ts [--transcribe] [--live]   # attachments, voice, viewer, queue, rewind, replay/compact
 bun run e2e -- --live  # + one cheap send/stream and a new chat in phone-app-test
 bun e2e/cleanup.ts --yes   # delete what e2e/fixtures created on the daemon
 bun run sync-protocol  # re-vendor the daemon protocol (scripts/sync-protocol.sh)
@@ -84,6 +85,10 @@ App root in every build (handy in Safari Web Inspector on the phone).
 | `src/state/transcript/reducer.ts` | pure transcript reducer (daemon events + local actions) |
 | `src/state/transcripts.ts` | per-conversation `TranscriptStore` (signals, tool outputs), LRU, on-device cache |
 | `src/state/{drafts,settings,ui,updates,daemon-info,images,persist}.ts` | drafts (debounced), settings, navigation/anchors/toasts, hot-update policy, bootstrap data, `get_image` previews, storage wrapper |
+| `src/state/{attachments,voice}.ts` | composer attachments per draft (+ menu imports, document envelopes), voice recording/transcription with preserved recordings |
+| `src/state/{queue-ops,turns}.ts` | queue remove/edit/move/pull-back/`/queue`; stop, fingerprinted rewind, replay, compact, trim |
+| `src/ui/media/` | composer media slots (`ComposerMedia.tsx`, `extension.tsx`), full-screen `ImageViewer` (`openImageViewer`) |
+| `src/ui/turns/` | queued rows + queue editor, "Edit sent message" sheet and the Edit… picker |
 | `src/commands/registry.ts` | slash commands |
 | `src/markdown/` | `render.ts` (marked + math + escaping, per-block cache), `lazy.ts` (KaTeX/hljs loaders), `highlight-langs.ts` |
 | `src/theme/` | exact Whale/Cerberus/Tonikawa palettes → CSS vars, `shell.setAppearance` |
@@ -164,6 +169,15 @@ true (hot updates wait).
 in `ui/Root.tsx`; keep them mounted (visibility gates work, not identity).
 Navigate with `app.setPage()` / `app.openConversation()`.
 
+**Open the image viewer.** `openImageViewer({ images, index, convId })`
+(`src/ui/media/ImageViewer.tsx`) takes `ImageAttachment`s (inline base64) or
+`ImageRef`s (loaded via `get_image`); swipe, pinch, share and save are built in.
+
+**Attach to a draft / restore a draft.** `app.attachments.add(draftId, items)`
+(`fromMediaFile` validates bridge `MediaFile`s); `app.restoreDraft(draftId, text, attachments)`
+puts text + attachments back without clobbering what is there (failed sends, rewind, pull-back).
+Async work must capture the draft id when it starts and write back to that id.
+
 **Add a native capability.** Additive per `../docs/BRIDGE.md`: add the method to
 `BridgeMethods` (+ `methods.ts` if it is v1), implement it in
 `dev/bridge-server.ts` and `FakeBridge`, and guard callers with `bridge.has()`.
@@ -187,3 +201,9 @@ Navigate with `app.setPage()` / `app.openConversation()`.
 Dev bridge hooks (`curl -X POST`): `/__dev/drop` (SSH drop), `/__dev/stage?version=V[&applyImmediately=1]`
 (staged update), `/__dev/keyboard?height=336` (keyboard), `/__dev/event` (any
 native event, JSON body), `GET /__dev/calls` (recent bridge calls).
+Media/audio stand-ins (`dev/media-stubs.ts`): `media.*` return generated test
+photos and a small document; `audio.*` is a fake recorder (levels at 20 Hz,
+silence WAV). `/__dev/media` (JSON `{method, result|error}`) overrides the next
+call of a method, `/__dev/audio?say=…&durationMs=…` makes recordings speech
+(macOS `say`) or a fixed length, `/__dev/audio-interrupt?reason=…` and
+`/__dev/audio-permission?status=…` simulate the system.

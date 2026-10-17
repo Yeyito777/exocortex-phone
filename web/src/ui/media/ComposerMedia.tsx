@@ -113,38 +113,52 @@ function AttachmentChip({ item, onRemove }: { item: ComposerAttachment; onRemove
 
 // ── notices ─────────────────────────────────────────────────────────
 
+/** The draft's attachment or voice error (null when none). */
+export function mediaError(app: ReturnType<typeof useApp>, draftId: string): string | null {
+  const attErr = app.attachments.errorFor(draftId).value;
+  const voiceErr = app.voice.errorFor(draftId).value;
+  return attErr ?? (voiceErr && voiceErr !== VOICE_TEXT.saved ? voiceErr : null);
+}
+
 /** Error label (attachment or voice) and the saved-recording bar, above the island. */
 export function ComposerNotice({ draftId }: { draftId: string }) {
   const app = useApp();
-  const attErr = app.attachments.errorFor(draftId).value;
-  const voiceErr = app.voice.errorFor(draftId).value;
-  const phase = app.voice.phaseFor(draftId);
-  const saved = phase === "idle" ? app.voice.savedFor(draftId) : undefined;
-  const ready = app.client.status.value === "ready";
-  const error = attErr ?? (voiceErr && !(saved && voiceErr === VOICE_TEXT.saved) ? voiceErr : null);
+  const error = mediaError(app, draftId);
   const clear = () => {
     app.attachments.errorFor(draftId).value = null;
     app.voice.errorFor(draftId).value = null;
   };
-  if (!error && !saved) return null;
+  return (
+    <>
+      {error && (
+        <div class="composer-notices">
+          <div class="composer-error" role="alert">
+            <IconWarning />
+            <span class="composer-error-text">{error}</span>
+            <button class="composer-error-close" aria-label="Dismiss" onClick={clear}><IconClose /></button>
+          </div>
+        </div>
+      )}
+      <SavedRecordingBar draftId={draftId} />
+    </>
+  );
+}
+
+/** "A saved voice recording is available to retry." with Retry voice / Discard recording (PAR-249). */
+export function SavedRecordingBar({ draftId }: { draftId: string }) {
+  const app = useApp();
+  const saved = app.voice.phaseFor(draftId) === "idle" ? app.voice.savedFor(draftId) : undefined;
+  const ready = app.client.status.value === "ready";
+  if (!saved) return null;
   return (
     <div class="composer-notices">
-      {error && (
-        <div class="composer-error" role="alert">
-          <IconWarning />
-          <span class="composer-error-text">{error}</span>
-          <button class="composer-error-close" aria-label="Dismiss" onClick={clear}><IconClose /></button>
-        </div>
-      )}
-      {saved && (
-        <div class="saved-voice" role="group" aria-label="Saved voice recording">
-          <span class="saved-voice-text">{VOICE_TEXT.saved}</span>
-          <span class="saved-voice-actions">
-            <button class="chip-btn accent" disabled={!ready} onClick={() => void app.voice.finish(draftId)}>Retry voice</button>
-            <button class="chip-btn destructive" onClick={() => app.voice.discard(draftId)}>Discard recording</button>
-          </span>
-        </div>
-      )}
+      <div class="saved-voice" role="group" aria-label="Saved voice recording">
+        <span class="saved-voice-text">{VOICE_TEXT.saved}</span>
+        <span class="saved-voice-actions">
+          <button class="chip-btn accent" disabled={!ready} onClick={() => void app.voice.finish(draftId)}>Retry voice</button>
+          <button class="chip-btn destructive" onClick={() => app.voice.discard(draftId)}>Discard recording</button>
+        </span>
+      </div>
     </div>
   );
 }
