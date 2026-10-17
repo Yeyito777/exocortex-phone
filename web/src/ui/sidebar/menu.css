@@ -1,0 +1,121 @@
+/* Anchored action menu + drag preview (OA:SidebarConversationActionMenu.swift). */
+.am-overlay { position: fixed; inset: 0; z-index: 45; }
+.am-dim {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  fill: color-mix(in srgb, var(--app-background) 64%, transparent);
+  animation: am-fade-in 0.17s var(--ease-out) both;
+}
+.am-overlay.closing { pointer-events: none; }
+.am-overlay.closing .am-dim { animation: am-fade-out 0.16s var(--ease-out) both; }
+.am-menu {
+  position: absolute;
+  display: flex;
+  flex-direction: column;
+  background: var(--surface-background);
+  border: 1px solid color-mix(in srgb, var(--border) 68%, transparent);
+  box-shadow: 0 7px 28px rgb(0 0 0 / 0.42);
+  animation: am-menu-in 0.17s var(--ease-out) both;
+  overflow: hidden;
+}
+.am-overlay.closing .am-menu { animation: am-menu-out 0.16s var(--ease-out) both; }
+@keyframes am-fade-in { from { opacity: 0; } }
+@keyframes am-fade-out { to { opacity: 0; } }
+@keyframes am-menu-in { from { opacity: 0; transform: scale(0.94); } }
+@keyframes am-menu-out { to { opacity: 0; transform: scale(0.94); } }
+.am-item {
+  position: relative;
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  height: 50px;
+  padding: 0 15px;
+  text-align: left;
+  transition: background 0.09s ease-out;
+}
+.am-divider { height: 0.5px; margin-left: 51px; background: color-mix(in srgb, var(--border) 52%, transparent); flex: none; }
+.am-icon { width: 24px; height: 24px; display: inline-flex; align-items: center; justify-content: center; flex: none; }
+.am-icon svg { width: 20px; height: 20px; stroke-width: 2; }
+.am-label {
+  font-size: 12px;
+  font-weight: 650;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+  color: var(--text);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.am-item.destructive .am-label { color: var(--error); }
+.am-item:disabled, .am-quick-item:disabled { opacity: 0.35; }
+.am-quick {
+  display: flex;
+  height: 62px;
+  border-bottom: 1px solid color-mix(in srgb, var(--border) 52%, transparent);
+}
+.am-quick-item {
+  flex: 1;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 4px;
+  min-width: 0;
+  transition: background 0.09s ease-out;
+}
+.am-quick-item + .am-quick-item { border-left: 0.5px solid color-mix(in srgb, var(--border) 52%, transparent); }
+.am-quick-label {
+  font-size: 10px;
+  font-weight: 650;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+  color: var(--text);
+  white-space: nowrap;
+}
+
+.tone-accent .am-icon { color: var(--accent); }
+.tone-warning .am-icon { color: var(--warning); }
+.tone-error .am-icon { color: var(--error); }
+.tone-success .am-icon { color: var(--success); }
+.tone-muted .am-icon { color: var(--muted); }
+.tone-secondary-accent .am-icon { color: var(--secondary-accent); }
+/* A pressed item shows a 15 % wash of its own colour. */
+.am-item.tone-accent:active, .am-quick-item.tone-accent:active { background: color-mix(in srgb, var(--accent) 15%, transparent); }
+.am-item.tone-warning:active, .am-quick-item.tone-warning:active { background: color-mix(in srgb, var(--warning) 15%, transparent); }
+.am-item.tone-error:active, .am-quick-item.tone-error:active { background: color-mix(in srgb, var(--error) 15%, transparent); }
+.am-item.tone-success:active, .am-quick-item.tone-success:active { background: color-mix(in srgb, var(--success) 15%, transparent); }
+.am-item.tone-muted:active, .am-quick-item.tone-muted:active { background: color-mix(in srgb, var(--muted) 15%, transparent); }
+.am-item.tone-secondary-accent:active, .am-quick-item.tone-secondary-accent:active { background: color-mix(in srgb, var(--secondary-accent) 15%, transparent); }
+
+.sb-drag-preview {
+  position: fixed;
+  left: 0;
+  top: 0;
+  z-index: 46;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  max-width: 230px;
+  padding: 10px 12px;
+  background: var(--surface-background);
+  border: 1px solid color-mix(in srgb, var(--accent) 62%, transparent);
+  box-shadow: 0 6px 24px rgb(0 0 0 / 0.32);
+  pointer-events: none;
+  animation: drag-in 0.16s var(--ease-out);
+  will-change: transform;
+}
+.sb-drag-icon { display: inline-flex; color: var(--accent); flex: none; }
+.sb-drag-icon svg { width: 16px; height: 16px; }
+.sb-drag-title {
+  font-size: 12px;
+  font-weight: 650;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  min-width: 0;
+}
+@keyframes drag-in { from { opacity: 0; scale: 0.92; } }
