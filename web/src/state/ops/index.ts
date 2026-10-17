@@ -111,7 +111,11 @@ export class Ops {
         this.usage.apply(e);
         return false;
       case "goal_updated":
-        if (e.message) this.goalMessage.value = { convId: e.convId, text: e.message, at: Date.now() };
+        if (e.message) {
+          this.goalMessage.value = { convId: e.convId, text: e.message, at: Date.now() };
+          // The TUI shows it as a muted notice in that chat.
+          if (e.convId === this.app.ui.openConvId.peek() && this.app.appState.peek() === "active") this.app.ui.toast(e.message, "info", 4500);
+        }
         return false;
       case "chrono_result":
         this.chronoState(e.convId).value = { schedules: e.schedules, loading: false, error: null, at: Date.now() };

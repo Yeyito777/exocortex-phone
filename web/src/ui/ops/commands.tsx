@@ -13,6 +13,7 @@ import { openChrono } from "./chrono/Chrono";
 import { showNotice } from "./common";
 import { goalSummaryLine, openGoal } from "./goal/Goal";
 import { openSystemPrompt } from "./system/SystemPrompt";
+import { openTokens } from "./tokens/Tokens";
 
 function needConv(app: App, name: string): string {
   const id = app.ui.openConvId.value;
@@ -36,8 +37,7 @@ registerCommand({
     }
     if (objective === "pause" || objective === "resume" || objective === "complete" || objective === "clear") {
       if (!convId) throw new Error("Create or open a conversation before using /goal.");
-      const e = await app.ops.setGoal(convId, objective);
-      if (e?.message) showNotice(app, e.message);
+      await app.ops.setGoal(convId, objective);
       return;
     }
     let maxTimeMs: number | undefined;
@@ -52,8 +52,7 @@ registerCommand({
     if (/(?:^|\s)(?:--)?un(?:pausable|completable)(?=\s|\/|$)|(?:^|\s)(?:pausable|completable)=/i.test(objective)) {
       throw new Error("Goal permission flags were removed. Use /goal <objective>; for recurring monitoring use Chrono.");
     }
-    const e = await app.ops.setGoal(convId, "set", objective, maxTimeMs);
-    if (e?.message) showNotice(app, e.message);
+    await app.ops.setGoal(convId, "set", objective, maxTimeMs);
   },
 });
 
@@ -136,5 +135,13 @@ registerCommand({
     if (a && a !== "on" && a !== "off") throw new Error("Usage: /hide [on|off]");
     app.settings.update({ hideSensitiveInfo: next });
     showNotice(app, `Sensitive info ${next ? "hidden" : "shown"}.`);
+  },
+});
+
+registerCommand({
+  name: "tokens",
+  description: "Token statistics: totals, daily heatmap, models, providers, sources, cost",
+  run() {
+    openTokens();
   },
 });

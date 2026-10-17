@@ -173,6 +173,17 @@ await check("usage sheet + /usage summary", async () => {
   return txt.replace(/\s+/g, " ").slice(0, 90);
 });
 
+await check("token statistics (/tokens)", async () => {
+  await appEval(p, `void app.submit("/tokens");`);
+  await p.waitForSelector(".overlay.shown .ops-sheet", { timeout: 5000 });
+  await p.waitForTimeout(400);
+  const has = await p.locator(".overlay.shown .tok-heat").count();
+  await themed("tokens");
+  const rows = await p.locator(".overlay.shown .tok-row").count();
+  await closeSheets();
+  return has ? `heatmap + ${rows} model rows` : "no token_stats reported (empty state shown)";
+});
+
 // ── live: a cheap conversation of our own ──────────────────────────────
 
 async function ensureConversation(): Promise<string> {

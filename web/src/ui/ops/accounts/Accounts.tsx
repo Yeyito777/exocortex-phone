@@ -30,7 +30,7 @@ function Row({ row, onOpen }: { row: AccountRow; onOpen(): void }) {
   );
 }
 
-function rowDetail(app: App, row: AccountRow): void {
+function rowDetail(app: App, row: AccountRow, close?: () => void): void {
   const hide = app.settings.value.value.hideSensitiveInfo;
   const d = row.detail;
   const lines = d
@@ -52,13 +52,13 @@ function rowDetail(app: App, row: AccountRow): void {
         label: c.remote ? `${title} (remote)` : title,
         detail: `${c.running ? "running" : c.warm ? "warm cache" : "idle"} · ${formatAccountDuration(Date.now() - c.lastUsedAt)} ago`,
         disabled: !!c.remote,
-        run: () => app.openConversation(c.convId),
+        run: () => { close?.(); app.openConversation(c.convId); },
       };
     }),
   });
 }
 
-export function AccountsView() {
+export function AccountsView({ close }: { close?: () => void }) {
   const app = useApp();
   const now = useTicker(30_000);
   const store = app.ops.accounts;
@@ -76,7 +76,7 @@ export function AccountsView() {
               {s.columns && <><span class="eyebrow acct-col">5-Hour</span><span class="eyebrow acct-col">Weekly</span></>}
             </div>
             {s.proxiedLine && <div class="meta acct-proxied">{s.proxiedLine}</div>}
-            {s.rows.map((r) => <Row key={r.key} row={r} onOpen={() => rowDetail(app, r)} />)}
+            {s.rows.map((r) => <Row key={r.key} row={r} onOpen={() => rowDetail(app, r, close)} />)}
           </section>
         ))}
         {view.notes.length > 0 && (
@@ -96,7 +96,7 @@ function AccountsSheet({ convId, close }: { convId: string | null; close(): void
     app.ops.accounts.show(convId, (hint) => { close(); showNotice(app, hint, { title: "Accounts" }); });
     return () => app.ops.accounts.hide();
   }, []);
-  return <AccountsView />;
+  return <AccountsView close={close} />;
 }
 
 /**

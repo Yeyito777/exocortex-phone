@@ -2,8 +2,10 @@
 import { accountsLikelyAvailable } from "../../../state/ops/accounts-view";
 import { compactUsage, providerUsageView, type ProviderUsageView, type UsageWindowView } from "../../../state/ops/usage-view";
 import { useApp } from "../../context";
-import { openSheet } from "../../overlay/overlay";
+import { closeOverlay, openSheet } from "../../overlay/overlay";
 import { openAccounts } from "../accounts/Accounts";
+import { formatTokens } from "../../format";
+import { openTokens } from "../tokens/Tokens";
 import { Bar, NavRow, toneVar, useTicker } from "../common";
 
 function WindowRow({ w }: { w: UsageWindowView }) {
@@ -41,6 +43,25 @@ function ProviderCard({ v }: { v: ProviderUsageView }) {
   );
 }
 
+/** Conversations whose turn waits for provider capacity or the network (providerWaiting). */
+function CapacityWaits() {
+  const app = useApp();
+  const waiting = [...app.sidebar.conversations.value.values()].filter((c) => c.providerWaiting && c.streaming);
+  if (!waiting.length) return null;
+  return (
+    <div class="usage-waits">
+      <div class="eyebrow usage-waits-title">Waiting for capacity · {waiting.length}</div>
+      {waiting.slice(0, 6).map((c) => (
+        <button key={c.id} class="usage-wait-row" onClick={() => { closeOverlay(); app.openConversation(c.id); }}>
+          <span class="usage-wait-dot" />
+          <span class="usage-wait-title">{c.title?.trim() && c.title !== "pending" ? c.title : "New chat"}</span>
+          <span class="meta">{app.daemon.modelLabel(c.provider, c.model)}</span>
+        </button>
+      ))}
+    </div>
+  );
+}
+
 /** Every provider's windows, refreshed every 60 s. */
 export function UsageLimits({ withAccounts = true }: { withAccounts?: boolean }) {
   const app = useApp();
@@ -51,9 +72,11 @@ export function UsageLimits({ withAccounts = true }: { withAccounts?: boolean })
   const showAccounts = withAccounts && accountsLikelyAvailable(app.ops.usage.get("anthropic"), cached);
   return (
     <div class="usage-list">
+      <CapacityWaits />
       {!entries.length && <div class="ops-empty-row meta">{connected ? "Waiting for provider usage…" : "Connect to load usage"}</div>}
       {entries.map(([provider, e]) => <ProviderCard key={provider} v={providerUsageView(provider, e.usage, e.receivedAt, connected, now)} />)}
       {showAccounts && <NavRow label="Accounts" detail="Sign-in, limits and conversations per account" onClick={() => openAccounts(app)} />}
+      {app.daemon.tokenStats.value && <NavRow label="Token statistics" detail={`Today ${formatTokens(app.daemon.tokenStats.value.today.totalTokens)} tokens · daily heatmap, models, cost`} onClick={openTokens} />}
     </div>
   );
 }
