@@ -33,6 +33,7 @@ import { MessageRow, pendingAsMsg } from "./messages";
 import { orderQueued, QueuedRow } from "../turns/QueuedRow";
 import { onTranscriptClick, onTranscriptCopy } from "./interactions";
 import { registerTranscriptControl } from "./control";
+import { openFileLink } from "./filelinks";
 import { textScale } from "../a11y/textsize";
 import "./transcript.css";
 
@@ -361,7 +362,7 @@ export function Transcript({ store }: { store: TranscriptStore }) {
     if (ms > 8) dlog(`[transcript] layout+correct ${ms.toFixed(1)} ms`);
   });
   if (DEBUG) {
-    (window as unknown as { __transcript?: unknown }).__transcript = { follow, anchor, positioned, programmatic, lastScrollAt, drift, win: winRef, heights };
+    (window as unknown as { __transcript?: unknown }).__transcript = { follow, anchor, positioned, programmatic, lastScrollAt, drift, win: winRef, heights, reveal: (k: string) => revealRef.current(k), openFileLink: (t: string) => openFileLink(app, store.convId, t) };
   }
 
   useEffect(() => {
