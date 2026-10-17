@@ -195,8 +195,13 @@ await check("composer geometry, keyboard clearance and caret (PAR-176/179/181)",
   const focusedH = await p.evaluate(() => document.querySelector(".composer")!.getBoundingClientRect().height);
   assert(Math.abs(focusedH - rest.height) < 0.5, "focus changed the island geometry");
   await fetch(new URL("/__dev/keyboard?height=336", BASE_URL), { method: "POST" });
-  await p.waitForTimeout(500);
-  const kbBottom = await p.evaluate(() => document.querySelector(".composer")!.getBoundingClientRect().bottom);
+  // Measure after the keyboard transition has finished, not at a fixed delay: headless WebKit
+  // renders at ~5 fps, so a sample 500 ms in can still show the curve's last ~1 px (321 vs 320).
+  await p.waitForFunction(() => getComputedStyle(document.documentElement).getPropertyValue("--kb").trim() === "336px", null, { timeout: 3000 });
+  const kbBottom = await p.evaluate(async () => {
+    await Promise.all(document.getAnimations().filter((a) => a instanceof CSSTransition).map((a) => a.finished.catch(() => {})));
+    return document.querySelector(".composer")!.getBoundingClientRect().bottom;
+  });
   assert(Math.abs(kbBottom - (vh - 336 - 8)) < 1, `keyboard bottom ${kbBottom}, want ${vh - 336 - 8}`);
   for (let i = 1; i <= 16; i++) await ta.pressSequentially(`${i}. item${i < 16 ? "\n" : ""}`, { delay: 0 });
   await p.waitForTimeout(200);
