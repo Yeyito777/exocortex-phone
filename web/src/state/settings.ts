@@ -13,8 +13,10 @@ export interface Settings {
   /** Expand tool calls by default. */
   expandTools: boolean;
   haptics: boolean;
-  /** Post a notification when a chat finishes while not on screen. */
+  /** Post a notification when a chat finishes while not on screen (opt-in: enabling asks for permission). */
   notifyOnComplete: boolean;
+  /** Censor emails in Accounts, usage and auth text (TUI /hide). */
+  hideSensitiveInfo: boolean;
 }
 
 export const DEFAULT_SETTINGS: Settings = {
@@ -22,7 +24,8 @@ export const DEFAULT_SETTINGS: Settings = {
   expandThinking: false,
   expandTools: false,
   haptics: true,
-  notifyOnComplete: true,
+  notifyOnComplete: false,
+  hideSensitiveInfo: false,
 };
 
 export class SettingsStore {

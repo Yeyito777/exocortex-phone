@@ -27,6 +27,8 @@ interface OverlayEntry {
   title?: string;
   render(close: () => void): ComponentChildren;
   onClose?: () => void;
+  /** Fixed-height sheet whose body lays out its own scroll area (and footer). */
+  tall?: boolean;
 }
 
 const stack = signal<readonly OverlayEntry[]>([]);
@@ -34,7 +36,7 @@ let seq = 0;
 
 export const overlayOpen = () => stack.value.length > 0;
 
-export function openSheet(render: OverlayEntry["render"], opts: { title?: string; onClose?: () => void } = {}): () => void {
+export function openSheet(render: OverlayEntry["render"], opts: { title?: string; onClose?: () => void; tall?: boolean } = {}): () => void {
   const entry: OverlayEntry = { id: ++seq, render, ...opts };
   stack.value = [...stack.value, entry];
   return () => closeOverlay(entry.id);
@@ -45,6 +47,10 @@ export function closeOverlay(id?: number): void {
   if (!entry) return;
   stack.value = stack.value.filter((e) => e.id !== entry.id);
   entry.onClose?.();
+}
+
+export function closeAllOverlays(): void {
+  for (const e of [...stack.value].reverse()) closeOverlay(e.id);
 }
 
 export function openActionSheet(opts: { title?: string; message?: string; actions: SheetAction[] }): () => void {
@@ -124,7 +130,7 @@ function SheetFrame({ entry }: { entry: OverlayEntry }) {
   return (
     <div class={`overlay${shown && !closing ? " shown" : ""}`}>
       <div class="overlay-backdrop" onClick={close} />
-      <div class="sheet" ref={sheet} role="dialog" aria-label={entry.title}>
+      <div class={`sheet${entry.tall ? " tall" : ""}`} ref={sheet} role="dialog" aria-label={entry.title}>
         <div class="sheet-grabber" onTouchStart={onTouchStart} onTouchMove={onTouchMove} onTouchEnd={onTouchEnd}>
           <span />
           {entry.title && <div class="sheet-title eyebrow">{entry.title}</div>}

@@ -54,7 +54,7 @@ window.__exoNative = {
         log("info", "HARNESS applying immediately " + e.version);
         exo("updates.apply").catch((err) => log("warn", "HARNESS apply failed " + err));
       }
-      if (e.type === "audio.level") $("summary").dataset.level = String(e.level);
+      if (e.type === "audio.level") levelEvents += 1;
     }
   },
 };
@@ -206,7 +206,8 @@ async function selfTest() {
     await exo("channel.write", { channelId, data: JSON.stringify({ type: "ping", reqId }) + "\n" });
     const e = await pong;
     const line = e.lines.find((l) => l.includes(reqId));
-    const closed = waitFor((ev) => ev.type === "channel.closed" && ev.channelId === channelId, 5000, "channel.closed");
+    // On a slow link the CLOSE can queue behind the daemon's post-ping burst.
+    const closed = waitFor((ev) => ev.type === "channel.closed" && ev.channelId === channelId, 20000, "channel.closed");
     await exo("channel.close", { channelId });
     await closed;
     return `${channelId}: ${line.length} byte pong`;
@@ -243,6 +244,7 @@ async function selfTest() {
 // ---------------------------------------------------------------- controls
 
 let lastRecording = null;
+let levelEvents = 0;
 const CONTROLS = {
   "shell": {
     "reload": () => exo("shell.reload", { applyStaged: false }),
@@ -255,12 +257,58 @@ const CONTROLS = {
     "bg work off": () => exo("shell.setBackgroundWork", { active: false }),
     "state": () => exo("shell.getState"),
     "self-test": () => selfTest(),
+    // Escape-hatch test: the next 2 boots never call shell.ready.
+    "skip ready x2": () => exo("storage.set", { key: "harness/skipReady", value: "2" }),
+    "throw": () => { setTimeout(() => { throw new Error("harness test error"); }, 0); return "thrown"; },
   },
   "ssh": {
     "status": () => exo("ssh.status"),
     "connect": () => exo("ssh.connect"),
     "disconnect": () => exo("ssh.disconnect"),
     "identity": () => exo("identity.get"),
+    // Write ordering + line coalescing under load. The daemon answers an
+    // unknown command with one error per reqId and does nothing else (it
+    // collapses bursts of pings, so those cannot be counted).
+    "echo x300": async () => {
+      const { channelId } = await exo("channel.open", { port: 46281 });
+      const ids = Array.from({ length: 300 }, (_, i) => `stress-${i}`);
+      const seen = [];
+      let events = 0;
+      const done = new Promise((resolve) => {
+        const fn = (e) => {
+          if (e.type !== "channel.lines" || e.channelId !== channelId) return;
+          events += 1;
+          for (const l of e.lines) { const m = /"reqId":"(stress-\d+)"/.exec(l); if (m) seen.push(m[1]); }
+          if (seen.length >= ids.length) { listeners.delete(fn); resolve(); }
+        };
+        listeners.add(fn);
+      });
+      const started = performance.now();
+      await Promise.all(ids.map((reqId) => exo("channel.write", { channelId, data: JSON.stringify({ type: "harness_echo_probe", reqId, pad: "x".repeat(2000) }) + "\n" })));
+      await Promise.race([done, new Promise((r) => setTimeout(r, 20000))]);
+      await exo("channel.close", { channelId });
+      const inOrder = seen.every((id, i) => id === ids[i]);
+      return { replies: seen.length, inOrder, linesEvents: events, ms: Math.round(performance.now() - started) };
+    },
+    // Large lines through flow control: list_conversations is read-only and
+    // returns one >1 MiB line (above the shell's 1 MiB inbound watermark).
+    "list x3": async () => {
+      const { channelId } = await exo("channel.open", { port: 46281 });
+      const sizes = [];
+      const done = new Promise((resolve) => {
+        const fn = (e) => {
+          if (e.type !== "channel.lines" || e.channelId !== channelId) return;
+          for (const l of e.lines) if (l.includes('"reqId":"big-')) sizes.push(l.length);
+          if (sizes.length >= 3) { listeners.delete(fn); resolve(); }
+        };
+        listeners.add(fn);
+      });
+      const started = performance.now();
+      for (let i = 0; i < 3; i++) await exo("channel.write", { channelId, data: JSON.stringify({ type: "list_conversations", reqId: `big-${i}` }) + "\n" });
+      await Promise.race([done, new Promise((r) => setTimeout(r, 30000))]);
+      await exo("channel.close", { channelId });
+      return { sizes, ms: Math.round(performance.now() - started) };
+    },
     "hold 46281": async () => (await exo("channel.open", { port: 46281 })).channelId,
   },
   "notifications": {
@@ -275,8 +323,8 @@ const CONTROLS = {
   },
   "audio": {
     "permission?": () => exo("audio.permission", { request: true }),
-    "start": async () => (lastRecording = (await exo("audio.start")).recordingId),
-    "stop": () => exo("audio.stop"),
+    "start": async () => { levelEvents = 0; return (lastRecording = (await exo("audio.start")).recordingId); },
+    "stop": async () => ({ ...(await exo("audio.stop")), levelEvents }),
     "cancel": () => exo("audio.cancel"),
     "list": () => exo("audio.list"),
     "play last": () => exo("audio.play", { recordingId: lastRecording }),
@@ -356,6 +404,12 @@ async function onURL(url) {
     return;
   }
   const bundle = await fetch("bundle.json").then((r) => r.json()).catch(() => ({ version: "?" }));
+  const skip = Number((await exo("storage.get", { key: "harness/skipReady" })) || "0");
+  if (skip > 0) {
+    await exo("storage.set", { key: "harness/skipReady", value: String(skip - 1) });
+    log("warn", `HARNESS skipping shell.ready (${skip - 1} more)`);
+    return;
+  }
   await exo("shell.ready", { version: hello.bundle.version });
   $("summary").textContent =
     `shell ${hello.shell.version} (${hello.shell.build}) · bridge v${hello.bridgeVersion}\n` +

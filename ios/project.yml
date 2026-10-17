@@ -37,7 +37,6 @@ targets:
       - path: Shell
         excludes:
           - Info.plist
-          - Exocortex.entitlements
     dependencies:
       - package: Citadel
         product: Citadel
@@ -53,7 +52,6 @@ targets:
         PRODUCT_NAME: Exocortex
         GENERATE_INFOPLIST_FILE: NO
         INFOPLIST_FILE: Shell/Info.plist
-        CODE_SIGN_ENTITLEMENTS: Shell/Exocortex.entitlements
         TARGETED_DEVICE_FAMILY: "1"
         SUPPORTS_MACCATALYST: NO
         SUPPORTS_MAC_DESIGNED_FOR_IPHONE_IPAD: NO

@@ -180,9 +180,10 @@ describe("drafts", () => {
   test("debounced persistence; empty draft removes the key", async () => {
     const { app, bridge } = await boot();
     await app.hydrate();
+    await app.drafts.load();
     app.drafts.set("c9", "typing");
     expect(bridge.storage.has("drafts/c9")).toBe(false);
-    await tick(450);
+    await tick(560);
     expect(JSON.parse(bridge.storage.get("drafts/c9")!).text).toBe("typing");
     app.drafts.set("c9", "");
     await app.persist.flush();
@@ -195,6 +196,34 @@ describe("drafts", () => {
     await app.drafts.load();
     expect(app.drafts.get("c2")).toBe("saved\nnew");
   });
+
+  test("unreadable saved drafts are never overwritten; edits merge after a successful retry (PAR-188)", async () => {
+    const { app, bridge } = await boot((b) => b.storage.set("drafts/c3", JSON.stringify({ text: "precious", updatedAt: 1 })));
+    let fail = true;
+    bridge.handlers["storage.list"] = () => { if (fail) throw "unavailable: protected data"; return undefined; };
+    await app.drafts.load();
+    expect(app.drafts.loadState.value).toBe("failed");
+    app.drafts.set("c3", "typed while locked");
+    await app.persist.flush();
+    await tick(560);
+    expect(JSON.parse(bridge.storage.get("drafts/c3")!).text).toBe("precious");
+    fail = false;
+    await app.drafts.load();
+    expect(app.drafts.get("c3")).toBe("precious\ntyped while locked");
+    await app.persist.flush();
+    expect(JSON.parse(bridge.storage.get("drafts/c3")!).text).toBe("precious\ntyped while locked");
+  });
+
+  test("new-chat drafts round-trip through storage keys", async () => {
+    const { app, bridge } = await boot();
+    await app.drafts.load();
+    app.drafts.set("draft:folder-1", "idea");
+    await app.persist.flush();
+    expect(bridge.storage.has("drafts/draft.folder-1")).toBe(true);
+    const again = new App(bridge);
+    await again.drafts.load();
+    expect(again.drafts.get("draft:folder-1")).toBe("idea");
+  });
 });
 
 describe("hot updates", () => {
@@ -202,12 +231,12 @@ describe("hot updates", () => {
     const { app, bridge } = await boot();
     await app.hydrate();
     app.start();
-    app.drafts.set("new", "unsent thought");
+    app.drafts.set("draft:root", "unsent thought");
     bridge.emit({ type: "updates.staged", version: "v2" });
     await tick(20);
     expect(app.updates.chipVisible.value).toBe(true);
     expect(bridge.calls.some((c) => c.method === "updates.apply")).toBe(false);
-    app.drafts.set("new", "");
+    app.drafts.set("draft:root", "");
     app.lastTypedAt = 0;
     app.updates.maybeApply();
     await until(() => bridge.calls.some((c) => c.method === "updates.apply"));

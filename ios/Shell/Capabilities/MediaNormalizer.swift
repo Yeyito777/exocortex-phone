@@ -10,8 +10,8 @@ enum MediaNormalizer {
     static let maxImageDimension = 2_048
     static let maxImageBytes = 3_500_000
     static let maxDocumentBytes = 20 * 1_024 * 1_024
-    /// Bounded decode for absurd sources.
-    static let maxSourceBytes = 60 * 1_024 * 1_024
+    /// Bounded input (48 MP ProRAW/TIFF fit); ImageIO thumbnails never decode it all.
+    static let maxSourceBytes = 160 * 1_024 * 1_024
 
     struct Failure: Error, LocalizedError {
         let message: String
