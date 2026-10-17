@@ -86,7 +86,7 @@ function ConnectionSection() {
         {connected && latency != null && <span class="meta">{latency} ms</span>}
       </div>
       {!connected && <button class="ops-row-btn" onClick={reconnect}>Reconnect</button>}
-      {ssh?.connectedAt && connected && <Field label="Connected" value={ago(ssh.connectedAt)} />}
+      {ssh?.connectedAt && connected && <Field label="SSH session" value={`up since ${new Date(ssh.connectedAt).toLocaleTimeString("en-GB", { hour: "2-digit", minute: "2-digit" })} (${ago(ssh.connectedAt)})`} />}
       <NavRow label="Connection diagnostics" detail={`${app.ops.diagnostics.sshDrops.value} SSH drop${app.ops.diagnostics.sshDrops.value === 1 ? "" : "s"} · ${Math.max(0, app.client.connections.value - 1)} daemon reconnects since launch`} onClick={openDiagnostics} />
 
       <div class="ops-subhead eyebrow">SSH</div>

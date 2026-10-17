@@ -73,7 +73,6 @@ export function UsageChip({ provider }: { provider: string }) {
   if (!c) return null;
   const color = toneVar(c.tone);
   const open = () => {
-    app.haptic("selection");
     if (accountsLikelyAvailable(app.ops.usage.get("anthropic"), app.ops.accounts.snapshot.peek())) openAccounts(app);
     else openUsage();
   };

@@ -6,7 +6,7 @@ import { activityCount, activityRows } from "../src/state/ops/activity";
 import { BtwMutationReplay, projectBtw, reduceBtw, turnHasAnswer, type BtwPanel } from "../src/state/ops/btw";
 import { chronoCommand, formatChronoRecurrence, formatChronoResult, parseChronoArgs } from "../src/state/ops/chrono";
 import { appendBoot } from "../src/state/ops/diagnostics";
-import { isCompletion, lastAssistantText, snippetFromText } from "../src/state/ops/notify";
+import { isCompletion, lastAssistantText, notificationTitle, snippetFromText } from "../src/state/ops/notify";
 import { formatAccountDuration, formatTaskCountdown, formatTaskElapsed, msUntilLabelChange, parseGoalDuration, formatGoalDuration } from "../src/state/ops/time";
 import { parseHttpResponse } from "../src/state/ops/update-server";
 import { providerUsageView, usageTone, windowView } from "../src/state/ops/usage-view";
@@ -270,7 +270,11 @@ describe("completion rule (tui/src/ping.ts)", () => {
     expect(snippetFromText("## Done\n\nAll good")).toBe("Done");
     expect(snippetFromText("x".repeat(400))!.length).toBe(160);
     expect(lastAssistantText([{ type: "user", text: "q" }, { type: "ai", blocks: [{ type: "text", text: "first" }, { type: "tool_call", toolCallId: "1", toolName: "bash", input: {}, summary: "" }, { type: "text", text: "final" }], metadata: null }])).toBe("final");
-    expect(lastAssistantText([{ type: "ai", blocks: [{ type: "text", text: "old" }], metadata: null }, { type: "user", text: "q" }])).toBeNull();
+    // A queued message may already follow the finished answer.
+    expect(lastAssistantText([{ type: "ai", blocks: [{ type: "text", text: "answer" }], metadata: null }, { type: "user", text: "queued" }])).toBe("answer");
+    expect(lastAssistantText([{ type: "ai", blocks: [{ type: "text", text: "older" }], metadata: null }, { type: "user", text: "q" }, { type: "ai", blocks: [{ type: "tool_call", toolCallId: "1", toolName: "bash", input: {}, summary: "" }], metadata: null }])).toBeNull();
+    expect(notificationTitle("pending")).toBe("New chat");
+    expect(notificationTitle(" Build fix ")).toBe("Build fix");
   });
 });
 

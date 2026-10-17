@@ -86,7 +86,7 @@ export function Reader({ text, title, empty }: { text: string; title: string; em
   return (
     <div class="ops-sheet">
       <div class="ops-reader-actions">
-        <button class="ops-chip-btn" onClick={() => { app.haptic("selection"); app.copy(text); }} disabled={!text}><IconCopy /> Copy full text</button>
+        <button class="ops-chip-btn" onClick={() => app.copy(text)} disabled={!text}><IconCopy /> Copy full text</button>
         <button class="ops-chip-btn" onClick={() => void app.bridge.call("share.present", { text }).catch(() => {})} disabled={!text}>Share</button>
         <span class="meta ops-reader-count">{text ? `${text.length.toLocaleString("en-US")} chars` : ""}</span>
       </div>

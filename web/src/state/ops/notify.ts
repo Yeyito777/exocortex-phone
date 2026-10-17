@@ -47,7 +47,11 @@ export function snippetFromText(text: string | null | undefined): string | null 
   return line.length > SNIPPET_MAX ? `${line.slice(0, SNIPPET_MAX - 1)}…` : line;
 }
 
-/** Last assistant text of a set of display entries (+ live tail). */
+/**
+ * Last assistant text of a set of display entries (+ live tail). A user
+ * message queued right behind the finished turn may already follow it, so
+ * trailing user entries are skipped until the first answer.
+ */
 export function lastAssistantText(entries: readonly DisplayEntry[], pending?: ConversationLoadedEvent["pendingAI"]): string | null {
   const fromBlocks = (blocks: readonly { type: string; text?: string }[]) => {
     for (let i = blocks.length - 1; i >= 0; i--) {
@@ -60,15 +64,23 @@ export function lastAssistantText(entries: readonly DisplayEntry[], pending?: Co
     const t = fromBlocks(pending.blocks as { type: string; text?: string }[]);
     if (t) return t;
   }
+  let seenAi = false;
   for (let i = entries.length - 1; i >= 0; i--) {
     const e = entries[i]!;
     if (e.type === "ai") {
+      seenAi = true;
       const t = fromBlocks(e.blocks as { type: string; text?: string }[]);
       if (t) return t;
     }
-    if (e.type === "user") return null;
+    if (e.type === "user" && seenAi) return null;
   }
   return null;
+}
+
+/** The daemon-owned placeholder "pending" means the title is still being generated. */
+export function notificationTitle(title: string | undefined): string {
+  const t = title?.trim();
+  return t && t !== "pending" ? t : "New chat";
 }
 
 export class CompletionNotifier {
@@ -219,7 +231,7 @@ export class CompletionNotifier {
     const body = (await this.snippet(summary.id)) ?? "Response finished";
     this.app.bridge.send("notifications.post", {
       id: `done-${summary.id}-${at}`,
-      title: summary.title?.trim() || "Exocortex",
+      title: notificationTitle(summary.title),
       body,
       threadId: summary.id,
       data: { convId: summary.id },

@@ -63,7 +63,6 @@ async function taskDetail(app: App, convId: string, taskId: string): Promise<str
 }
 
 function onRow(app: App, convId: string, row: ActivityRow): void {
-  app.haptic("selection");
   const task = row.task;
   if (row.kind === "goal") { openGoal(app, convId); return; }
   if (row.kind === "integration") {
@@ -126,7 +125,7 @@ export function ActivityList({ convId }: { convId: string }) {
     <div class="act-list">
       {shown.map((r) => <RowView key={r.key} row={r} onTap={() => onRow(app, convId, r)} />)}
       {!expanded && !fits && (
-        <button class="act-more meta" onClick={() => { app.haptic("selection"); setExpanded(true); }}>▸ {rows.length - shown.length} more · tap to expand</button>
+        <button class="act-more meta" onClick={() => setExpanded(true)}>▸ {rows.length - shown.length} more · tap to expand</button>
       )}
       {expanded && !fits && <button class="act-more meta" onClick={() => setExpanded(false)}>▴ collapse</button>}
       {goalMsg && goalMsg.convId === convId && Date.now() - goalMsg.at < 10 * 60_000 && <div class="meta act-goal-msg">{goalMsg.text}</div>}

@@ -23,7 +23,7 @@ function ActivityChip({ convId }: { convId: string }) {
   if (tasks.some((t) => t.kind === "chrono" && t.chronoMode !== "wait")) glyphs.push({ g: "◷", c: color("chrono", CHRONO_FALLBACK) });
   if (tasks.some((t) => t.kind === "background" && t.toolName !== "Agent" && t.toolName !== "Workflow")) glyphs.push({ g: "$", c: color("bash", BASH_FALLBACK) });
   return (
-    <button class="chat-chip" onClick={() => { app.haptic("selection"); openActivity(app, convId); }} aria-label={`Activity: ${n} item${n === 1 ? "" : "s"}`}>
+    <button class="chat-chip" onClick={() => openActivity(app, convId)} aria-label={`Activity: ${n} item${n === 1 ? "" : "s"}`}>
       <span class="chat-chip-inner">
         {glyphs.map((x, i) => <span key={i} style={{ color: x.c }}>{x.g}</span>)}
         <span class="eyebrow">Tasks</span>
@@ -40,7 +40,7 @@ function BtwChip({ convId }: { convId: string }) {
   const busy = btwBusy(panel);
   const last = panel.turns[panel.turns.length - 1];
   return (
-    <button class="chat-chip" onClick={() => { app.haptic("selection"); openBtw(app, convId); }} aria-label={`Aside: ${busy ? last?.status || "answering" : "answered"}. Open.`}>
+    <button class="chat-chip" onClick={() => openBtw(app, convId)} aria-label={`Aside: ${busy ? last?.status || "answering" : "answered"}. Open.`}>
       <span class="chat-chip-inner">
         {busy ? <span class="spinner chat-chip-spin" /> : <span class="chat-chip-dot" />}
         <span class="eyebrow">BTW</span>

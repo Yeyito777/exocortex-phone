@@ -76,7 +76,7 @@ export function AccountsView() {
               {s.columns && <><span class="eyebrow acct-col">5-Hour</span><span class="eyebrow acct-col">Weekly</span></>}
             </div>
             {s.proxiedLine && <div class="meta acct-proxied">{s.proxiedLine}</div>}
-            {s.rows.map((r) => <Row key={r.key} row={r} onOpen={() => { app.haptic("selection"); rowDetail(app, r); }} />)}
+            {s.rows.map((r) => <Row key={r.key} row={r} onOpen={() => rowDetail(app, r)} />)}
           </section>
         ))}
         {view.notes.length > 0 && (
