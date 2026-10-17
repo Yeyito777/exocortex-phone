@@ -304,6 +304,11 @@ final class Updater {
                     }
                 case 204:
                     break
+                case 404:
+                    // No release published yet: stay on the embedded bundle
+                    // and ask again later (never a hot retry loop).
+                    noRelease()
+                    try? await Task.sleep(for: .seconds(30))
                 default:
                     throw UpdateHTTPClient.HTTPError(message: "wait: HTTP \(response.status)")
                 }
@@ -334,6 +339,10 @@ final class Updater {
         do {
             let response = try await http.get("/v1/current", timeout: 20)
             lastCheckAt = Date()
+            if response.status == 404 {
+                noRelease()
+                return
+            }
             guard response.status == 200 else {
                 throw UpdateHTTPClient.HTTPError(message: "current: HTTP \(response.status)")
             }
@@ -345,6 +354,14 @@ final class Updater {
         } catch {
             noteError(error)
         }
+    }
+
+    /// The server has no current release (404): not an error.
+    private func noRelease() {
+        lastError = nil
+        if phase == .checking || phase == .error { phase = state.staged == nil ? .idle : .staged }
+        log.info("no release published yet; staying on \(self.boot.version, privacy: .public)")
+        emitState()
     }
 
     private func noteError(_ error: Error) {

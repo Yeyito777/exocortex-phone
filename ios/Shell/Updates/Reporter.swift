@@ -19,6 +19,8 @@ final class Reporter {
     var bundleVersion: () -> String = { "unknown" }
 
     static let maxPending = 200
+    static let maxBatch = 100
+    static let maxBatchBytes = 60 * 1024
 
     init(ssh: SSHConnection, appSupport: URL) {
         self.ssh = ssh
@@ -48,9 +50,9 @@ final class Reporter {
 
     /// `shell.log` warn/error lines, batched into one `log` report per 5 s.
     func log(level: String, message: String, data: JSONValue?) {
-        guard logBuffer.count < 50 else { return }
-        var entry: [String: JSONValue] = ["level": .string(level), "message": .string(String(message.prefix(2000)))]
-        if let data { entry["data"] = data }
+        guard logBuffer.count < 20 else { return }
+        var entry: [String: JSONValue] = ["level": .string(level), "message": .string(String(message.prefix(1000)))]
+        if let data, let encoded = try? data.jsonData(), encoded.count <= 1500 { entry["data"] = data }
         logBuffer.append(.object(entry))
         guard logFlushTask == nil else { return }
         logFlushTask = Task { [weak self] in
@@ -68,7 +70,8 @@ final class Reporter {
     func jsError(message: String, data: JSONValue?) {
         jsErrorsThisBoot += 1
         guard jsErrorsThisBoot <= 20 else { return }
-        report("js_error", message: String(message.prefix(2000)), data: data)
+        let small = data.flatMap { try? $0.jsonData() }.map { $0.count <= 8000 } ?? true
+        report("js_error", message: String(message.prefix(2000)), data: small ? data : nil)
     }
 
     func pageDidReload() { jsErrorsThisBoot = 0 }
@@ -82,23 +85,34 @@ final class Reporter {
         }
     }
 
-    /// Sends queued reports in order; stops at the first failure (retried on
-    /// the next report or reconnect).
+    /// Sends queued reports in order, batched (the server takes an array of
+    /// ≤ 100, body ≤ 64 KiB); stops at the first failure (retried on the
+    /// next report or reconnect).
     func flush() {
         guard !flushing, !pending.isEmpty, ssh.isConnected else { return }
         flushing = true
         Task { [weak self] in
             guard let self else { return }
             let http = UpdateHTTPClient(ssh: self.ssh)
-            while let next = self.pending.first, self.ssh.isConnected {
+            while !self.pending.isEmpty, self.ssh.isConnected {
+                var batch: [JSONValue] = []
+                var bytes = 2
+                for report in self.pending.prefix(Self.maxBatch) {
+                    let size = ((try? report.jsonData())?.count ?? 0) + 1
+                    if !batch.isEmpty && bytes + size > Self.maxBatchBytes { break }
+                    batch.append(report)
+                    bytes += size
+                }
                 do {
-                    let response = try await http.post("/v1/report", json: try next.jsonData())
-                    guard (200..<300).contains(response.status) else {
-                        self.log.error("report rejected: HTTP \(response.status)")
-                        if (400..<500).contains(response.status) { self.pending.removeFirst() }
+                    let response = try await http.post("/v1/report", json: try JSONValue.array(batch).jsonData())
+                    if (200..<300).contains(response.status) {
+                        self.pending.removeFirst(batch.count)
+                    } else {
+                        self.log.error("reports rejected: HTTP \(response.status)")
+                        // A malformed batch would wedge the queue: drop it.
+                        if (400..<500).contains(response.status) { self.pending.removeFirst(batch.count) }
                         break
                     }
-                    self.pending.removeFirst()
                 } catch {
                     self.log.error("report failed: \(error.localizedDescription, privacy: .public)")
                     break
