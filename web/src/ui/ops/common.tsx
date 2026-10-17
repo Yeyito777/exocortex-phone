@@ -1,6 +1,7 @@
 /** Shared pieces of the ops screens: bars, tone text, a plain-text reader, notices, timers. */
 import type { ComponentChildren } from "preact";
 import { useEffect, useState } from "preact/hooks";
+import { showNotice as showCommandNotice } from "../../commands/run";
 import type { App } from "../../state/app";
 import type { Segment, Tone } from "../../state/ops/accounts-view";
 import { useApp } from "../context";
@@ -102,12 +103,14 @@ export function openReader(title: string, text: string): void {
 }
 
 /**
- * Show a command result: one short line as a toast, longer text in the reader.
- * (A transcript-local notice can replace this when one exists, PAR-206.)
+ * Show a command result (PAR-206): a local notice in the open transcript (a
+ * new chat shows it above the composer); long text also opens the reader.
  */
 export function showNotice(app: App, text: string, opts: { title?: string; level?: "info" | "warning" | "error" } = {}): void {
-  if (!text.includes("\n") && text.length <= 110) app.ui.toast(text, opts.level ?? "info", 4500);
-  else openReader(opts.title ?? "Exocortex", text);
+  const long = text.includes("\n") || text.length > 110;
+  showCommandNotice(app, { convId: app.ui.openConvId.value, draftId: app.currentDraftId() }, text, {
+    ...(opts.level ? { level: opts.level } : {}), ...(opts.title ? { title: opts.title } : {}), ...(long ? { reader: true } : {}),
+  });
 }
 
 /** iOS-style switch row with a custom action (permission prompts etc.). */

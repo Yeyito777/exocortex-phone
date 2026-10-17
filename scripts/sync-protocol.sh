@@ -28,4 +28,6 @@ fi
 
 cd "$repo/web"
 [[ -d node_modules ]] || bun install --frozen-lockfile
-exec bun tools/sync-protocol.ts "$EXOCORTEX_DIR" "$repo/web/src/daemon/protocol"
+bun tools/sync-protocol.ts "$EXOCORTEX_DIR" "$repo/web/src/daemon/protocol"
+# The TUI macro catalog (PAR-208) is generated alongside the protocol.
+exec bun tools/sync-macros.ts "$EXOCORTEX_DIR" "$repo/web/src/commands/macros.generated.ts"

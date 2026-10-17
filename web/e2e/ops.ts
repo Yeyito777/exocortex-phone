@@ -166,7 +166,8 @@ await check("accounts screen (/accounts): watch on open, unwatch on close", asyn
 await check("usage sheet + /usage summary", async () => {
   await appEval(p, `void app.submit("/usage");`);
   await p.waitForTimeout(500);
-  const txt = (await p.locator(".toast").allTextContents()).join(" ") + (await p.locator(".overlay.shown").innerText().catch(() => ""));
+  // Results show as transcript/draft notices (PAR-206), toasts or the reader.
+  const txt = (await p.locator(".toast, .draft-notice-text, .row-system").allTextContents()).join(" ") + (await p.locator(".overlay.shown").innerText().catch(() => ""));
   await shot("usage-summary-whale");
   await closeSheets();
   assert(/remaining|Waiting|Connect/.test(txt), `unexpected: ${txt.slice(0, 120)}`);

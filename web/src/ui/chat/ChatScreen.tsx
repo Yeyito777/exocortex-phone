@@ -6,6 +6,7 @@ import { formatTokens } from "../format";
 import { IconChevronLeft, IconCopy, IconMore, IconRefresh, IconStop } from "../icons";
 import { openActionSheet } from "../overlay/overlay";
 import { Composer } from "./Composer";
+import { discardDraftAction, generationLabel, modelMenuAction, openGenerationSheet } from "./generation";
 import { chatMenuActions } from "./menu";
 import { ChatOverlays } from "../ops/chat/ChatOverlays";
 import { Transcript } from "./Transcript";
@@ -30,13 +31,15 @@ export function ChatScreen() {
 function NewChatEmpty({ folderId }: { folderId: string | null }) {
   const app = useApp();
   const folder = folderId ? app.sidebar.folders.value.get(folderId) : null;
-  const pick = app.ui.newChatModel.value;
-  const d = pick ? { fastMode: false, effort: "default", ...pick } : app.daemon.defaults.value?.defaults;
+  const draftId = newDraftId(folderId);
+  const g = app.generation.forDraft(draftId);
   return (
     <div class="transcript-wrap">
       <div class="new-chat">
         <div class="eyebrow new-chat-eyebrow">New chat{folder ? ` · ${folder.name}` : ""}</div>
-        <div class="new-chat-model">{d ? `${app.daemon.modelLabel(d.provider, d.model)} · ${d.effort}${d.fastMode ? " · fast" : ""}` : "Daemon default model"}</div>
+        <button class="new-chat-model" onClick={() => openGenerationSheet(app, null, draftId)}>
+          {g.unknown ? "Daemon default model" : generationLabel(app, g)}{g.inherited ? "" : " · custom"}
+        </button>
       </div>
     </div>
   );
@@ -49,36 +52,40 @@ function ChatHeader({ convId }: { convId: string | null }) {
   const state = store?.state.value;
   const status = app.client.status.value;
   const streaming = app.isStreaming(convId);
-  const d = app.ui.newChatModel.value ?? app.daemon.defaults.value?.defaults;
-  const provider = summary?.provider ?? state?.provider ?? d?.provider;
-  const model = summary?.model ?? state?.model ?? d?.model;
-  const effort = summary?.effort ?? state?.effort ?? d?.effort;
-  const label = app.daemon.modelLabel(provider, model);
+  const draftId = convId ?? newDraftId(app.ui.newChatFolderId.value);
+  const g = app.generation.resolve(convId, draftId);
+  const effort = g.effort;
+  const label = generationLabel(app, g, { effort: false });
   const title = convId ? (summary?.title?.trim() || (streaming ? "New chat…" : "Untitled")) : "New chat";
 
-  let subtitle = `${label}${effort ? ` · ${effort}` : ""}`;
+  let subtitle = generationLabel(app, g);
   let dot: "accent" | "warning" | "error" | null = null;
   if (status !== "ready") { subtitle = status === "handshaking" ? "Syncing…" : "Connecting…"; dot = "warning"; }
   else if (store?.loadError.value) { subtitle = "Couldn't load · Retry in menu"; dot = "error"; }
   else if (state?.retry) { subtitle = `Retrying · ${label}`; dot = "warning"; }
   else if (summary?.providerWaiting || state?.connectionWait) { subtitle = `Waiting · ${label}`; dot = "warning"; }
-  else if (streaming) { subtitle = `Working · ${label}${effort ? ` · ${effort}` : ""}`; dot = "accent"; }
+  else if (streaming) { subtitle = `Working · ${label}`; dot = "accent"; }
   else if (store?.loading.value && !state?.loaded) { subtitle = "Syncing…"; dot = "accent"; }
   const ctx = state?.contextTokens;
   const goal = state?.goal ?? summary?.goal ?? null;
   if (goal && goal.status !== "complete" && dot !== "error" && status === "ready") subtitle += ` · goal ${goal.status}`;
 
   const menu = () => {
-    if (!convId) return;
+    if (!convId) {
+      openActionSheet({ title: "New chat", actions: [modelMenuAction(app, null, draftId), discardDraftAction(app, draftId)] });
+      return;
+    }
     openActionSheet({
       title: summary?.title || "Conversation",
       message: [`${label}${effort ? ` · ${effort}` : ""}`, ctx != null ? `${ctx.toLocaleString("en-US")} context tokens` : null].filter(Boolean).join(" · "),
       actions: [
         ...(streaming ? [{ label: "Stop", icon: <IconStop />, run: () => app.abort(convId) }] : []),
+        modelMenuAction(app, convId, draftId),
         { label: "Reload conversation", icon: <IconRefresh />, run: () => app.requestLoad(convId) },
         ...transcriptMenuActions(app, convId),
         { label: "Copy conversation id", icon: <IconCopy />, run: () => app.copy(convId) },
         ...chatMenuActions(app, convId),
+        discardDraftAction(app, draftId),
       ],
     });
   };
@@ -88,7 +95,7 @@ function ChatHeader({ convId }: { convId: string | null }) {
       page={2}
       left={<button class="icon-btn" aria-label="Back to chats" onClick={() => app.setPage("sidebar")}><IconChevronLeft /></button>}
       center={
-        <button class="chat-title" onClick={menu}>
+        <button class="chat-title" aria-label={`${title}, ${subtitle}`} onClick={() => openGenerationSheet(app, convId, draftId)}>
           <span class="chat-title-text">{title}</span>
           <span class="chat-subtitle">
             {dot && <span class={`sub-dot ${dot}`} />}
@@ -97,7 +104,7 @@ function ChatHeader({ convId }: { convId: string | null }) {
           </span>
         </button>
       }
-      right={convId ? <button class="icon-btn" aria-label="Conversation menu" onClick={menu}><IconMore /></button> : <span style={{ width: "44px" }} />}
+      right={<button class="icon-btn" aria-label="Conversation menu" onClick={menu}><IconMore /></button>}
     />
   );
 }

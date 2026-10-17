@@ -2,6 +2,7 @@
  * Slash commands for the ops features: /goal, /chrono, /btw, /accounts,
  * /usage, /system, /hide (TUI semantics; results as notices or sheets).
  */
+import { expandMacros } from "../../commands/macros";
 import { registerCommand } from "../../commands/registry";
 import type { App } from "../../state/app";
 import { CHRONO_USAGE, formatChronoResult, parseChronoArgs } from "../../state/ops/chrono";
@@ -67,6 +68,8 @@ registerCommand({
     const parsed = parseChronoArgs(args);
     if ("error" in parsed) throw new Error(parsed.error === CHRONO_USAGE ? parsed.error : `${parsed.error}\n${CHRONO_USAGE}`);
     if (parsed.action === "list") { openChrono(app, convId); return; }
+    // Scheduled messages expand macros like any send (PAR-207).
+    if (parsed.action === "create" && parsed.message) parsed.message = expandMacros(parsed.message, app.daemon.macroEnvironment.value);
     const r = await app.ops.chronoRequest(convId, parsed);
     app.haptic("light");
     showNotice(app, formatChronoResult(r), { title: "Chrono" });

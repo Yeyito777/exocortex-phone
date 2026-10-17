@@ -64,21 +64,8 @@
 
 /* ── notices above the island ─────────────────────────── */
 .composer-notices { display: flex; flex-direction: column; gap: 6px; padding: 0 4px 6px; }
-.composer-error {
-  display: flex;
-  align-items: flex-start;
-  gap: 7px;
-  color: var(--error);
-  font-size: var(--fs-meta);
-  line-height: 1.4;
-  animation: notice-in 0.2s var(--ease-out);
-}
+/* The error label itself is the composer's (ui/chat/composer/composer.css). */
 @keyframes notice-in { from { opacity: 0; transform: translateY(6px); } }
-.composer-error > svg { width: 13px; height: 13px; flex: none; margin-top: 1px; }
-.composer-error-text { flex: 1; min-width: 0; }
-.composer-error-close { position: relative; color: var(--muted); width: 16px; height: 16px; flex: none; display: inline-flex; align-items: center; justify-content: center; }
-.composer-error-close::before { content: ""; position: absolute; inset: -14px; }
-.composer-error-close svg { width: 11px; height: 11px; }
 .saved-voice {
   display: flex;
   flex-wrap: wrap;

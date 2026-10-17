@@ -1,161 +1,290 @@
 /**
- * Composer: auto-growing textarea (1–6 lines, then scrolls), send / queue /
- * stop. The textarea is uncontrolled: its value is never echoed back while
- * typing (keeps IME composition, caret and undo); programmatic changes (clear
- * after send, restore after failure) are written only when they differ.
+ * Composer (§9/§10): the island (PAR-179/180), the editor (composer/Editor),
+ * the command/macro/path picker (composer/Picker), the single error label
+ * (PAR-186) and Send / Run / Queue / Stop (PAR-183/184/187).
+ *
+ * Feature modules add controls through composer/slots.ts (leading "+",
+ * idle-trailing mic, tray, above-island bars, row replacement while
+ * recording) instead of editing this file. The editor is never unmounted.
  */
-import { useEffect, useRef, useState } from "preact/hooks";
-import { listCommands, suggestCommands, type SlashCommand } from "../../commands/registry";
+import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "preact/hooks";
+import { slashEnvSignal } from "../../commands/env";
+import { INLINE_COMMANDS } from "../../commands/inline";
+import type { CompletionItem } from "../../commands/macros";
+import { getCommand } from "../../commands/registry";
+import { completionInsertText, type SlashCompletion } from "../../commands/slashsearch";
+import { completionContext, highlightSpans, invocation, isCommandSuggestion, suggestionsFor, type CompletionContext } from "../../commands/syntax";
 import { useApp } from "../context";
-import { IconArrowUp, IconBolt, IconClock, IconQueue, IconStop } from "../icons";
+import { IconArrowUp, IconBolt, IconClock, IconClose, IconQueue, IconStop } from "../icons";
 import { openActionSheet } from "../overlay/overlay";
-import { AttachButton, AttachmentTray, ComposerNotice, MicButton, onComposerPaste, useTranscriptFocus, VoiceStrip } from "../media/ComposerMedia";
+import { Editor, type EditorHandle, type EditorState } from "./composer/Editor";
+import { Picker } from "./composer/Picker";
+import { DraftNotices } from "./composer/DraftNotices";
+import { clearComposerError, composerError, composerExtensions, extensionBusy, extensionContentCount, extensionReplacingRow, registerComposerExtension, type ComposerSlotProps } from "./composer/slots";
+import { MEDIA_COMPOSER_EXTENSION } from "../media/extension";
+import "./composer/settings";
+import "./composer/composer.css";
+
+const MAX_MESSAGE_BYTES = 12 * 1024 * 1024;
+const ROW_H = 56;
+const HEAD_H = 44;
+const MAX_PICKER_H = 240;
+const MIN_PICKER_H = 88;
+const INLINE_NAMES = new Set(INLINE_COMMANDS.map((c) => c.name));
+
+// Attachments + voice (src/ui/media): "+", mic, tray, recording strip, paste, errors.
+registerComposerExtension(MEDIA_COMPOSER_EXTENSION);
 
 export function Composer({ draftId, convId }: { draftId: string; convId: string | null }) {
   const app = useApp();
-  const ta = useRef<HTMLTextAreaElement>(null);
-  const grow = useRef<HTMLDivElement>(null);
+  const editor = useRef<EditorHandle | null>(null);
+  const wrap = useRef<HTMLDivElement>(null);
+  const anchor = useRef<HTMLDivElement>(null);
   const draft = app.drafts.signalFor(draftId);
-  const [hasText, setHasText] = useState(() => draft.peek().trim().length > 0);
-  const [slash, setSlash] = useState(() => draft.peek().startsWith("/"));
-  const [suggestions, setSuggestions] = useState<SlashCommand[]>([]);
-  const [submitting, setSubmitting] = useState(false);
+  const [edit, setEdit] = useState<EditorState>(() => ({ text: draft.peek(), caret: draft.peek().length, selectionEnd: draft.peek().length, composing: false, focused: false }));
+  const [dismissedFor, setDismissedFor] = useState<string | null>(null);
+  const [showMacros, setShowMacros] = useState(false);
+  const [avail, setAvail] = useState(MAX_PICKER_H);
+  const [stopping, setStopping] = useState(false);
   const inFlight = useRef(false);
+
+  const env = slashEnvSignal(app, { convId, draftId }).value;
   const streaming = app.isStreaming(convId);
-  const pending = convId ? app.transcripts.peek(convId)?.pending.value : null;
   const ready = app.client.status.value === "ready";
-  // Attachments + voice slots (ui/media/ComposerMedia.tsx).
-  const attachmentCount = app.attachments.signalFor(draftId).value.length;
-  const importing = app.attachments.importingFor(draftId).value > 0;
-  const voiceActive = app.voice.phaseFor(draftId) !== "idle";
-  const stopping = !!convId && app.turns.stopping.value === convId;
-  const hasContent = hasText || attachmentCount > 0;
-  useTranscriptFocus(draftId, () => ta.current?.focus({ preventScroll: true }));
+  const submitting = app.composer.submitting.value.has(draftId);
+  const error = composerError(app, draftId);
+  const extCount = extensionContentCount(app, draftId);
+  const busy = extensionBusy(app, draftId);
+  const replacing = extensionReplacingRow(app, draftId);
+  const exts = composerExtensions();
+  const pageVisible = app.ui.page.value === "chat";
+  void app.ui.keyboard.value; // re-measure the picker when the keyboard moves
+  void app.paths.version.value;
 
-  const syncDom = (v: string) => {
-    const el = ta.current;
-    if (!el) return;
-    if (el.value !== v) el.value = v;
-    if (grow.current) grow.current.dataset.value = `${v} `;
-    setHasText(v.trim().length > 0);
-    setSlash(v.startsWith("/"));
-    setSuggestions(suggestCommands(v, !!convId));
-  };
+  const text = edit.text;
+  const hasText = text.trim().length > 0;
+  const hasContent = hasText || extCount > 0;
 
-  // Draft (re)binding and programmatic changes.
-  useEffect(() => {
-    syncDom(draft.peek());
-    return draft.subscribe((v) => syncDom(v));
-  }, [draftId]);
+  // ── command state ───────────────────────────────────────────────
+  const inv = useMemo(() => invocation(text, env.macros), [text, env]);
+  const command = inv ? getCommand(inv.name) : undefined;
+  const isCommand = !!inv && !command?.isModifier?.(text) && !(INLINE_NAMES.has(inv.name) && !command);
+  const unknownCommand = !!inv && !command && !INLINE_NAMES.has(inv.name);
+
+  // ── completion ──────────────────────────────────────────────────
+  const ctx: CompletionContext | null = edit.composing ? null : completionContext(text, edit.caret, edit.selectionEnd);
+  const slashItems = useMemo<SlashCompletion[]>(() => (ctx?.kind === "slash" ? suggestionsFor(env, ctx) : []), [env, ctx?.kind, ctx?.query, ctx?.leading]);
+  const pathItems = ctx?.kind === "path" ? app.paths.matches(ctx.query) : null;
+  const items: readonly CompletionItem[] = ctx?.kind === "path" ? pathItems ?? [] : slashItems;
+  const split = useMemo(() => {
+    if (ctx?.kind !== "slash") return { commands: [] as CompletionItem[], macros: [] as CompletionItem[] };
+    const commands: CompletionItem[] = [];
+    const macros: CompletionItem[] = [];
+    for (const it of slashItems) (isCommandSuggestion(env, it) ? commands : macros).push(it);
+    return { commands, macros };
+  }, [slashItems, env]);
+  const prefix = ctx?.kind === "slash" && /\s/.test(ctx.query.trim()) ? ctx.query.trim().split(/\s+/).slice(0, ctx.query.endsWith(" ") ? undefined : -1).join(" ") : "";
+
+  const hint = useMemo(() => {
+    if (error || !inv || !isCommand) return null;
+    if (extCount > 0 && command?.name !== "queue") return { text: "Remove attachments to run a command.", warning: true };
+    if (items.length) return null;
+    if (unknownCommand) return { text: "Unknown command. Use /help, or start with // to send a literal slash.", warning: true };
+    if (!command) return null;
+    return { text: `${command.usage ?? `/${command.name}${command.args ? ` ${command.args}` : ""}`}\n${command.description} · Tap Run to execute.`, warning: false };
+  }, [error, inv, isCommand, extCount, items.length, unknownCommand, command]);
+
+  const desired = (items.length ? HEAD_H + Math.min(items.length, 3) * ROW_H : HEAD_H) + (hint ? hintHeight(hint.text) : 0);
+  const pickerHeight = Math.min(avail, MAX_PICKER_H, desired);
+  const pickerOpen = edit.focused && pageVisible && !replacing && !edit.composing && edit.caret === edit.selectionEnd
+    && dismissedFor !== text && (items.length > 0 || !!hint || (ctx?.kind === "path" && pathItems === null)) && pickerHeight >= MIN_PICKER_H;
+
+  // Space between the header and the island + error label (the picker never covers them).
+  useLayoutEffect(() => {
+    const a0 = anchor.current;
+    const header = a0?.closest(".chat-page")?.querySelector(".topbar");
+    if (!a0 || !header) return;
+    const a = Math.floor(a0.getBoundingClientRect().top - header.getBoundingClientRect().bottom - 12 - 6);
+    if (Math.abs(a - avail) > 1) setAvail(a);
+  });
+
+  useEffect(() => { if (!pickerOpen) setShowMacros(false); }, [pickerOpen]);
+  useEffect(() => { editor.current?.repaint(); }, [env]);
 
   // New chat: focus the composer.
   const rev = app.ui.newChatRevision.value;
   useEffect(() => {
-    if (!convId && rev > 0 && app.ui.page.peek() === "chat") setTimeout(() => ta.current?.focus({ preventScroll: true }), 350);
+    if (!convId && rev > 0 && app.ui.page.peek() === "chat") setTimeout(() => editor.current?.focus(), 350);
   }, [rev]);
 
-  const onInput = () => {
-    const el = ta.current;
-    if (!el) return;
+  const focusEditor = () => editor.current?.focus();
+  const slotProps: ComposerSlotProps = { draftId, convId, focusEditor };
+
+  const prewarm = () => {
+    const g = app.generation.resolve(convId, draftId);
+    app.prewarm.observe({
+      convId, draftId, provider: g.provider, model: g.model, effort: g.effort, fastMode: g.fastMode,
+      eligible: app.client.status.peek() === "ready" && !app.isStreaming(convId),
+    });
+  };
+
+  const onText = (v: string) => {
     app.lastTypedAt = Date.now();
-    if (grow.current) grow.current.dataset.value = `${el.value} `;
-    app.drafts.set(draftId, el.value);
-    // Pinned to the end while typing at the end, so the caret is never hidden (PAR-181).
-    if (el.selectionEnd === el.value.length && el.scrollHeight > el.clientHeight) el.scrollTop = el.scrollHeight;
+    app.drafts.set(draftId, v);
+    if (app.composer.error(draftId)) app.composer.setError(draftId, null);
+    if (v.trim()) prewarm();
+  };
+
+  const onState = (s: EditorState) => {
+    setEdit((prev) => (prev.text === s.text && prev.caret === s.caret && prev.selectionEnd === s.selectionEnd && prev.composing === s.composing && prev.focused === s.focused ? prev : s));
+  };
+
+  const onFocusChange = (focused: boolean) => {
+    if (focused) {
+      if (!app.ui.composerFocused.peek()) app.haptic("light", 0.8);
+      setDismissedFor(null);
+    }
+    app.ui.composerFocused.value = focused;
+  };
+
+  const select = (item: CompletionItem) => {
+    const e = editor.current;
+    const c = ctx;
+    if (!e || !c) return;
+    const cur = e.state();
+    if (cur.text !== text || cur.composing) return;
+    const isDir = c.kind === "path" && item.name.endsWith("/");
+    const insert = completionInsertText(item);
+    const tail = cur.text.slice(c.end);
+    const hasSpace = tail.startsWith(" ") || tail.startsWith("\t");
+    const insertion = isDir || hasSpace ? insert : `${insert} `;
+    if (!e.replaceRange(c.start, c.end, insertion, hasSpace && !isDir ? 1 : 0)) return;
+    app.haptic("selection");
+    app.composer.setError(draftId, null);
+    // Leave argument choices open; a finished command/macro needs no exact-match menu.
+    const next = e.state();
+    const nc = completionContext(next.text, next.caret, next.selectionEnd);
+    const more = nc ? (nc.kind === "path" ? app.paths.matches(nc.query) ?? [{ name: "", desc: "" }] : suggestionsFor(env, nc)) : [];
+    setDismissedFor(more.length ? null : next.text);
   };
 
   const submit = async (timing?: "next-turn" | "message-end") => {
-    const text = ta.current?.value ?? "";
-    if ((!text.trim() && !app.attachments.get(draftId).length) || inFlight.current || importing) return;
-    if (streaming && !timing && !text.trim().startsWith("/")) {
+    const cur = editor.current?.state().text ?? text;
+    if (inFlight.current || !(cur.trim() || extensionContentCount(app, draftId))) return;
+    if (new TextEncoder().encode(cur).length > MAX_MESSAGE_BYTES) {
+      app.composer.setError(draftId, "Message exceeds the 12 MB attachment budget. Remove an item before sending.");
+      return;
+    }
+    const nowStreaming = app.isStreaming(convId);
+    if (nowStreaming && !timing && !isCommand) {
+      const steer = app.generation.forConversation(convId!).provider !== "anthropic";
       openActionSheet({
         title: "Deliver message",
         actions: [
-          { label: "Next turn", detail: "Before the next tool round", icon: <IconBolt />, run: () => void submit("next-turn") },
-          { label: "Message end", detail: "After this response finishes", icon: <IconClock />, run: () => void submit("message-end") },
+          { label: steer ? "Steer now" : "Next turn", detail: "Before the next tool round", icon: <IconBolt />, run: () => void confirmQueue("next-turn") },
+          { label: "Message end", detail: "After this response finishes", icon: <IconClock />, run: () => void confirmQueue("message-end") },
         ],
       });
       return;
     }
     inFlight.current = true;
-    setSubmitting(true);
+    app.composer.setSubmitting(draftId, true);
     try {
-      await app.submit(text, timing ? { timing } : {});
+      await app.submit(cur, timing ? { timing } : {});
     } finally {
       inFlight.current = false;
-      setSubmitting(false);
+      app.composer.setSubmitting(draftId, false);
     }
   };
 
-  const onKeyDown = (e: KeyboardEvent) => {
-    // Hardware keyboards (dev, iPad): ⌘/Ctrl+Enter sends.
-    if (e.key === "Enter" && (e.metaKey || e.ctrlKey)) {
-      e.preventDefault();
-      void submit();
-    }
+  // The turn may have ended (or the text gone) while the menu was open.
+  const confirmQueue = async (timing: "next-turn" | "message-end") => {
+    const cur = editor.current?.state().text ?? "";
+    if (!cur.trim() && !extensionContentCount(app, draftId)) return;
+    await submit(app.isStreaming(convId) ? timing : undefined);
   };
 
-  const applySuggestion = (c: SlashCommand) => {
-    const v = `/${c.name}${c.args ? " " : ""}`;
-    app.drafts.set(draftId, v);
-    ta.current?.focus({ preventScroll: true });
-    const el = ta.current;
-    if (el) el.setSelectionRange(v.length, v.length);
+  const stop = async () => {
+    if (!convId || stopping) return;
+    setStopping(true);
+    try { await app.abort(convId); } finally { setStopping(false); }
   };
 
-  const onChat = app.ui.page.value === "chat";
-  const isCommand = hasText && /^\/\S/.test(draft.value.trim()) && listCommands().some((c) => draft.value.trim().split(/\s/)[0] === `/${c.name}`);
+  const canSubmit = hasContent && !submitting && !busy && ready && (!isCommand || extCount === 0 || command?.name === "queue");
+  const idleTrailing = exts.filter((x) => x.IdleTrailing);
+  const showSend = hasContent || submitting || idleTrailing.length === 0;
 
   return (
-    <div class="composer-wrap">
-      {onChat && suggestions.length > 0 && (
-        <div class="suggestions" role="listbox">
-          {suggestions.map((c) => (
-            <button class="suggestion" onClick={() => applySuggestion(c)}>
-              <span class="suggestion-name">/{c.name}{c.args ? <span class="muted"> {c.args}</span> : null}</span>
-              <span class="suggestion-desc">{c.description}</span>
-            </button>
-          ))}
+    <div class="composer-wrap" ref={wrap}>
+      {!convId && <DraftNotices draftId={draftId} />}
+      {exts.map((x) => (x.Above ? <x.Above key={x.id} {...slotProps} /> : null))}
+      <div class="composer-anchor" ref={anchor}>
+      {pickerOpen && (
+        <Picker
+          items={items}
+          commands={split.commands}
+          macros={split.macros}
+          showMacros={showMacros || split.commands.length === 0}
+          onTab={(m) => { app.haptic("selection"); setShowMacros(m); }}
+          prefix={prefix}
+          {...(ctx?.kind === "path" ? { title: "Files", loading: pathItems === null } : !items.length && command ? { title: `/${command.name}` } : {})}
+          hint={hint}
+          height={Math.max(MIN_PICKER_H, pickerHeight)}
+          onSelect={select}
+          onDismiss={() => { app.haptic("selection"); setDismissedFor(text); }}
+        />
+      )}
+      {error && (
+        <div class="composer-error" role="alert">
+          <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3.5L22 20.5H2z" fill="currentColor" /><path d="M12 10v4.5M12 17.2v.3" stroke="var(--app-background)" stroke-width="2" stroke-linecap="round" /></svg>
+          <span class="composer-error-text">{error}</span>
+          <button class="composer-error-close" aria-label="Dismiss" onPointerDown={(e) => e.preventDefault()} onClick={() => { app.haptic("selection"); clearComposerError(app, draftId); }}><IconClose /></button>
         </div>
       )}
-      <ComposerNotice draftId={draftId} />
-      <div class={`composer has-leading${attachmentCount || importing ? " has-tray" : ""}${voiceActive ? " voice-active" : ""}`}>
-        <AttachmentTray draftId={draftId} />
-        {voiceActive && <VoiceStrip draftId={draftId} />}
-        <AttachButton draftId={draftId} />
-        <div class="composer-grow" ref={grow}>
-          <textarea
-            ref={ta}
-            rows={1}
-            placeholder={streaming ? "Queue a message…" : "Message"}
-            enterkeyhint="enter"
-            autoCapitalize={slash ? "off" : "sentences"}
-            autoCorrect={slash ? "off" : "on"}
-            spellcheck={!slash}
-            onInput={onInput}
-            onKeyDown={onKeyDown}
-            onPaste={(e) => onComposerPaste(app, draftId, e)}
-            onFocus={() => { if (!app.ui.composerFocused.peek()) app.haptic("light", 0.8); app.ui.composerFocused.value = true; }}
-            onBlur={() => { app.ui.composerFocused.value = false; }}
+      <div class={`composer${replacing ? " replacing" : ""}`}>
+        {exts.map((x) => (x.Tray ? <x.Tray key={x.id} {...slotProps} /> : null))}
+        {replacing?.ReplaceRow && <replacing.ReplaceRow {...slotProps} />}
+        <div class={`composer-row${replacing ? " hidden" : ""}`}>
+          {exts.map((x) => (x.Leading ? <x.Leading key={x.id} {...slotProps} /> : null))}
+          <Editor
+            api={editor}
+            draft={draft}
+            placeholder="Message"
+            highlight={(t) => highlightSpans(env, t)}
+            onText={onText}
+            onState={onState}
+            onFocusChange={onFocusChange}
+            onPaste={(e) => { for (const x of exts) x.onPaste?.(app, draftId, e); }}
+            onSubmitShortcut={() => void submit()}
           />
+          <div class="composer-actions">
+            {showSend ? (
+              <button
+                class={`cbtn send${streaming && !isCommand ? " queue" : ""}${isCommand ? " run" : ""}`}
+                aria-label={isCommand ? "Run command" : streaming ? "Choose when to queue message" : "Send message"}
+                disabled={!canSubmit}
+                onPointerDown={(e) => e.preventDefault() /* keep keyboard up */}
+                onMouseDown={(e) => e.preventDefault()}
+                onClick={() => void submit()}
+              >
+                <span class="cbtn-face">{submitting ? <span class="spinner" /> : isCommand ? <span class="cbtn-text">Run</span> : streaming ? <IconQueue /> : <IconArrowUp />}</span>
+              </button>
+            ) : idleTrailing.map((x) => (x.IdleTrailing ? <x.IdleTrailing key={x.id} {...slotProps} /> : null))}
+            {streaming && (
+              <button class="cbtn stop" aria-label="Stop generation" disabled={stopping} onPointerDown={(e) => e.preventDefault()} onClick={() => void stop()}>
+                <span class="cbtn-face">{stopping ? <span class="spinner" /> : <IconStop />}</span>
+              </button>
+            )}
+          </div>
         </div>
-        <div class="composer-actions">
-          {streaming && (
-            <button class="cbtn stop" aria-label="Stop" onClick={() => convId && void app.abort(convId)} disabled={!pending && !streaming}>
-              {stopping ? <span class="spinner" /> : <IconStop />}
-            </button>
-          )}
-          {!hasContent && !submitting ? <MicButton draftId={draftId} /> : <button
-            class={`cbtn send${streaming && !isCommand ? " queue" : ""}${isCommand ? " run" : ""}`}
-            aria-label={isCommand ? "Run" : streaming ? "Queue" : "Send"}
-            disabled={!hasContent || submitting || importing || (isCommand && attachmentCount > 0)}
-            onPointerDown={(e) => e.preventDefault() /* keep keyboard up */}
-            onClick={() => void submit()}
-          >
-            {submitting ? <span class="spinner" /> : isCommand ? <span class="cbtn-text">Run</span> : streaming ? <IconQueue /> : <IconArrowUp />}
-          </button>}
-        </div>
+      </div>
       </div>
     </div>
   );
+}
+
+/** Height of the hint footer: ~44 monospace chars per 12px line on a 390pt phone. */
+function hintHeight(text: string): number {
+  const lines = text.split("\n").reduce((n, l) => n + Math.max(1, Math.ceil(l.length / 44)), 0);
+  return 20 + lines * 17;
 }
