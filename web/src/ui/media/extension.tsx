@@ -1,7 +1,7 @@
 /**
  * The attachments + voice composer extension in the shape of feat/composer's
- * `registerComposerExtension` (ui/chat/composer/slots.ts). Until that lands,
- * Composer.tsx renders these pieces directly; afterwards the hook-in is
+ * `registerComposerExtension` (ui/chat/composer/slots.ts); Composer.tsx
+ * registers it:
  *
  *   registerComposerExtension(MEDIA_COMPOSER_EXTENSION);
  */
@@ -27,6 +27,10 @@ export const MEDIA_COMPOSER_EXTENSION = {
   contentCount: (app: App, draftId: string) => app.attachments.signalFor(draftId).value.length,
   busy: (app: App, draftId: string) => app.attachments.importingFor(draftId).value > 0 || app.voice.phaseFor(draftId) !== "idle",
   error: (app: App, draftId: string) => mediaError(app, draftId),
+  clearError: (app: App, draftId: string) => {
+    app.attachments.errorFor(draftId).value = null;
+    app.voice.errorFor(draftId).value = null;
+  },
   onPaste: (app: App, draftId: string, e: ClipboardEvent) => onComposerPaste(app, draftId, e),
   discard: (app: App, draftId: string) => {
     app.attachments.clear(draftId);

@@ -128,7 +128,8 @@ describe("attachments", () => {
     const { app, daemon } = await ready();
     app.attachments.add("c1", [fromMediaFile({ name: "p.png", mimeType: "image/png", sizeBytes: 70, base64: PNG })]);
     expect(await app.submit("/reload")).toBe(false);
-    expect(app.attachments.errorFor("c1").value).toBe(ATTACH_ERRORS.command);
+    // Command errors show in the composer's single error label (PAR-186).
+    expect(app.composer.error("c1")).toContain("cannot carry attachments");
     daemon.on("send_message", (cmd, d) => d.push({ type: "streaming_started", convId: "c1", startedAt: (cmd as { startedAt: number }).startedAt, model: "m" } as Event));
     expect(await app.submit("")).toBe(true);
     const sent = daemon.received.find((c) => c.type === "send_message") as { text: string; images: unknown[] };
@@ -386,7 +387,7 @@ describe("queue", () => {
       waitTarget: { type: "delay", delayMs: 30_000, label: "30s" },
     });
     expect(await app.submit("/queue")).toBe(false);
-    expect(app.ui.toasts.value.at(-1)?.text).toBe("Nothing to queue.");
+    expect(app.composer.error("c1")).toBe("Nothing to queue.");
     expect(await app.submit("/compact /queue Groceries list")).toBe(true);
     expect(daemon.received.filter((c) => c.type === "queue_message").at(-1)).toMatchObject({ text: "/compact", command: { name: "/compact" }, waitTarget: { type: "conversation", convId: "c2" } });
   });

@@ -4,6 +4,7 @@ import type {
   ConversationDefaultsSnapshot,
   Event,
   ExternalToolStyle,
+  MacroEnvironment,
   ProviderId,
   ProviderInfo,
   ToolDisplayInfo,
@@ -17,6 +18,7 @@ export interface DaemonInfoSnapshot {
   providers: ProviderInfo[];
   defaults: ConversationDefaultsSnapshot | null;
   images: boolean;
+  macroEnvironment?: MacroEnvironment | null;
 }
 
 export class DaemonInfoStore {
@@ -25,6 +27,8 @@ export class DaemonInfoStore {
   readonly providers = signal<readonly ProviderInfo[]>([]);
   readonly defaults = signal<ConversationDefaultsSnapshot | null>(null);
   readonly imagesEnabled = signal(false);
+  /** Daemon paths for macro expansion (PAR-208); null until advertised. */
+  readonly macroEnvironment = signal<MacroEnvironment | null>(null);
   readonly usage = signal<Partial<Record<ProviderId, UsageData | null>>>({});
   readonly tokenStats = signal<TokenStatsSnapshot | null>(null);
   readonly connectivity = signal<{ online: boolean; offlineSince: number | null } | null>(null);
@@ -45,6 +49,7 @@ export class DaemonInfoStore {
           this.providers.value = e.providers;
           if (e.conversationDefaults) this.defaults.value = e.conversationDefaults;
           this.imagesEnabled.value = !!e.experimental?.images;
+          if (e.macroEnvironment) this.macroEnvironment.value = e.macroEnvironment;
         });
         return true;
       case "conversation_defaults":
@@ -74,6 +79,7 @@ export class DaemonInfoStore {
       providers: [...this.providers.value],
       defaults: this.defaults.value,
       images: this.imagesEnabled.value,
+      macroEnvironment: this.macroEnvironment.value,
     };
   }
 
@@ -85,6 +91,7 @@ export class DaemonInfoStore {
       this.providers.value = s.providers;
       this.defaults.value = s.defaults;
       this.imagesEnabled.value = s.images;
+      this.macroEnvironment.value = s.macroEnvironment ?? null;
     });
   }
 

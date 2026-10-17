@@ -143,7 +143,8 @@ describe("composing", () => {
     expect(store.current.messages.some((m) => m.kind === "user")).toBe(false);
     expect(store.current.pending).toBeNull();
     expect(app.drafts.get("c1")).toBe("lost words");
-    expect(app.ui.toasts.value.at(-1)?.level).toBe("error");
+    // The error shows in the originating draft's composer label (PAR-185/186).
+    expect(app.composer.error("c1")).toBe("Not sent: Already streaming");
   });
 
   test("new conversation: optimistic sidebar row + open, daemon confirms with conversation_created", async () => {
