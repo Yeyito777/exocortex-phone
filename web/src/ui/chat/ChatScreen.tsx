@@ -61,6 +61,8 @@ function ChatHeader({ convId }: { convId: string | null }) {
   else if (streaming) { subtitle = `Working · ${label}${effort ? ` · ${effort}` : ""}`; dot = "accent"; }
   else if (store?.loading.value && !state?.loaded) { subtitle = "Syncing…"; dot = "accent"; }
   const ctx = state?.contextTokens;
+  const goal = state?.goal ?? summary?.goal ?? null;
+  if (goal && goal.status !== "complete" && dot !== "error" && status === "ready") subtitle += ` · goal ${goal.status}`;
 
   const menu = () => {
     if (!convId) return;

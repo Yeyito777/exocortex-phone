@@ -50,11 +50,11 @@ export function BlockView({ block, ctx }: { block: Block; ctx: BlockContext }) {
 
 // ── text ────────────────────────────────────────────────────────────
 
-registerBlockRenderer("text", ({ block }) => {
+registerBlockRenderer("text", ({ block, ctx }) => {
   const text = (block as { text: string }).text;
   if (!text.trim()) return null;
   if (text.startsWith("[Context:")) return <div class="blk-context selectable">{text}</div>;
-  return <div class="blk-text selectable"><Markdown text={text} /></div>;
+  return <div class="blk-text selectable"><Markdown text={text} live={ctx.growing} /></div>;
 });
 
 // ── thinking ────────────────────────────────────────────────────────

@@ -20,7 +20,7 @@ import type { Msg, PendingAI } from "../../state/transcript/model";
 import type { TranscriptStore } from "../../state/transcripts";
 import { useApp } from "../context";
 import { IconArrowDown } from "../icons";
-import { combineMeta, MessageRow, PendingRow, QueuedRow } from "./messages";
+import { combineMeta, MessageRow, pendingAsMsg, QueuedRow } from "./messages";
 
 const FOLLOW_SLACK = 32;
 const JUMP_THRESHOLD = 120;
@@ -95,7 +95,9 @@ export function Transcript({ store }: { store: TranscriptStore }) {
   const [placed, setPlaced] = useState(false);
 
   const state = store.state.value!;
-  const pending = useRafSignal(store.pending);
+  const throttledPending = useRafSignal(store.pending);
+  // The throttled tail can lag the store by a frame: never render it next to its own completed message.
+  const pending = throttledPending && store.pending.value && !state.messages.some((m) => m.key === throttledPending.key) ? throttledPending : null;
   const queued: QueuedMessageInfo[] = app.sidebar.queueByConv.value.get(store.convId) ?? [];
   const loadingOlder = store.loadingOlder.value;
   const olderError = store.olderError.value;
@@ -193,7 +195,12 @@ export function Transcript({ store }: { store: TranscriptStore }) {
     if (sc.scrollTop < sc.clientHeight * 1.5) app.loadOlder(store.convId);
   };
 
-  useLayoutEffect(correct);
+  useLayoutEffect(() => {
+    const t0 = performance.now();
+    correct();
+    const ms = performance.now() - t0;
+    if (ms > 8) dlog(`[transcript] layout+correct ${ms.toFixed(1)} ms`);
+  });
   if (DEBUG) {
     (window as unknown as { __transcript?: unknown }).__transcript = { follow, anchor, positioned, programmatic, lastScrollAt };
   }
@@ -285,7 +292,7 @@ export function Transcript({ store }: { store: TranscriptStore }) {
             ) : hasOlder ? <span class="meta">·</span> : state.loaded && rows.length ? <span class="meta edge-label">Beginning of conversation</span> : null}
           </div>
           {rows.map((r) => <MessageRow key={r.msg.key} msg={r.msg} store={store} meta={r.meta} />)}
-          {pending && pendingMeta && <PendingRow key={pending.key} pending={pending} store={store} groupMeta={pendingMeta} />}
+          {pending && <MessageRow key={pending.key} msg={pendingAsMsg(pending)} store={store} meta={pendingMeta} live />}
           {orderQueued(queued).map((q) => <QueuedRow key={`q:${q.id}`} q={q} />)}
           <TranscriptStatus store={store} empty={!rows.length && !pending} />
         </div>

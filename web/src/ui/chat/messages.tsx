@@ -18,12 +18,12 @@ export interface RowFlags {
   meta: MessageMetadata | null;
 }
 
-export const MessageRow = memo(function MessageRow({ msg, store, meta }: { msg: Msg; store: TranscriptStore; meta: MessageMetadata | null }) {
+export const MessageRow = memo(function MessageRow({ msg, store, meta, live }: { msg: Msg; store: TranscriptStore; meta: MessageMetadata | null; live?: boolean }) {
   switch (msg.kind) {
     case "user":
       return msg.metadata?.system ? <SystemRow msg={{ kind: "system", key: msg.key, text: msg.text }} /> : <UserRow msg={msg} store={store} />;
     case "assistant":
-      return <AssistantRow msg={msg} store={store} meta={meta} />;
+      return <AssistantRow msg={msg} store={store} meta={meta} {...(live ? { live } : {})} />;
     case "system":
       return <SystemRow msg={msg} />;
     case "instructions":
@@ -118,42 +118,34 @@ function displayBlocks(blocks: readonly Block[]): Block[] {
   return out;
 }
 
-function AssistantRow({ msg, store, meta }: { msg: AssistantMsg; store: TranscriptStore; meta: MessageMetadata | null }) {
+/**
+ * Assistant message. The live tail renders through this same component (with
+ * `live`), so completion updates the row in place instead of remounting it.
+ */
+function AssistantRow({ msg, store, meta, live = false }: { msg: AssistantMsg; store: TranscriptStore; meta: MessageMetadata | null; live?: boolean }) {
   const app = useApp();
   const { results, calls, images } = collectResults(msg.blocks);
   const blocks = displayBlocks(msg.blocks);
   const base = msg.blockStart ?? 0;
+  const s = live ? store.state.value! : null;
+  const visible = blocks.some((b) => (b.type !== "text" && b.type !== "thinking") || b.text.trim());
   return (
-    <div class="row-assistant" data-key={msg.key}>
+    <div class={`row-assistant${live ? " live" : ""}`} data-key={msg.key}>
       {blocks.map((block, i) => {
-        const ctx: BlockContext = { app, store, convId: store.convId, key: `${msg.key}/${base + i}`, live: false, growing: false, results, calls };
+        const ctx: BlockContext = { app, store, convId: store.convId, key: `${msg.key}/${base + i}`, live, growing: live && i === blocks.length - 1, results, calls };
         return <BlockView key={i} block={block} ctx={ctx} />;
       })}
       {images.length > 0 && <ImageStrip images={images} convId={store.convId} />}
-      {meta && <MetaLine meta={meta} live={false} />}
+      {s && !visible && !s.retry && !s.compactionStartedAt && !s.connectionWait && <div class="working shimmer eyebrow">Working</div>}
+      {live && <LiveStatus store={store} />}
+      {meta && <MetaLine meta={meta} live={live} />}
     </div>
   );
 }
 
-/** The live assistant tail. Rendered from a rAF-throttled snapshot (see Transcript). */
-export function PendingRow({ pending, store, groupMeta }: { pending: PendingAI; store: TranscriptStore; groupMeta: MessageMetadata }) {
-  const app = useApp();
-  const { results, calls, images } = collectResults(pending.blocks);
-  const blocks = displayBlocks(pending.blocks);
-  const s = store.state.value!;
-  const visible = blocks.some((b) => b.type !== "text" && b.type !== "thinking" || b.text.trim());
-  return (
-    <div class="row-assistant live" data-key={pending.key}>
-      {blocks.map((block, i) => {
-        const ctx: BlockContext = { app, store, convId: store.convId, key: `${pending.key}/${i}`, live: true, growing: i === blocks.length - 1, results, calls };
-        return <BlockView key={i} block={block} ctx={ctx} />;
-      })}
-      {images.length > 0 && <ImageStrip images={images} convId={store.convId} />}
-      {!visible && !s.retry && !s.compactionStartedAt && !s.connectionWait && <div class="working shimmer eyebrow">Working</div>}
-      <LiveStatus store={store} />
-      <MetaLine meta={groupMeta} live={true} />
-    </div>
-  );
+/** The live assistant tail (rendered from a rAF-throttled snapshot, see Transcript). */
+export function pendingAsMsg(pending: PendingAI): AssistantMsg {
+  return { kind: "assistant", key: pending.key, blocks: pending.blocks, metadata: pending.metadata };
 }
 
 function LiveStatus({ store }: { store: TranscriptStore }) {

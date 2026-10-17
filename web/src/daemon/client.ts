@@ -370,6 +370,7 @@ export class DaemonClient {
 
   private receive(lines: string[]): void {
     this.lastInboundAt = Date.now();
+    const t0 = performance.now();
     const events: Event[] = [];
     for (const line of lines) {
       if (!line || line === "\r") continue;
@@ -381,6 +382,8 @@ export class DaemonClient {
       }
     }
     if (!events.length) return;
+    const parseMs = performance.now() - t0;
+    if (parseMs > 16) this.log("debug", `slow parse ${parseMs.toFixed(1)} ms for ${lines.length} lines (${lines.reduce((n, l) => n + l.length, 0)} chars)`);
     // State first, then request continuations: awaiting code sees the applied event.
     for (const l of this.eventListeners) {
       try { l(events); } catch (err) { this.log("error", "event listener threw", errorText(err)); }

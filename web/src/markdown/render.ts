@@ -30,6 +30,8 @@ function safeHref(href: string): string | null {
 
 let needsKatex = false;
 let needsHljs = false;
+/** Set while rendering a still-growing block: skip syntax highlighting (done once it settles). */
+let plainCode = false;
 
 function renderMath(tex: string, display: boolean): string {
   const k = getKatex();
@@ -83,15 +85,22 @@ const math: TokenizerAndRendererExtension[] = [
 
 const marked = new Marked({
   gfm: true,
-  breaks: true,
+  // Single newlines render as line breaks (like the TUI), but via the `text`
+  // renderer below: marked's own `breaks` option is quadratic in line count.
+  breaks: false,
   extensions: math,
   renderer: {
+    text(token) {
+      if ("tokens" in token && token.tokens) return this.parser.parseInline(token.tokens);
+      const html = "escaped" in token && token.escaped ? token.text : escapeHtml(token.text);
+      return html.includes("\n") ? html.replace(/\n/g, "<br>") : html;
+    },
     html({ text }) {
       return escapeHtml(text);
     },
     code({ text, lang }) {
       const language = (lang ?? "").trim().split(/\s+/)[0]?.toLowerCase() ?? "";
-      const hl = getHljs();
+      const hl = plainCode ? null : getHljs();
       let body: string;
       if (hl && language && hl.getLanguage(language)) {
         try { body = hl.highlight(text, { language, ignoreIllegals: true }).value; } catch { body = escapeHtml(text); }
@@ -136,29 +145,38 @@ function hash(s: string): string {
   return (h >>> 0).toString(36) + s.length.toString(36);
 }
 
-function renderTokenHtml(raw: string, token: Tokens.Generic, links: Record<string, unknown>): string {
+function renderTokenHtml(raw: string, token: Tokens.Generic, links: Record<string, unknown>, growing: boolean): string {
   const libs = libsVersion.peek();
   if (cacheLibs !== libs) { cache.clear(); cacheLibs = libs; }
   const hit = cache.get(raw);
   if (hit !== undefined) return hit;
   const list = [token] as unknown as Parameters<typeof marked.parser>[0];
   (list as unknown as { links: unknown }).links = links;
-  const html = marked.parser(list);
+  plainCode = growing && token.type === "code";
+  let html: string;
+  try { html = marked.parser(list); } finally { plainCode = false; }
+  if (growing) return html; // a growing block's text changes every frame: do not pollute the cache
   cache.set(raw, html);
   if (cache.size > CACHE_MAX) cache.delete(cache.keys().next().value!);
   return html;
 }
 
-/** Render to top-level blocks. Kicks off lazy library loads when needed. */
-export function renderMarkdown(text: string): RenderedBlock[] {
+/**
+ * Render to top-level blocks. Kicks off lazy library loads when needed.
+ * `streaming`: the last block is still growing (cheap render, not cached).
+ */
+export function renderMarkdown(text: string, streaming = false): RenderedBlock[] {
   needsKatex = false;
   needsHljs = false;
   const tokens = marked.lexer(text);
+  let last = tokens.length - 1;
+  while (last >= 0 && tokens[last]!.type === "space") last -= 1;
   const out: RenderedBlock[] = [];
   let i = 0;
-  for (const token of tokens) {
+  for (let t = 0; t < tokens.length; t++) {
+    const token = tokens[t]!;
     if (token.type === "space") continue;
-    const html = renderTokenHtml(token.raw, token as Tokens.Generic, tokens.links);
+    const html = renderTokenHtml(token.raw, token as Tokens.Generic, tokens.links, streaming && t === last);
     out.push({ key: `${i}:${hash(token.raw)}`, html });
     i += 1;
   }

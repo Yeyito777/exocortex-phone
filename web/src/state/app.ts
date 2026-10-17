@@ -5,6 +5,7 @@
  * bridge or daemon directly except through these actions.
  */
 import { dlog } from "../util/debug";
+import { newConversationId, uuid } from "../util/id";
 import { batch, effect, signal } from "@preact/signals";
 import type { Bridge, Hello, SSHState } from "../bridge/types";
 import { DaemonClient, DaemonError, type ConnectedContext } from "../daemon/client";
@@ -61,7 +62,10 @@ export class App {
   constructor(readonly bridge: Bridge) {
     this.persist = new Persist(bridge);
     this.client = new DaemonClient(bridge, {
-      log: (level, message, data) => bridge.send("shell.log", { level, message, ...(data !== undefined ? { data } : {}) }),
+      log: (level, message, data) => {
+        dlog(`[client:${level}] ${message}`, data ?? "");
+        if (level !== "debug") bridge.send("shell.log", { level, message, ...(data !== undefined ? { data } : {}) });
+      },
     });
     this.settings = new SettingsStore(this.persist);
     this.drafts = new DraftStore(this.persist);
@@ -107,7 +111,12 @@ export class App {
   /** Start network + background work (after first render). */
   start(): void {
     this.disposers.push(
-      this.client.onEvents((events) => batch(() => { for (const e of events) this.handleEvent(e); })),
+      this.client.onEvents((events) => {
+        const t0 = performance.now();
+        batch(() => { for (const e of events) this.handleEvent(e); });
+        const ms = performance.now() - t0;
+        if (ms > 16) dlog(`[app] slow event batch ${ms.toFixed(1)} ms`, events.map((e) => e.type).join(","));
+      }),
       this.client.onConnected((ctx) => this.onConnected(ctx)),
       this.bridge.on("ssh.state", (s) => { const { type: _t, ...st } = s; this.ssh.value = st; }),
       this.bridge.on("app.state", (e) => this.onAppState(e.state)),
@@ -436,7 +445,7 @@ export class App {
   }
 
   async queueMessage(convId: string, text: string, timing: QueueTiming, images?: ImageAttachment[]): Promise<boolean> {
-    const queueId = crypto.randomUUID().toLowerCase();
+    const queueId = uuid().toLowerCase();
     const optimistic = { id: queueId, convId, text, timing, source: "daemon" as const, createdAt: Date.now(), ...(images?.length ? { images } : {}) };
     this.sidebar.addOptimisticQueue(optimistic);
     this.drafts.clear(convId);
@@ -458,7 +467,7 @@ export class App {
   }
 
   async newConversation(text: string, folderId: string | null, images?: ImageAttachment[]): Promise<boolean> {
-    const convId = `${Date.now()}-${Math.random().toString(16).slice(2, 8)}`;
+    const convId = newConversationId();
     const startedAt = Date.now();
     const draftId = newDraftId(folderId);
     const pick = this.ui.newChatModel.value;
