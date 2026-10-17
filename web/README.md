@@ -15,7 +15,9 @@ bun run build          # tsc + vite → dist/ (relative URLs, hashed assets, dis
 bun run serve:dist     # dev bridge also serving dist/ on http://127.0.0.1:5199
 bun test               # unit + fixture-replay tests (no network)
 bun run e2e            # Playwright WebKit, iPhone 13, against the real daemon (read-only)
+bun e2e/media.ts [--transcribe] [--live]   # attachments, voice, viewer, queue, rewind, replay/compact
 bun run e2e -- --live  # + one cheap send/stream and a new chat in phone-app-test
+bun e2e/ops.ts [--live] [--only=<name>]  # ops screens (accounts, usage, diagnostics, updates; --live: goal/Chrono/BTW/notifications)
 bun e2e/cleanup.ts --yes   # delete what e2e/fixtures created on the daemon
 bun run sync-protocol  # re-vendor the daemon protocol (scripts/sync-protocol.sh)
 bun run publish -- --notes "…"   # ship to the phone (scripts/publish.ts)
@@ -79,19 +81,28 @@ App root in every build (handy in Safari Web Inspector on the phone).
 | `src/daemon/types.ts` | hand-written re-exports + helpers (`EventOf<T>`, …) |
 | `src/daemon/client.ts` | `DaemonClient`: channel, handshake, `request()` (reqId, timeouts, `accept`, `resolveOn`), reconnect, liveness |
 | `src/state/app.ts` | `App` root: owns stores, routes events (`handleEvent`), user actions |
-| `src/state/sidebar.ts` | conversations/folders maps, tree rows, activity + folder aggregation, queue |
+| `src/state/sidebar.ts` | authoritative + displayed (optimistic) conversation/folder maps, tree and search rows, activity + folder aggregation, queue |
+| `src/state/sidebar-model.ts` | pure sidebar rules: titles/emoji marks, TUI activity semantics, daemon placement (move projection, pin order) |
+| `src/state/sidebar-pending.ts` | optimistic sidebar edits projected over authoritative updates until shown/answered (10 s TTL) |
+| `src/state/sidebar-actions.ts` | `App.sidebarActions`: verified sidebar mutations (pin/mark/mute/rename/clone/title, folders, moves, bulk, delete + undo/redo, folder instructions), multi-select, snackbar, reveal, deep links |
 | `src/state/transcript/model.ts` | display model (`Msg`, `PendingAI`, windows), identity keys, block helpers |
 | `src/state/transcript/reducer.ts` | pure transcript reducer (daemon events + local actions) |
 | `src/state/transcripts.ts` | per-conversation `TranscriptStore` (signals, tool outputs), LRU, on-device cache |
 | `src/state/{drafts,settings,ui,updates,daemon-info,images,persist}.ts` | drafts (debounced), settings, navigation/anchors/toasts, hot-update policy, bootstrap data, `get_image` previews, storage wrapper |
+| `src/state/{attachments,voice}.ts` | composer attachments per draft (+ menu imports, document envelopes), voice recording/transcription with preserved recordings |
+| `src/state/{queue-ops,turns}.ts` | queue remove/edit/move/pull-back/`/queue`; stop, fingerprinted rewind, replay, compact, trim |
+| `src/ui/media/` | composer media slots (`ComposerMedia.tsx`, `extension.tsx`), full-screen `ImageViewer` (`openImageViewer`) |
+| `src/ui/turns/` | queued rows + queue editor, "Edit sent message" sheet and the Edit… picker |
 | `src/commands/registry.ts` | slash commands |
 | `src/markdown/` | `render.ts` (marked + math + escaping, per-block cache), `lazy.ts` (KaTeX/hljs loaders), `highlight-langs.ts` |
 | `src/theme/` | exact Whale/Cerberus/Tonikawa palettes → CSS vars, `shell.setAppearance` |
 | `src/ui/Root.tsx`, `Pager.tsx` | three pages (settings \| sidebar \| chat) on native scroll-snap, update chip, toasts |
-| `src/ui/sidebar/` | virtualised sidebar, rows, long-press actions, pull-to-refresh |
+| `src/ui/sidebar/` | `Sidebar` page, `rows.tsx`, `press.ts` (long-press timing), `interaction.ts` + `MenuHost.tsx` (anchored cut-out menu, drag-to-move/reorder, edge auto-scroll), `menus.tsx`, `sheets.tsx` (prompts, rename + marks, move picker, folder inspector), `Snackbar` (undo), 60 s clock |
 | `src/ui/chat/` | `ChatScreen` (header), `Transcript` (scroll/anchoring/paging), `messages.tsx` (rows, metadata line), `blocks.tsx` (block renderer registry + images), `Composer`, `toolstyle.ts` |
 | `src/ui/settings/` | settings page + section registry |
-| `src/ui/overlay/` | sheets, action sheets, confirmations |
+| `src/ui/overlay/` | sheets (`tall` sheets lay out their own scroll + footer; sheets ride above the keyboard), action sheets, confirmations |
+| `src/state/ops/` | `App.ops`: accounts watch + usage cache (`stores.ts`), BTW panels + mutation replay (`btw.ts`), completion notifications / taps / badge / background grace / push token (`notify.ts`), diagnostics log + boot history (`diagnostics.ts`), update-server queries over a raw channel (`update-server.ts`), and pure view models (`accounts-view.ts`, `usage-view.ts`, `activity.ts`, `chrono.ts` grammar, `time.ts`) |
+| `src/ui/ops/` | ops screens as sheets: Accounts, Usage (+ chip), Activity, Goal, Chrono, BTW, System prompt, Tokens, Diagnostics, Update history; their settings sections, chat-menu entries, slash commands (/goal /chrono /btw /accounts /usage /tokens /system /hide) and the floating chat chips |
 | `src/ui/common/` | `TopBar` (with page rail), `VirtualList` |
 | `dev/bridge-server.ts` | dev bridge (ssh channels, file storage in `.dev-storage/`, fake updates, `/__dev/*` hooks) |
 | `test/` | unit tests; `fixtures/*.ndjson` = recorded real daemon traffic (`e2e/record-fixture.ts`) |
@@ -156,13 +167,46 @@ from `src/ui/settings/sections.tsx` (built-ins use orders 10–90). Reuse
 (`src/state/settings.ts`).
 
 **Add a sheet / menu.** `openActionSheet({ title, message?, actions: [{ label, detail?, icon?, destructive?, run }] })`,
-`confirmAction({...})`, or a custom body with `openSheet((close) => <View onDone={close} />, { title })`
-(`src/ui/overlay/overlay.tsx`). While a sheet is open `app.ui.sheetOpen` is
-true (hot updates wait).
+`confirmAction({...})`, or a custom body with `openSheet((close) => <View onDone={close} />, { title, tall? })`
+(`src/ui/overlay/overlay.tsx`). `tall: true` gives a fixed-height sheet whose
+body is a flex column (use `.ops-sheet` / `.ops-scroll` from `src/ui/ops/ops.css`
+for a scroll area with a pinned footer). While a sheet is open `app.ui.sheetOpen` is
+true (hot updates wait). Long read-only text: `openReader(title, text)`
+(`src/ui/ops/common.tsx`, Copy + Share).
+
+**Mutate the sidebar.** Go through `app.sidebarActions` (never raw sidebar
+commands): it applies the daemon's placement rules optimistically, verifies the
+result (most sidebar commands are silent on failure, so each is followed by a
+same-reqId `ping` barrier) and rolls back with a toast. For a new one, add a method there built on
+`mutate(cmd, { edit: { label, expected, answeredBy }, failure })` (`expected` =
+fields per item key `c:<id>` / `f:<id>`). Open a sidebar-style
+anchored menu with `openMenu({ anchor, cutout, quick?, items })`
+(`src/ui/sidebar/interaction.ts`); open any conversation row from elsewhere with
+`app.sidebarActions.openRow(convId, { remote })` (refreshes unknown ids, refuses
+/proxy-remote rows).
+
+**Add a conversation-menu action.** `registerChatMenuActions("my-feature", (app, convId) => [{ label, detail?, icon?, run }])`
+(`src/ui/chat/menu.ts`); entries follow the built-in actions of the chat's `…` menu.
+
+**Observe daemon events for a feature store.** `App.handleEvent` first calls
+`app.ops.observe(e, prevSummary)` (`src/state/ops/index.ts`): a store returns
+`true` to consume an event (its own replies, e.g. `accounts`, `btw_*`,
+`chrono_result`) or `false` to only watch it (`usage_update`,
+`conversation_updated`, `conversation_loaded`). Re-send state the daemon forgets
+on reconnect from `Ops.onConnected(ctx)`.
 
 **Add a page-level view / gesture.** Pages are the three children of `<Pager>`
 in `ui/Root.tsx`; keep them mounted (visibility gates work, not identity).
 Navigate with `app.setPage()` / `app.openConversation()`.
+
+**Open the image viewer.** `openImageViewer({ images, index, convId })`
+(`src/ui/media/ImageViewer.tsx`) takes `ImageAttachment`s (inline base64) or
+`ImageRef`s (loaded via `get_image`); swipe, pinch, share and save are built in.
+
+**Attach to a draft / restore a draft.** `app.attachments.add(draftId, items)`
+(`fromMediaFile` validates bridge `MediaFile`s); `app.restoreDraft(draftId, text, attachments)`
+puts text + attachments back without clobbering what is there (failed sends, rewind, pull-back).
+Async work must capture the draft id when it starts and write back to that id.
 
 **Add a native capability.** Additive per `../docs/BRIDGE.md`: add the method to
 `BridgeMethods` (+ `methods.ts` if it is v1), implement it in
@@ -177,13 +221,25 @@ Navigate with `app.setPage()` / `app.openConversation()`.
   sidebar semantics, Markdown.
 * Record new fixtures: `bun e2e/record-fixture.ts <name> "<prompt>"` (creates a
   cheap conversation in `phone-app-test`).
-* `bun run e2e` — WebKit iPhone 13 (390×844 @3x, touch) through the dev bridge:
+* `bun e2e/sidebar.ts [--live]` — sidebar: rows, search, long-press timing
+  (lift 0.15 s / menu 0.6 s, measured in the page), cancel on movement, drag
+  preview, header menu + select mode, perf on the real sidebar, themes; `--live`
+  pins/marks/mutes, renames, creates/moves/drags/reorders, clones, deletes +
+  undoes, edits folder instructions — only inside this checkout's
+  `phone-app-test` folder. Touch gestures: `e2e/touch.ts`. Screenshots in `.artifacts/sidebar/`.
+* `bun run e2e` — WebKit with Playwright's iPhone 13 profile (390×664 CSS viewport — Safari chrome excluded; the shell's web view is the full 390×844 — @3x, touch) through the dev bridge:
   sidebar, open chat, history paging with zero anchor drift, live streaming
   with a main-thread lag probe, SSH drop (`--reconnect`), new chat, hot update
-  landing in place, themes. Screenshots in `.artifacts/`.
+  landing in place, composer geometry + caret (16 lines), themes. Screenshots in `.artifacts/`.
   `bun e2e/tour.ts` takes a screenshot tour; `bun e2e/montage.ts out.png a.png b.png`
   makes a contact sheet.
 
 Dev bridge hooks (`curl -X POST`): `/__dev/drop` (SSH drop), `/__dev/stage?version=V[&applyImmediately=1]`
 (staged update), `/__dev/keyboard?height=336` (keyboard), `/__dev/event` (any
 native event, JSON body), `GET /__dev/calls` (recent bridge calls).
+Media/audio stand-ins (`dev/media-stubs.ts`): `media.*` return generated test
+photos and a small document; `audio.*` is a fake recorder (levels at 20 Hz,
+silence WAV). `/__dev/media` (JSON `{method, result|error}`) overrides the next
+call of a method, `/__dev/audio?say=…&durationMs=…` makes recordings speech
+(macOS `say`) or a fixed length, `/__dev/audio-interrupt?reason=…` and
+`/__dev/audio-permission?status=…` simulate the system.

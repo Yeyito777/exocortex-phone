@@ -13,11 +13,13 @@ export interface Settings {
   /** Expand tool calls by default. */
   expandTools: boolean;
   haptics: boolean;
-  /** Post a notification when a chat finishes while not on screen. */
+  /** Post a notification when a chat finishes while not on screen (opt-in: enabling asks for permission). */
   notifyOnComplete: boolean;
+  /** Censor emails in Accounts, usage and auth text (TUI /hide). */
+  hideSensitiveInfo: boolean;
   /** Append "| N tokens" to assistant metadata lines (PAR-116, PAR-329). */
   showTokenCounts: boolean;
-  /** Text size step (Dynamic Type, PAR-360): see TEXT_SIZES in ui/a11y/textsize.ts. */
+  /** Text size step (Dynamic Type, PAR-360): see TEXT_SIZES in ui/a11y/textsize.tsx. */
   textSize: number;
 }
 
@@ -26,7 +28,8 @@ export const DEFAULT_SETTINGS: Settings = {
   expandThinking: false,
   expandTools: false,
   haptics: true,
-  notifyOnComplete: true,
+  notifyOnComplete: false,
+  hideSensitiveInfo: false,
   showTokenCounts: false,
   textSize: 0,
 };

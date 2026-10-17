@@ -1,0 +1,62 @@
+/* Full-screen image viewer (ImageViewer.tsx). */
+.viewer-layer {
+  position: fixed;
+  inset: 0;
+  z-index: 60;
+  display: flex;
+  flex-direction: column;
+  opacity: 0;
+  transition: opacity 0.2s var(--ease-out);
+  touch-action: none;
+}
+.viewer-layer.shown { opacity: 1; }
+.viewer-backdrop {
+  position: absolute;
+  inset: 0;
+  background: var(--app-background);
+  opacity: var(--viewer-bg-opacity, 1);
+}
+.viewer-top, .viewer-bottom {
+  position: relative;
+  z-index: 2;
+  display: flex;
+  align-items: center;
+  padding-left: max(var(--sal), 4px);
+  padding-right: max(var(--sar), 4px);
+  transition: opacity 0.2s;
+}
+.viewer-top { padding-top: var(--sat); height: calc(var(--sat) + 48px); }
+.viewer-bottom { padding-bottom: var(--sab); min-height: calc(var(--sab) + 52px); justify-content: space-between; padding-left: 16px; }
+.viewer-count { flex: 1; text-align: center; font-size: 13px; color: var(--text); }
+.viewer-top-spacer { width: 44px; }
+.viewer-actions { display: flex; gap: 4px; }
+.viewer-actions .icon-btn:disabled { opacity: 0.4; }
+.viewer-pager {
+  position: relative;
+  z-index: 1;
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  overflow-x: auto;
+  overflow-y: hidden;
+  scroll-snap-type: x mandatory;
+  overscroll-behavior: contain;
+  scrollbar-width: none;
+  transition: transform 0.22s var(--ease-out);
+  touch-action: pan-x;
+}
+.viewer-pager::-webkit-scrollbar { display: none; }
+.viewer-pager.locked { overflow-x: hidden; touch-action: none; }
+.viewer-page { flex: 0 0 100%; width: 100%; height: 100%; scroll-snap-align: center; scroll-snap-stop: always; overflow: hidden; }
+.zoom-box { width: 100%; height: 100%; display: flex; align-items: center; justify-content: center; }
+.zoom-img {
+  max-width: 100%;
+  max-height: 100%;
+  object-fit: contain;
+  transform-origin: center center;
+  will-change: transform;
+  -webkit-user-drag: none;
+  user-select: none;
+}
+.viewer-status { display: flex; flex-direction: column; align-items: center; gap: 10px; padding: 24px; text-align: center; }
+.viewer-status-title { font-size: 15px; font-weight: 650; }

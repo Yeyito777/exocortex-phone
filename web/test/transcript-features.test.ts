@@ -8,7 +8,7 @@ import { formatBytes, plainUserText, splitUserText } from "../src/ui/chat/fileen
 import { footerMetadata, metadataLabel, metadataParts, metadataText, segmentMetadata } from "../src/ui/chat/metadata";
 import { exportTranscript, msgPlainText } from "../src/ui/chat/plaintext";
 import { fold, searchMessages } from "../src/ui/chat/search";
-import { orderQueued, queueLabel } from "../src/ui/chat/messages";
+import { orderQueued, queueLabel } from "../src/ui/chat/queue-labels";
 import { findMatches } from "../src/ui/reader/Reader";
 
 const meta = (startedAt: number, endedAt: number | null, extra: Partial<MessageMetadata> = {}): MessageMetadata => ({ startedAt, endedAt, model: "claude-opus-5-5", tokens: 100, ...extra });

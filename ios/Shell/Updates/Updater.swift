@@ -13,6 +13,7 @@ final class Updater {
     static let backgroundApplyAfter: TimeInterval = 10 * 60
     static let crashWindow: TimeInterval = 60
     static let crashLimit = 3
+    static let downloadConcurrency = 8
 
     private let log = Logger(subsystem: "dev.yeyito.exocortex-phone", category: "updates")
     private let ssh: SSHConnection
@@ -34,6 +35,7 @@ final class Updater {
     private var watchdogArmed = false
     private var readyThisPage = false
     private var crashTimes: [Date] = []
+    private var crashVersion: String?
     private var appActive = true
     private var backgroundedAt: Date?
 
@@ -155,10 +157,13 @@ final class Updater {
         record.failedBoots = 0
         record.createdAt = boot.createdAt
         state.records[boot.version] = record
+        let wasFirstBoot = boot.firstBoot
+        // Later reloads of this bundle are not first boots (no watchdog).
+        boot.firstBoot = false
         state.launchesWithoutReady = 0
         persist()
         reporter.report("booted", message: boot.version,
-                        data: ["source": .string(boot.source.rawValue), "firstBoot": .bool(boot.firstBoot)])
+                        data: ["source": .string(boot.source.rawValue), "firstBoot": .bool(wasFirstBoot)])
         emitState()
     }
 
@@ -202,6 +207,7 @@ final class Updater {
 
     func webContentProcessCrashed() {
         let now = Date()
+        if crashVersion != boot.version { crashTimes = []; crashVersion = boot.version }
         crashTimes = crashTimes.filter { now.timeIntervalSince($0) < Self.crashWindow } + [now]
         reporter.report("webview_crash", message: boot.version, data: ["recentCrashes": .int(crashTimes.count)])
         if crashTimes.count >= Self.crashLimit, boot.source == .downloaded {
@@ -299,6 +305,11 @@ final class Updater {
                     }
                 case 204:
                     break
+                case 404:
+                    // No release published yet: stay on the embedded bundle
+                    // and ask again later (never a hot retry loop).
+                    noRelease()
+                    try? await Task.sleep(for: .seconds(30))
                 default:
                     throw UpdateHTTPClient.HTTPError(message: "wait: HTTP \(response.status)")
                 }
@@ -329,6 +340,10 @@ final class Updater {
         do {
             let response = try await http.get("/v1/current", timeout: 20)
             lastCheckAt = Date()
+            if response.status == 404 {
+                noRelease()
+                return
+            }
             guard response.status == 200 else {
                 throw UpdateHTTPClient.HTTPError(message: "current: HTTP \(response.status)")
             }
@@ -340,6 +355,14 @@ final class Updater {
         } catch {
             noteError(error)
         }
+    }
+
+    /// The server has no current release (404): not an error.
+    private func noRelease() {
+        lastError = nil
+        if phase == .checking || phase == .error { phase = state.staged == nil ? .idle : .staged }
+        log.info("no release published yet; staying on \(self.boot.version, privacy: .public)")
+        emitState()
     }
 
     private func noteError(_ error: Error) {
@@ -438,16 +461,27 @@ final class Updater {
             if !(await store.hasObject(file)) { missing.append(file) }
         }
         guard !missing.isEmpty else { return }
-        // Four requests (channels) in flight at a time.
-        for start in stride(from: 0, to: missing.count, by: 4) {
-            let batch = missing[start..<min(start + 4, missing.count)]
-            let tasks = batch.map { file in Task { try await self.fetchObject(file) } }
-            var firstError: Error?
-            for task in tasks {
-                do { try await task.value } catch { firstError = firstError ?? error }
+        // A pool of workers (one SSH channel + request each) keeps several
+        // requests in flight; per-object latency is dominated by round trips.
+        log.info("downloading \(missing.count) objects for \(manifest.version, privacy: .public)")
+        var next = 0
+        let workers = (0..<min(Self.downloadConcurrency, missing.count)).map { _ in
+            Task { @MainActor in
+                while next < missing.count {
+                    let file = missing[next]
+                    next += 1
+                    try await self.fetchObject(file)
+                }
             }
-            if let firstError { throw firstError }
         }
+        var firstError: Error?
+        for worker in workers {
+            do { try await worker.value } catch {
+                firstError = firstError ?? error
+                next = missing.count
+            }
+        }
+        if let firstError { throw firstError }
     }
 
     private func fetchObject(_ file: ReleaseManifest.File) async throws {

@@ -1,0 +1,259 @@
+/**
+ * BTW side conversations (tui/src/btw/*): a read-only aside owned by one
+ * conversation until closed. State per conversation comes from
+ * `conversation_loaded.btw` / `btw_snapshot` and streamed `btw_*` events
+ * (applied by sessionId + turnId; other sessions are stale and ignored).
+ * Starts, follow-ups and closes the daemon has not confirmed are re-sent after
+ * a reconnect until `btw_mutation_settled` (btw/replay.ts).
+ */
+import { signal, type Signal } from "@preact/signals";
+import type { ConversationBtwTurn } from "../../daemon/protocol/messages";
+import type { Block, Command, ConversationBtw, Event, ProviderId } from "../../daemon/types";
+
+export interface BtwTurn extends Omit<ConversationBtwTurn, "blocks"> {
+  blocks: Block[];
+}
+
+export interface BtwPanel {
+  sessionId: string;
+  convId: string;
+  provider: ProviderId | string;
+  model: string;
+  phase: "starting" | "running" | "complete" | "error";
+  turns: BtwTurn[];
+}
+
+export type BtwEvent = Extract<Event, { type: `btw_${string}` }>;
+
+export const BTW_BUSY = "Wait for the current /btw answer before asking a follow-up.";
+export const BTW_EMPTY = "No answer was produced.";
+
+function turnFrom(t: ConversationBtwTurn): BtwTurn {
+  return { ...t, blocks: structuredClone(t.blocks ?? (t.text ? [{ type: "text" as const, text: t.text }] : [])) };
+}
+
+/** Project the durable daemon state (or null) into a panel. */
+export function projectBtw(convId: string, btw: ConversationBtw | null | undefined): BtwPanel | null {
+  if (!btw) return null;
+  const turns = btw.turns?.length
+    ? btw.turns.map(turnFrom)
+    : [turnFrom({ id: btw.sessionId, query: btw.query, startedAt: btw.startedAt, endedAt: btw.endedAt, phase: btw.phase, ...(btw.blocks ? { blocks: btw.blocks } : {}), text: btw.text, status: btw.status })];
+  return { sessionId: btw.sessionId, convId, provider: btw.provider, model: btw.model, phase: btw.phase, turns };
+}
+
+function newTurn(id: string, query: string, startedAt: number, status: string): BtwTurn {
+  return { id, query, startedAt, endedAt: null, phase: "running", blocks: [], text: "", status };
+}
+
+export function startingPanel(convId: string, sessionId: string, query: string, startedAt: number, provider: string, model: string): BtwPanel {
+  return { sessionId, convId, provider, model, phase: "starting", turns: [newTurn(sessionId, query, startedAt, "Starting…")] };
+}
+
+export function appendFollowup(panel: BtwPanel, turnId: string, query: string, startedAt: number): BtwPanel {
+  return { ...panel, phase: "starting", turns: [...panel.turns, newTurn(turnId, query, startedAt, "Starting…")] };
+}
+
+/** Busy while the last turn is still being answered. */
+export function btwBusy(panel: BtwPanel | null): boolean {
+  return !!panel && (panel.phase === "starting" || panel.phase === "running");
+}
+
+/** Replace one turn (by id) and keep the panel phase in sync with the latest turn. */
+function withTurn(panel: BtwPanel, id: string, f: (t: BtwTurn) => BtwTurn): BtwPanel {
+  const i = panel.turns.findIndex((t) => t.id === id);
+  if (i < 0) return panel;
+  const turns = panel.turns.slice();
+  turns[i] = f(turns[i]!);
+  const last = turns[turns.length - 1]!;
+  return { ...panel, turns, phase: i === turns.length - 1 ? last.phase : panel.phase };
+}
+
+function appendText(t: BtwTurn, type: "text" | "thinking", text: string): BtwTurn {
+  const blocks = t.blocks.slice();
+  const last = blocks[blocks.length - 1];
+  if (last && last.type === type) blocks[blocks.length - 1] = { ...last, text: (last as { text: string }).text + text } as Block;
+  else blocks.push({ type, text } as Block);
+  return { ...t, blocks, ...(type === "text" ? { text: t.text + text } : {}) };
+}
+
+/**
+ * Pure reducer for one conversation's panel. Returns the same object when the
+ * event does not apply (stale session, unknown turn).
+ */
+export function reduceBtw(panel: BtwPanel | null, e: BtwEvent): BtwPanel | null {
+  switch (e.type) {
+    case "btw_started":
+      return { sessionId: e.sessionId, convId: e.convId, provider: e.provider, model: e.model, phase: "running", turns: [newTurn(e.sessionId, e.query, e.startedAt, "Thinking…")] };
+    case "btw_snapshot":
+      return projectBtw(e.convId, e.btw);
+    case "btw_closed":
+      return panel?.sessionId === e.sessionId ? null : panel;
+    case "btw_mutation_settled":
+      return panel;
+    default:
+      break;
+  }
+  if (!panel || panel.sessionId !== e.sessionId) return panel;
+  if (e.type === "btw_followup_started") {
+    const existing = panel.turns.some((t) => t.id === e.turnId);
+    const fresh = newTurn(e.turnId, e.query, e.startedAt, "Thinking…");
+    if (!existing) return { ...panel, phase: "running", turns: [...panel.turns, fresh] };
+    return withTurn(panel, e.turnId, () => fresh);
+  }
+  const id = e.turnId ?? e.sessionId;
+  switch (e.type) {
+    case "btw_block_start":
+      return withTurn(panel, id, (t) => ({ ...t, phase: "running", blocks: [...t.blocks, { type: e.blockType, text: "" } as Block] }));
+    case "btw_text_chunk":
+      return withTurn(panel, id, (t) => ({ ...appendText(t, "text", e.text), phase: "running" }));
+    case "btw_thinking_chunk":
+      return withTurn(panel, id, (t) => ({ ...appendText(t, "thinking", e.text), phase: "running" }));
+    case "btw_content":
+      return withTurn(panel, id, (t) => ({ ...t, text: e.text, blocks: structuredClone(e.blocks ?? (e.text ? [{ type: "text" as const, text: e.text }] : [])) }));
+    case "btw_tool_call":
+      return withTurn(panel, id, (t) => ({ ...t, phase: "running", blocks: [...t.blocks, { type: "tool_call", toolCallId: e.toolCallId, toolName: e.toolName, input: e.input, summary: e.summary, ...(e.presentation ? { presentation: e.presentation } : {}) } as Block] }));
+    case "btw_tool_result":
+      return withTurn(panel, id, (t) => ({ ...t, blocks: [...t.blocks, { type: "tool_result", toolCallId: e.toolCallId, toolName: e.toolName, output: e.output, isError: e.isError } as Block] }));
+    case "btw_status":
+      return withTurn(panel, id, (t) => ({ ...t, status: e.status }));
+    case "btw_finished":
+      return withTurn(panel, id, (t) => ({ ...t, phase: "complete", status: "Complete", endedAt: e.endedAt }));
+    case "btw_error":
+      return withTurn(panel, id, (t) => ({ ...t, phase: "error", status: e.message, endedAt: e.endedAt }));
+    default:
+      return panel;
+  }
+}
+
+/** Whether a turn has anything to show (else "No answer was produced." once it ends). */
+export function turnHasAnswer(t: BtwTurn): boolean {
+  return t.blocks.some((b) => (b.type === "text" || b.type === "thinking" ? !!(b as { text: string }).text.trim() : true)) || !!t.text.trim();
+}
+
+type BtwMutation = Extract<Command, { type: "btw_query" | "btw_followup" | "btw_close" }>;
+
+/** Tracks ambiguous BTW writes until the daemon confirms durable state (TUI BtwMutationReplay). */
+export class BtwMutationReplay {
+  private readonly unresolved = new Map<string, BtwMutation>();
+
+  get size(): number { return this.unresolved.size; }
+
+  record(command: BtwMutation): void {
+    // Questions are serialised (a follow-up only after the previous settles); a later close supersedes.
+    this.unresolved.set(command.convId, command);
+  }
+
+  values(): BtwMutation[] { return [...this.unresolved.values()]; }
+
+  settle(event: Event): void {
+    const convId = (event as { convId?: unknown }).convId;
+    if (typeof convId !== "string") return;
+    const command = this.unresolved.get(convId);
+    if (!command) return;
+    const mutation = command.type === "btw_query" ? "start" : command.type === "btw_followup" ? "followup" : "close";
+    if (event.type === "btw_mutation_settled"
+      && event.mutation === mutation
+      && (!command.sessionId || event.sessionId === command.sessionId)
+      && (command.type !== "btw_followup" || event.turnId === command.turnId)) {
+      this.unresolved.delete(convId);
+      return;
+    }
+    const e = event as { sessionId?: string; turnId?: string };
+    // Terminal/session events also acknowledge starts and closes; snapshots alone never do.
+    if (command.type === "btw_query") {
+      if (e.sessionId === command.sessionId && event.type !== "btw_snapshot") this.unresolved.delete(convId);
+    } else if (command.type === "btw_followup") {
+      if (e.sessionId === command.sessionId && e.turnId === command.turnId) this.unresolved.delete(convId);
+    } else if (event.type === "btw_closed" && (!command.sessionId || event.sessionId === command.sessionId)) {
+      this.unresolved.delete(convId);
+    }
+  }
+}
+
+export interface BtwDeps {
+  send(cmd: Command): boolean;
+  uuid(): string;
+  model(convId: string): { provider: string; model: string };
+}
+
+/** Per-conversation BTW panels + mutation replay. */
+export class BtwStore {
+  private readonly panels = new Map<string, Signal<BtwPanel | null>>();
+  readonly replay = new BtwMutationReplay();
+  /** Bumps when any panel changes (cheap global subscription for chips). */
+  readonly revision = signal(0);
+
+  constructor(private readonly deps: BtwDeps) {}
+
+  panel(convId: string): Signal<BtwPanel | null> {
+    let s = this.panels.get(convId);
+    if (!s) this.panels.set(convId, (s = signal(null)));
+    return s;
+  }
+
+  peek(convId: string): BtwPanel | null {
+    return this.panels.get(convId)?.peek() ?? null;
+  }
+
+  private set(convId: string, next: BtwPanel | null): void {
+    const s = this.panel(convId);
+    if (s.peek() === next) return;
+    s.value = next;
+    this.revision.value += 1;
+  }
+
+  /** Route a daemon event; true when it is a BTW event. */
+  apply(e: Event): boolean {
+    if (e.type === "conversation_loaded") {
+      // Snapshot only when the load carries the field (older daemons omit it).
+      if ("btw" in e) this.set(e.convId, projectBtw(e.convId, e.btw));
+      return false;
+    }
+    if (!e.type.startsWith("btw_")) return false;
+    const ev = e as BtwEvent;
+    this.replay.settle(e);
+    this.set(ev.convId, reduceBtw(this.peek(ev.convId), ev));
+    return true;
+  }
+
+  /**
+   * Ask (start a panel, or follow up in the open one). Returns an error string
+   * for the guard ("Wait for the current /btw answer…"), else null.
+   */
+  ask(convId: string, query: string, now = Date.now()): string | null {
+    const q = query.trim();
+    if (!q) return "Usage: /btw <query>";
+    const panel = this.peek(convId);
+    if (btwBusy(panel)) return BTW_BUSY;
+    if (panel) {
+      const turnId = this.deps.uuid();
+      this.set(convId, appendFollowup(panel, turnId, q, now));
+      this.mutate({ type: "btw_followup", convId, sessionId: panel.sessionId, turnId, query: q, startedAt: now });
+      return null;
+    }
+    const sessionId = this.deps.uuid();
+    const m = this.deps.model(convId);
+    this.set(convId, startingPanel(convId, sessionId, q, now, m.provider, m.model));
+    this.mutate({ type: "btw_query", sessionId, convId, query: q, startedAt: now });
+    return null;
+  }
+
+  /** Close optimistically; the replay layer keeps the close until settled. */
+  close(convId: string): boolean {
+    const panel = this.peek(convId);
+    if (!panel) return false;
+    this.set(convId, null);
+    this.mutate({ type: "btw_close", convId, sessionId: panel.sessionId });
+    return true;
+  }
+
+  private mutate(cmd: BtwMutation): void {
+    this.replay.record(cmd);
+    this.deps.send(cmd);
+  }
+
+  /** After every reconnect handshake: re-send what the daemon has not confirmed. */
+  replayUnresolved(send: (cmd: Command) => void): void {
+    for (const cmd of this.replay.values()) send(cmd);
+  }
+}

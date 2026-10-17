@@ -18,18 +18,25 @@ import type {
   QueueTiming,
   ToolOutputsLoadedEvent,
 } from "../daemon/types";
+import { AttachmentStore, ATTACH_ERRORS, MAX_MESSAGE_BYTES, resolveText, submissionBytes, toImageAttachments, type ComposerAttachment } from "./attachments";
 import { DaemonInfoStore, type DaemonInfoSnapshot } from "./daemon-info";
 import { DraftStore, newDraftId } from "./drafts";
 import { ImageStore } from "./images";
 import { Persist } from "./persist";
+import { QueueOps } from "./queue-ops";
 import { SettingsStore } from "./settings";
 import { SidebarStore } from "./sidebar";
+import { SidebarActions } from "./sidebar-actions";
 import { TRANSCRIPT_EVENTS } from "./transcript/reducer";
 import { Transcripts } from "./transcripts";
+import { TurnOps, TURN_TEXT } from "./turns";
 import { UiStore, type Page, type UiSnapshot } from "./ui";
 import { UpdatesStore } from "./updates";
+import { VoiceStore } from "./voice";
+import { Ops } from "./ops";
 import { applyTheme } from "../theme/apply";
 import { findCommand } from "../commands/registry";
+import { loadHighlight, loadKatex } from "../markdown/lazy";
 
 const OLDER_PAGE_TURNS = 15;
 const INITIAL_BACKFILL_TURNS = 10;
@@ -45,6 +52,8 @@ export class App {
   readonly persist: Persist;
   readonly client: DaemonClient;
   readonly sidebar = new SidebarStore();
+  /** Sidebar mutations, multi-select, undo snackbar (state/sidebar-actions.ts). */
+  readonly sidebarActions: SidebarActions = new SidebarActions(this);
   readonly daemon = new DaemonInfoStore();
   readonly settings: SettingsStore;
   readonly drafts: DraftStore;
@@ -52,6 +61,16 @@ export class App {
   readonly transcripts: Transcripts;
   readonly images: ImageStore;
   readonly updates: UpdatesStore;
+  /** Composer attachments per draft (state/attachments.ts). */
+  readonly attachments: AttachmentStore;
+  /** Voice recording + transcription (state/voice.ts). */
+  readonly voice: VoiceStore;
+  /** Queue mutations (state/queue-ops.ts). */
+  readonly queueOps: QueueOps;
+  /** Stop, rewind, replay, compact, trim (state/turns.ts). */
+  readonly turns: TurnOps;
+  /** Accounts/usage, goals/Chrono/tasks/BTW, notifications, diagnostics (src/state/ops). */
+  readonly ops: Ops;
   readonly ssh = signal<SSHState | null>(null);
   readonly appState = signal<"active" | "inactive" | "background">("active");
   readonly identity = signal<{ publicKey: string; fingerprint: string } | null>(null);
@@ -68,15 +87,20 @@ export class App {
       },
     });
     this.settings = new SettingsStore(this.persist);
-    this.drafts = new DraftStore(this.persist);
+    this.drafts = new DraftStore(this.persist, bridge);
     this.ui = new UiStore(this.persist, () => [...this.sidebar.expanded.value]);
     this.transcripts = new Transcripts(this.persist);
     this.images = new ImageStore(this.client);
+    this.attachments = new AttachmentStore(bridge, this.persist);
+    this.voice = new VoiceStore(this);
+    this.queueOps = new QueueOps(this);
+    this.turns = new TurnOps(this);
     this.updates = new UpdatesStore(bridge, {
       isIdle: () => this.isIdle(),
       isSafe: () => !this.ui.touching.value && !this.ui.sheetOpen.value && Date.now() - this.lastTypedAt > 2500,
       flush: () => this.flush(),
     });
+    this.ops = new Ops(this);
   }
 
   get hello(): Hello {
@@ -110,6 +134,8 @@ export class App {
 
   /** Start network + background work (after first render). */
   start(): void {
+    let lastSavedRev = -1;
+    this.sidebarActions.start();
     this.disposers.push(
       this.client.onEvents((events) => {
         const t0 = performance.now();
@@ -123,6 +149,14 @@ export class App {
       this.bridge.on("keyboard", (e) => { const { type: _t, ...k } = e; this.ui.keyboard.value = k; }),
       this.bridge.on("notifications.tapped", (e) => this.onNotificationTap(e.tap.data, e.tap.threadId)),
       this.bridge.on("url.open", (e) => this.openURL(e.url)),
+      this.bridge.on("audio.level", (e) => this.voice.onLevel(e)),
+      this.bridge.on("audio.interrupted", (e) => void this.voice.onInterrupted(e)),
+      // Leaving the chat (swipe, switch, background) stops a live recording and keeps it.
+      effect(() => {
+        const live = this.voice.live.value;
+        if (!live) return;
+        if (this.ui.page.value !== "chat" || this.currentDraftId() !== live.draftId || this.appState.value === "background") void this.voice.suspend();
+      }),
       this.bridge.on("memory.warning", () => this.bridge.send("shell.log", { level: "warn", message: "memory warning" })),
       this.settings.watch((s) => applyTheme(s.theme, this.bridge)),
       // The open chat's local live turn lights its sidebar row before the daemon summary does.
@@ -131,16 +165,19 @@ export class App {
         const streaming = id ? this.transcripts.peek(id)?.streaming.value ?? false : false;
         this.sidebar.localStreaming.value = streaming ? id : null;
       }),
-      // Persist the sidebar snapshot shortly after it changes.
+      // Persist the authoritative (pre-optimistic) sidebar: 500 ms after structural
+      // changes, lazily after live-only ones (never per streaming update).
       effect(() => {
-        void this.sidebar.conversations.value;
-        void this.sidebar.folders.value;
+        void this.sidebar.authConversations.value;
+        void this.sidebar.authFolders.value;
+        const rev = this.sidebar.structureRev.value;
         if (!this.sidebar.loaded.value) return;
-        this.persist.schedule("cache/sidebar", 3000, () => ({
+        const structural = rev !== lastSavedRev;
+        lastSavedRev = rev;
+        this.persist.schedule("cache/sidebar", structural ? 500 : 3000, () => ({
           v: 1,
           savedAt: Date.now(),
-          conversations: [...this.sidebar.conversations.value.values()],
-          folders: [...this.sidebar.folders.value.values()],
+          ...this.sidebar.cacheSnapshot(),
         } satisfies SidebarCache));
       }),
       effect(() => {
@@ -150,12 +187,24 @@ export class App {
     );
     void this.bridge.call("ssh.status").then((s) => { this.ssh.value = s; }, () => {});
     void this.bridge.call("identity.get").then((id) => { this.identity.value = id; }, () => {});
-    void this.drafts.load();
+    void this.drafts.load().then(() => {
+      if (this.drafts.loadState.peek() === "failed") this.ui.toast("Saved drafts could not be read. Retry in Settings when this iPhone is unlocked.", "warning", 6000);
+    });
+    if (typeof window !== "undefined") {
+      const onHide = () => void this.flush();
+      window.addEventListener("pagehide", onHide);
+      this.disposers.push(() => window.removeEventListener("pagehide", onHide));
+    }
+    void this.attachments.load();
+    void this.voice.load();
     this.client.start();
     this.updates.start();
+    this.ops.start();
     const tap = this.hello.launch.notificationTap;
     if (tap) this.onNotificationTap(tap.data, tap.threadId);
     if (this.hello.launch.url) this.openURL(this.hello.launch.url);
+    // Prefetch the lazy renderers so math/code never flash as raw text on first sight (PAR-155).
+    setTimeout(() => { void loadKatex().catch(() => {}); void loadHighlight().catch(() => {}); }, 1200);
     // Warm the rest of the transcript cache in the background.
     setTimeout(() => void this.transcripts.loadCacheIndex().then((ids) => this.transcripts.hydrateFromCache(ids.filter((id) => !this.transcripts.peek(id)))), 1500);
   }
@@ -164,10 +213,12 @@ export class App {
   private onConnected(ctx: ConnectedContext): void {
     const id = this.ui.openConvId.value;
     if (id && !id.startsWith("pending:")) this.requestLoad(id, ctx);
+    this.ops.onConnected(ctx);
   }
 
   private onAppState(state: "active" | "inactive" | "background"): void {
     this.appState.value = state;
+    this.ops.onAppState(state);
     if (state === "background") void this.flush();
     if (state === "active") {
       const id = this.ui.openConvId.value;
@@ -184,7 +235,8 @@ export class App {
   }
 
   isIdle(): boolean {
-    if (this.ui.touching.value || this.ui.sheetOpen.value || this.ui.composerFocused.value) return false;
+    if (this.ui.touching.value || this.ui.paging.value || this.ui.sheetOpen.value || this.ui.composerFocused.value) return false;
+    if (this.voice.busy || this.voice.jobs.peek().size || this.turns.rewinding.peek()) return false;
     const draftId = this.currentDraftId();
     if (this.drafts.get(draftId).trim()) return false;
     return Date.now() - this.lastTypedAt > 3000;
@@ -193,7 +245,9 @@ export class App {
   // ── event routing ─────────────────────────────────────────────────
 
   handleEvent(e: Event): void {
+    if (this.turns.suppresses(e)) return;
     const convId = (e as { convId?: string }).convId;
+    if (this.ops.observe(e, e.type === "conversation_updated" ? this.sidebar.conversations.value.get(e.summary.id) : undefined)) return;
     switch (e.type) {
       case "conversation_loaded": {
         const store = this.transcripts.peek(e.convId);
@@ -218,9 +272,7 @@ export class App {
         break;
       }
       case "conversation_updated": {
-        const prev = this.sidebar.conversations.value.get(e.summary.id);
         this.sidebar.apply(e);
-        if (prev?.streaming && !e.summary.streaming) this.onConversationFinished(e.summary);
         const store = this.transcripts.peek(e.summary.id);
         if (store && !store.current.pending && e.summary.streaming === false) {
           // nothing: the transcript reconciles via message_complete/history_updated
@@ -233,7 +285,9 @@ export class App {
         if (this.ui.openConvId.value === e.convId) this.ui.openConvId.value = null;
         break;
       case "queue_notice":
-        if (!convId || convId === this.ui.openConvId.value) this.notice(`✗ ${e.message}`, e.level === "error" ? "error" : "warning", `q:${e.queueId}:${e.message}`);
+        if (!convId || convId === this.ui.openConvId.value) this.ui.toast(e.message, e.level === "error" ? "error" : "warning");
+        // PAR-263 / PAR-129: also a "✗ …" notice row in the conversation it concerns (TUI wording).
+        if (convId) this.transcripts.peek(convId)?.dispatch({ type: "system_message", convId, text: `✗ ${e.message}`, color: e.level === "error" ? "error" : "warning" });
         break;
       case "error":
         if (!e.reqId && (!convId || convId === this.ui.openConvId.value)) this.notice(`✗ ${e.message}`, "error");
@@ -265,29 +319,13 @@ export class App {
     if (e.hasOlderHistory && visible < 24) this.loadOlder(convId, "initial-backfill");
   }
 
-  private onConversationFinished(summary: ConversationSummary): void {
-    const s = this.settings.value.value;
-    if (!s.notifyOnComplete || summary.notificationsMuted) return;
-    const onScreen = this.appState.value === "active" && this.ui.page.value === "chat" && this.ui.openConvId.value === summary.id;
-    if (onScreen) return;
-    if (this.appState.value === "active") return; // in-app: the sidebar dot is enough
-    this.bridge.send("notifications.post", {
-      id: `done-${summary.id}-${summary.updatedAt}`,
-      title: summary.title || "Exocortex",
-      body: "Response finished",
-      threadId: summary.id,
-      data: { convId: summary.id },
-    });
-  }
-
   private onNotificationTap(data: unknown, threadId?: string): void {
-    const convId = (data as { convId?: string } | undefined)?.convId ?? threadId;
-    if (convId) this.openConversation(convId);
+    this.ops.routeTap(data, threadId);
   }
 
   openURL(url: string): void {
     const m = /^exocortex:\/\/conversation\/([A-Za-z0-9._-]+)/.exec(url);
-    if (m) this.openConversation(m[1]!);
+    if (m) void this.sidebarActions.openDeepLink(m[1]!);
   }
 
   // ── navigation ────────────────────────────────────────────────────
@@ -400,10 +438,15 @@ export class App {
    */
   async submit(text: string, opts: { timing?: QueueTiming; images?: ImageAttachment[] } = {}): Promise<boolean> {
     const trimmed = text.trim();
-    if (!trimmed && !opts.images?.length) return false;
+    const draftId = this.currentDraftId();
+    const attachments = this.attachments.get(draftId);
+    if (!trimmed && !opts.images?.length && !attachments.length) return false;
     const command = findCommand(trimmed);
     if (command) {
-      const draftId = this.currentDraftId();
+      if (attachments.length && command.command.name !== "queue") {
+        this.attachments.errorFor(draftId).value = ATTACH_ERRORS.command;
+        return false;
+      }
       this.drafts.clear(draftId);
       try {
         await command.command.run(this, command.args);
@@ -415,9 +458,44 @@ export class App {
       return true;
     }
     const convId = this.ui.openConvId.value;
-    if (!convId) return this.newConversation(text, this.ui.newChatFolderId.value, opts.images);
-    if (this.isStreaming(convId)) return this.queueMessage(convId, text, opts.timing ?? "message-end", opts.images);
-    return this.sendMessage(convId, text, opts.images);
+    if (this.turns.isRewinding(convId)) {
+      this.ui.toast(TURN_TEXT.rewinding, "warning");
+      return false;
+    }
+    if (!attachments.length) return this.deliver(convId, text, opts.timing, opts.images);
+    // Attachments: images ride along as ImageAttachment, documents as text envelopes.
+    if (this.attachments.importingFor(draftId).peek() > 0) return false;
+    if (submissionBytes(text, attachments) > MAX_MESSAGE_BYTES) {
+      this.attachments.errorFor(draftId).value = ATTACH_ERRORS.budget;
+      return false;
+    }
+    const wire = attachments.some((a) => a.kind === "file") ? resolveText(text, attachments) : text;
+    const images = [...(opts.images ?? []), ...toImageAttachments(attachments)];
+    this.attachments.clear(draftId);
+    const ok = await this.deliver(convId, wire, opts.timing, images.length ? images : undefined);
+    if (!ok) {
+      // Failed: the originating draft gets its typed text and attachments back (not the wire envelope).
+      if (this.drafts.get(draftId) === wire) this.drafts.set(draftId, text);
+      this.attachments.restore(draftId, attachments);
+    }
+    return ok;
+  }
+
+  private deliver(convId: string | null, text: string, timing: QueueTiming | undefined, images: ImageAttachment[] | undefined): Promise<boolean> {
+    if (!convId) return this.newConversation(text, this.ui.newChatFolderId.value, images);
+    if (this.isStreaming(convId)) return this.queueMessage(convId, text, timing ?? "message-end", images);
+    return this.sendMessage(convId, text, images);
+  }
+
+  /**
+   * Put rejected/edited text and attachments back into a draft without losing
+   * what is there (old app `restoreRejected`): the restored text goes first.
+   */
+  restoreDraft(draftId: string, text: string, attachments: readonly ComposerAttachment[] = []): void {
+    const cur = this.drafts.get(draftId);
+    if (!cur) this.drafts.set(draftId, text);
+    else if (text && cur !== text) this.drafts.set(draftId, `${text}\n${cur}`);
+    if (attachments.length) this.attachments.restore(draftId, attachments);
   }
 
   async sendMessage(convId: string, text: string, images?: ImageAttachment[]): Promise<boolean> {
@@ -427,6 +505,7 @@ export class App {
     store.dispatch({ type: "local_send", text, startedAt, ...(summary?.model ? { model: summary.model } : {}), ...(images ? { images } : {}) });
     this.drafts.clear(convId);
     this.haptic("light");
+    this.sidebarActions.bumpToTop(convId);
     try {
       // The daemon acknowledges a send only by starting the turn (or echoing our user message).
       await this.client.request({ type: "send_message", convId, text, startedAt, ...(images?.length ? { images } : {}) }, {
@@ -451,7 +530,12 @@ export class App {
     this.drafts.clear(convId);
     this.haptic("light");
     try {
-      await this.client.request({ type: "queue_message", queueId, convId, text, timing, ...(images?.length ? { images } : {}) }, { accept: (e) => e.type === "ack" });
+      await this.client.request({ type: "queue_message", queueId, convId, text, timing, ...(images?.length ? { images } : {}) }, {
+        timeoutMs: 20_000,
+        accept: (e) => e.type === "ack",
+        // Settled by the authoritative snapshot even if the ack is lost.
+        resolveOn: (e) => e.type === "queue_updated" && (e.messages.some((m) => m.id === queueId) || !!e.settledQueueIds?.includes(queueId)),
+      });
       return true;
     } catch (err) {
       this.sidebar.removeQueued(queueId);
@@ -462,8 +546,7 @@ export class App {
   }
 
   unqueue(queueId: string): void {
-    this.sidebar.removeQueued(queueId);
-    this.client.request({ type: "unqueue_message", queueId }).catch((err: unknown) => this.ui.toast(String(err instanceof Error ? err.message : err), "error"));
+    void this.queueOps.remove(queueId);
   }
 
   async newConversation(text: string, folderId: string | null, images?: ImageAttachment[]): Promise<boolean> {
@@ -475,13 +558,14 @@ export class App {
     const now = Date.now();
     let minOrder = 0;
     for (const c of this.sidebar.conversations.value.values()) if (!c.pinned && (c.folderId ?? null) === folderId && c.sortOrder < minOrder) minOrder = c.sortOrder;
+    for (const f of this.sidebar.folders.value.values()) if (!f.pinned && (f.parentId ?? null) === folderId && f.sortOrder < minOrder) minOrder = f.sortOrder;
     const placeholder: ConversationSummary = {
       id: convId, provider: defaults?.provider ?? "anthropic", model: defaults?.model ?? "", effort: defaults?.effort ?? "high", fastMode: defaults?.fastMode ?? false,
       createdAt: now, updatedAt: now, messageCount: 1, title: "", marked: false, pinned: false, streaming: true, unread: false,
       sortOrder: minOrder - 1, folderId,
     };
     batch(() => {
-      this.sidebar.upsert(placeholder);
+      this.sidebar.addOptimistic(placeholder);
       this.ui.openConvId.value = convId;
     });
     const store = this.transcripts.get(convId);
@@ -515,14 +599,9 @@ export class App {
     }
   }
 
-  async abort(convId: string): Promise<void> {
-    const pending = this.transcripts.peek(convId)?.current.pending;
-    this.haptic("medium");
-    try {
-      await this.client.request({ type: "abort", convId, ...(pending ? { expectedStartedAt: pending.metadata.startedAt } : {}), reason: "user" }, { timeoutMs: 12_000, accept: (e) => e.type === "ack" });
-    } catch (err) {
-      this.ui.toast(`Stop failed: ${err instanceof Error ? err.message : String(err)}`, "error");
-    }
+  /** Stop the visible turn (state/turns.ts: expectedStartedAt, 12 s, one at a time). */
+  abort(convId: string): Promise<void> {
+    return this.turns.stop(convId);
   }
 
   /** A "✗ …" notice in the open chat's transcript (TUI pushSystemMessage), or a toast without one. */
@@ -541,6 +620,10 @@ export class App {
     else this.bridge.send("haptics.impact", { style, ...(intensity !== undefined ? { intensity } : {}) });
   }
 
+  notifyHaptic(kind: "success" | "warning" | "error"): void {
+    if (this.settings.value.value.haptics) this.bridge.send("haptics.notification", { kind });
+  }
+
   copy(text: string): void {
     this.bridge.send("clipboard.writeText", { text });
     this.haptic("light");
@@ -553,7 +636,10 @@ export class App {
 
   dispose(): void {
     for (const d of this.disposers.splice(0)) d();
+    this.sidebarActions.dispose();
+    this.voice.dispose();
     this.client.stop();
     this.updates.stop();
+    this.ops.dispose();
   }
 }

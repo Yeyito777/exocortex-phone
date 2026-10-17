@@ -183,6 +183,34 @@ if (args.has("--live")) {
   });
 }
 
+await check("composer geometry, keyboard clearance and caret (PAR-176/179/181)", async () => {
+  await appEval(p, `app.openConversation(null, { folderId: null });`);
+  await p.waitForTimeout(800);
+  const vh = await p.evaluate(() => innerHeight), sab = 34;
+  const rest = await p.evaluate(() => { const r = document.querySelector(".composer")!.getBoundingClientRect(); return { bottom: r.bottom, height: r.height, left: r.left, radius: getComputedStyle(document.querySelector(".composer")!).borderTopLeftRadius }; });
+  assert(Math.abs(rest.bottom - (vh - sab - 8)) < 1, `resting bottom ${rest.bottom}, want ${vh - sab - 8}`);
+  assert(rest.height >= 52 && Math.abs(rest.left - 12) < 1 && rest.radius === "26px", `island ${JSON.stringify(rest)}`);
+  const ta = p.locator(".composer textarea");
+  await ta.focus();
+  const focusedH = await p.evaluate(() => document.querySelector(".composer")!.getBoundingClientRect().height);
+  assert(Math.abs(focusedH - rest.height) < 0.5, "focus changed the island geometry");
+  await fetch(new URL("/__dev/keyboard?height=336", BASE_URL), { method: "POST" });
+  await p.waitForTimeout(500);
+  const kbBottom = await p.evaluate(() => document.querySelector(".composer")!.getBoundingClientRect().bottom);
+  assert(Math.abs(kbBottom - (vh - 336 - 8)) < 1, `keyboard bottom ${kbBottom}, want ${vh - 336 - 8}`);
+  for (let i = 1; i <= 16; i++) await ta.pressSequentially(`${i}. item${i < 16 ? "\n" : ""}`, { delay: 0 });
+  await p.waitForTimeout(200);
+  const caret = await p.evaluate(() => { const t = document.querySelector<HTMLTextAreaElement>(".composer textarea")!; return { lines: t.value.split("\n").length, atEnd: t.scrollTop + t.clientHeight >= t.scrollHeight - 2, h: document.querySelector(".composer")!.getBoundingClientRect().height }; });
+  await s.shot("e2e-08-composer-16-lines");
+  await ta.fill("");
+  await ta.blur();
+  await fetch(new URL("/__dev/keyboard?height=0", BASE_URL), { method: "POST" });
+  await appEval(p, `app.drafts.clear(app.currentDraftId());`);
+  assert(caret.lines === 16 && caret.atEnd, `caret hidden after 16 lines ${JSON.stringify(caret)}`);
+  assert(caret.h < 200, `editor grew past 6 lines (${caret.h}px)`);
+  return `rest bottom ${rest.bottom}, keyboard bottom ${kbBottom}, 16 lines → island ${Math.round(caret.h)}px with caret visible`;
+});
+
 await check("hot update applies when idle and lands in place", async () => {
   await appEval(p, `app.setPage("chat");`);
   await p.waitForTimeout(500);

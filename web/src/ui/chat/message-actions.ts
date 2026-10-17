@@ -11,7 +11,7 @@ import type { VNode } from "preact";
 import type { App } from "../../state/app";
 import type { Msg } from "../../state/transcript/model";
 import type { TranscriptStore } from "../../state/transcripts";
-import { openActionSheet } from "../overlay/overlay";
+import { openActionSheet, type SheetAction } from "../overlay/overlay";
 
 export interface MessageActionContext {
   app: App;
@@ -42,12 +42,11 @@ export function messageActions(msg: Msg, ctx: MessageActionContext): MessageActi
   return actions.filter((a) => !a.when || a.when(msg, ctx));
 }
 
-export function openMessageActions(msg: Msg, ctx: MessageActionContext, title?: string): void {
+export function openMessageActions(msg: Msg, ctx: MessageActionContext, title?: string, extra: SheetAction[] = []): void {
   const list = messageActions(msg, ctx);
-  if (!list.length) return;
+  if (!list.length && !extra.length) return;
   ctx.app.haptic("medium", 0.9);
-  openActionSheet({
-    ...(title ? { title } : {}),
-    actions: list.map((a) => ({ label: a.label, ...(a.icon ? { icon: a.icon } : {}), ...(a.destructive ? { destructive: true } : {}), run: () => a.run(msg, ctx) })),
-  });
+  const mapped: SheetAction[] = list.map((a) => ({ label: a.label, ...(a.icon ? { icon: a.icon } : {}), ...(a.destructive ? { destructive: true } : {}), run: () => a.run(msg, ctx) }));
+  // Copy first, then the feature actions (e.g. "Edit sent message…"), then Share / Read.
+  openActionSheet({ ...(title ? { title } : {}), actions: [...mapped.slice(0, 1), ...extra, ...mapped.slice(1)] });
 }

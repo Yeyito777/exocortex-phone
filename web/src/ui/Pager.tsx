@@ -7,6 +7,7 @@ import type { ComponentChildren } from "preact";
 import { useEffect, useLayoutEffect, useRef } from "preact/hooks";
 import { useApp } from "./context";
 import { PAGES, type Page } from "../state/ui";
+import { closeAllOverlays } from "./overlay/overlay";
 
 export function Pager({ children }: { children: [ComponentChildren, ComponentChildren, ComponentChildren] }) {
   const app = useApp();
@@ -51,7 +52,9 @@ export function Pager({ children }: { children: [ComponentChildren, ComponentChi
     const idx = Math.round(el.scrollLeft / Math.max(1, el.clientWidth));
     const p = PAGES[Math.min(PAGES.length - 1, Math.max(0, idx))]!;
     programmatic.current = false;
+    app.ui.paging.value = false;
     if (p !== app.ui.page.peek()) {
+      if (app.ui.page.peek() === "chat") closeAllOverlays(); // PAR-004: transient menus close with the page
       app.setPage(p);
     }
   };
@@ -60,6 +63,7 @@ export function Pager({ children }: { children: [ComponentChildren, ComponentChi
     const el = ref.current;
     if (!el) return;
     el.style.setProperty("--pager-x", String(el.scrollLeft / Math.max(1, el.clientWidth)));
+    if (!app.ui.paging.peek() && Math.abs(el.scrollLeft / Math.max(1, el.clientWidth) - PAGES.indexOf(app.ui.page.peek())) > 0.02) app.ui.paging.value = true;
     if (settleTimer.current) clearTimeout(settleTimer.current);
     settleTimer.current = setTimeout(settle, programmatic.current ? 60 : 110);
   };

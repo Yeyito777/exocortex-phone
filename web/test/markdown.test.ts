@@ -119,14 +119,22 @@ describe("markdown parity (PAR-134–140)", () => {
 });
 
 describe("markdown performance", () => {
-  test("single newlines become <br> and long line runs stay linear", () => {
+  test("single newlines become <br> and long line runs scale linearly", () => {
     expect(renderMarkdownHtml("a\nb")).toContain("a<br>b");
-    const lines = (n: number) => Array.from({ length: n }, (_, i) => String(i + 1)).join("\n");
-    renderMarkdown(lines(300));
-    const t0 = performance.now();
-    renderMarkdown(lines(2000), true);
-    const ms = performance.now() - t0;
-    expect(ms).toBeLessThan(120);
+    const lines = (n: number, salt: number) => Array.from({ length: n }, (_, i) => String(i + salt)).join("\n");
+    const time = (n: number) => {
+      const runs: number[] = [];
+      for (let r = 0; r < 3; r++) {
+        const t0 = performance.now();
+        renderMarkdown(lines(n, r * 7 + n), true);
+        runs.push(performance.now() - t0);
+      }
+      return runs.sort((a, b) => a - b)[1]!;
+    };
+    time(300);
+    // Quadratic (marked's `breaks`) would be ~16× for 4× the lines; allow generous noise.
+    const ratio = time(2000) / Math.max(0.5, time(500));
+    expect(ratio).toBeLessThan(9);
   });
 });
 

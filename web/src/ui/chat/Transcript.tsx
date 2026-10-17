@@ -20,7 +20,7 @@
  * by the same amount): the visible text never moves.
  */
 import { DEBUG, dlog } from "../../util/debug";
-import type { ReadonlySignal } from "@preact/signals";
+import { computed, type ReadonlySignal } from "@preact/signals";
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "preact/hooks";
 import type { MessageMetadata, QueuedMessageInfo } from "../../daemon/types";
 import type { Msg, PendingAI } from "../../state/transcript/model";
@@ -29,7 +29,8 @@ import { useApp } from "../context";
 import { IconArrowDown } from "../icons";
 import { estimateRowHeight } from "./estimate";
 import { footerMetadata, segmentMetadata } from "./metadata";
-import { MessageRow, orderQueued, pendingAsMsg, QueuedRow } from "./messages";
+import { MessageRow, pendingAsMsg } from "./messages";
+import { orderQueued, QueuedRow } from "../turns/QueuedRow";
 import { onTranscriptClick, onTranscriptCopy } from "./interactions";
 import { registerTranscriptControl } from "./control";
 import { textScale } from "../a11y/textsize";
@@ -45,20 +46,25 @@ const UNMOUNT_BEYOND = 3;
 const ROW_GAP = 14;
 const IDLE_MS = 140;
 
-/** Re-render at most once per animation frame for a fast-changing signal. */
-function useRafSignal<T>(sig: ReadonlySignal<T>): T {
+/**
+ * Re-render at most once per animation frame for a fast-changing signal, and
+ * not at all while `paused` (offscreen / mid-swipe): one update on resume.
+ */
+function useRafSignal<T>(sig: ReadonlySignal<T>, paused: ReadonlySignal<boolean>): T {
   const [value, setValue] = useState(() => sig.peek());
   useEffect(() => {
     let raf = 0;
-    const unsub = sig.subscribe(() => {
-      if (raf) return;
+    const schedule = () => {
+      if (raf || paused.peek()) return;
       raf = requestAnimationFrame(() => {
         raf = 0;
-        setValue(sig.peek());
+        if (!paused.peek()) setValue(sig.peek());
       });
-    });
-    return () => { unsub(); if (raf) cancelAnimationFrame(raf); };
-  }, [sig]);
+    };
+    const unsub = sig.subscribe(schedule);
+    const unsubPaused = paused.subscribe((p) => { if (!p) schedule(); });
+    return () => { unsub(); unsubPaused(); if (raf) cancelAnimationFrame(raf); };
+  }, [sig, paused]);
   return value;
 }
 
@@ -102,13 +108,13 @@ export function Transcript({ store }: { store: TranscriptStore }) {
   const openedUnread = useRef(app.sidebar.conversations.peek().get(store.convId)?.unread ?? false);
 
   const state = store.state.value!;
-  const throttledPending = useRafSignal(store.pending);
+  const paused = useMemo(() => computed(() => app.ui.page.value !== "chat" || app.ui.paging.value), []);
+  const throttledPending = useRafSignal(store.pending, paused);
   // The throttled tail can lag the store by a frame: never render it next to its own completed message.
   const pending = throttledPending && store.pending.value && !state.messages.some((m) => m.key === throttledPending.key) ? throttledPending : null;
   const queued: QueuedMessageInfo[] = app.sidebar.queueByConv.value.get(store.convId) ?? [];
   const loadingOlder = store.loadingOlder.value;
   const olderError = store.olderError.value;
-  const provider = app.sidebar.conversations.value.get(store.convId)?.provider ?? state.provider;
   const scale = textScale(app.settings.value.value.textSize);
 
   const messages = state.messages;
@@ -555,7 +561,7 @@ export function Transcript({ store }: { store: TranscriptStore }) {
           <div class="vrows" ref={vrows}>
             {visibleRows.map((r) => <MessageRow key={r.msg.key} msg={r.msg} store={store} meta={r.meta} />)}
             {atEnd && pending && <MessageRow key={pending.key} msg={pendingAsMsg(pending)} store={store} meta={pendingMeta} live />}
-            {atEnd && orderQueued(queued).map((q) => <QueuedRow key={`q:${q.id}`} q={q} provider={provider} />)}
+            {atEnd && orderQueued(queued).map((q) => <QueuedRow key={`q:${q.id}`} q={q} />)}
           </div>
           {!atEnd && <div class="vspacer" data-key="__below" style={{ height: `${Math.round(estBelow)}px` }} />}
           <TranscriptStatus store={store} empty={!rows.length && !pending} />

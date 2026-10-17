@@ -4,7 +4,10 @@ import { Sidebar } from "./sidebar/Sidebar";
 import { ChatScreen } from "./chat/ChatScreen";
 import { SettingsPage } from "./settings/Settings";
 import { OverlayHost } from "./overlay/overlay";
+import { Snackbar } from "./sidebar/Snackbar";
+import { ImageViewerHost } from "./media/ImageViewer";
 import { IconDownload } from "./icons";
+import "./ops";
 import { TextSizeController } from "./a11y/textsize";
 import "./root.css";
 
@@ -17,7 +20,9 @@ export function Root() {
       </Pager>
       <UpdateChip />
       <Toasts />
+      <Snackbar />
       <OverlayHost />
+      <ImageViewerHost />
     </>
   );
 }

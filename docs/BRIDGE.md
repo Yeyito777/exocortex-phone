@@ -192,16 +192,16 @@ is preserved), `{ type: "audio.playbackEnded", recordingId }`.
 ### media (photos, camera, documents)
 
 Images are normalised natively: HEIC/HEIF/RAW → JPEG (or PNG when it has alpha),
-downscaled so the long edge ≤ 2048 px and encoded size ≤ ~3.5 MB (matching what
+downscaled so the long edge ≤ 2048 px and encoded size ≤ 4 MiB (the old app's proven limits, matching what
 the daemon/model accepts), EXIF orientation applied. Documents return raw bytes
-(≤ 20 MB) plus extracted text when possible (PDF via PDFKit, plain-text types
+(≤ 24 MiB) plus extracted text when possible (PDF via PDFKit, plain-text types
 decoded), bounded to `maxTextChars`.
 
 | method | params | result |
 |---|---|---|
 | `media.pickPhotos` | `{ limit? = 10 }` | `{ files: MediaFile[] }` (empty if cancelled) |
 | `media.takePhoto` | — | `{ files: MediaFile[] }` |
-| `media.pickDocuments` | `{ maxTextChars? = 200000 }` | `{ files: MediaFile[] }` |
+| `media.pickDocuments` | `{ maxTextChars? = 120000 }` | `{ files: MediaFile[] }` |
 | `media.clipboardImage` | — | `{ files: MediaFile[] }` — image currently on the pasteboard, if any |
 | `media.save` | `{ base64, mimeType, name }` | `{ saved: bool }` — save image to Photos / file via share sheet |
 

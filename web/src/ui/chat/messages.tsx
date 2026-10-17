@@ -1,6 +1,6 @@
 /** Message rows: user bubble, assistant blocks + metadata line, system notices, queued shadows. */
 import { memo } from "preact/compat";
-import type { Block, MessageMetadata, QueuedMessageInfo, ToolResultBlock, ImageRef, UserMessageAutomation } from "../../daemon/types";
+import type { Block, MessageMetadata, ToolResultBlock, ImageRef, UserMessageAutomation } from "../../daemon/types";
 import { LEGACY_CALL_STATUS_KIND, MODEL_ONLY_NOTICE_KINDS, CONTEXT_COMPACTION_FINISHED_KIND } from "../../daemon/types";
 import type { AssistantMsg, InstructionsMsg, Msg, PendingAI, SystemMsg, UserMsg } from "../../state/transcript/model";
 import type { TranscriptStore } from "../../state/transcripts";
@@ -19,6 +19,7 @@ import { metadataLabel, metadataParts, metadataText } from "./metadata";
 import { openMessageActions, registerMessageAction, type MessageActionContext } from "./message-actions";
 import { msgPlainText } from "./plaintext";
 import { useSecondTick } from "./ticker";
+import { userMessageActions } from "../turns/RewindSheet";
 
 /** Assistant messages show at most this many blocks before "Open all N blocks" (PAR-134). */
 export const MAX_BLOCKS_PER_MESSAGE = 128;
@@ -68,13 +69,17 @@ export const MessageRow = memo(function MessageRow({ msg, store, meta, live }: {
 
 /** A tap on a message (not on its links/controls) opens its actions; the first tap only dismisses the keyboard. */
 function onMessageTap(e: MouseEvent, msg: Msg, ctx: MessageActionContext): void {
-  const t = e.target as HTMLElement;
-  if (t.closest("a, button, [data-href], [data-file], .thumb")) return;
-  if (document.activeElement instanceof HTMLTextAreaElement || document.activeElement instanceof HTMLInputElement) return;
-  const sel = getSelection();
-  if (sel && !sel.isCollapsed) return;
+  if (shouldIgnoreTap(e)) return;
   e.stopPropagation();
-  openMessageActions(msg, ctx);
+  openMessageActions(msg, ctx, undefined, msg.kind === "user" ? userMessageActions(ctx.app, ctx.convId, msg) : []);
+}
+
+function shouldIgnoreTap(e: MouseEvent): boolean {
+  const t = e.target as HTMLElement;
+  if (t.closest("a, button, [data-href], [data-file], .thumb")) return true;
+  if (document.activeElement instanceof HTMLTextAreaElement || document.activeElement instanceof HTMLInputElement) return true;
+  const sel = getSelection();
+  return !!sel && !sel.isCollapsed;
 }
 
 function UserRow({ msg, store }: { msg: UserMsg; store: TranscriptStore }) {
@@ -260,60 +265,5 @@ export function MetaLine({ meta, live, onTap }: { meta: MessageMetadata; live: b
       <span class="meta-model">{parts.model}</span>
       <span class="meta-rest">{` | ${parts.rate} tok/s | ${parts.duration}${parts.tokens !== null ? ` | ${parts.tokens} tokens` : ""}`}</span>
     </button>
-  );
-}
-
-// ── queued messages (PAR-143, tui/src/queue.ts) ─────────────────────
-
-/** Wall-clock send time: `14:05`, or `Oct 10 14:05` when it is not today. */
-export function formatQueueDueTime(dueAt: number, now = Date.now(), withSeconds = false): string {
-  const due = new Date(dueAt);
-  const time = due.toLocaleTimeString("en-GB", { hour: "2-digit", minute: "2-digit", ...(withSeconds ? { second: "2-digit" } : {}) });
-  if (due.toDateString() === new Date(now).toDateString()) return time;
-  return `${due.toLocaleDateString("en-US", { month: "short", day: "numeric" })} ${time}`;
-}
-
-export function queueLabel(q: QueuedMessageInfo, provider: string | undefined, now = Date.now()): string {
-  if (q.source === "global-idle") {
-    const w = q.waitTarget ?? { type: "global" as const };
-    if (w.type === "delay") return `queued: at ${formatQueueDueTime((q.createdAt ?? now) + w.delayMs, now, w.delayMs < 3_600_000)}`;
-    if (w.type === "conversation") return `queued: after ${w.label}`;
-    if (w.type === "folder") return `queued: after folder ${w.label}`;
-    return "queued: global idle";
-  }
-  if (q.timing !== "next-turn") return "queued: message end";
-  return q.automation || provider === "anthropic" ? "queued: next turn" : "queued: steer";
-}
-
-/** next turn, message end, specific idle target, global idle; FIFO within each. */
-export function orderQueued(list: readonly QueuedMessageInfo[]): QueuedMessageInfo[] {
-  const bucket = (q: QueuedMessageInfo) => q.source !== "global-idle" ? (q.timing === "next-turn" ? 0 : 1) : (q.waitTarget ?? { type: "global" }).type === "global" ? 3 : 2;
-  const b: QueuedMessageInfo[][] = [[], [], [], []];
-  for (const q of list) b[bucket(q)]!.push(q);
-  return b.flat();
-}
-
-export function QueuedRow({ q, provider }: { q: QueuedMessageInfo; provider: string | undefined }) {
-  const app = useApp();
-  const label = queueLabel(q, provider);
-  const optimistic = app.sidebar.isQueueOptimistic(q.id);
-  const onTap = () => {
-    app.haptic("medium", 0.9);
-    openActionSheet({
-      title: "Queued message",
-      message: label,
-      actions: [
-        { label: "Copy text", icon: <IconCopy />, run: () => app.copy(q.text) },
-        { label: "Remove from queue", destructive: true, run: () => app.unqueue(q.id) },
-      ],
-    });
-  };
-  return (
-    <div class="row-user queued" data-key={`q:${q.id}`}>
-      <button class="bubble" onClick={onTap} aria-label={`${label}: ${q.text.slice(0, 200)}`}>
-        <div class="bubble-text">{splitUserText(q.text).map((p) => (p.kind === "text" ? p.text : `📎 ${p.name}`)).join("\n\n")}</div>
-      </button>
-      <div class="queued-label meta">{optimistic && <span class="spinner mini" />}{label}</div>
-    </div>
   );
 }

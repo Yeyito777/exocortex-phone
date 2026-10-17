@@ -6,6 +6,8 @@ import { formatTokens } from "../format";
 import { IconChevronLeft, IconCopy, IconMore, IconRefresh, IconStop } from "../icons";
 import { openActionSheet } from "../overlay/overlay";
 import { Composer } from "./Composer";
+import { chatMenuActions } from "./menu";
+import { ChatOverlays } from "../ops/chat/ChatOverlays";
 import { Transcript } from "./Transcript";
 import { transcriptMenuActions } from "./chat-menu";
 import "./chat.css";
@@ -18,6 +20,7 @@ export function ChatScreen() {
   return (
     <div class="chat-page">
       <ChatHeader convId={convId} />
+      <ChatOverlays convId={convId} />
       {convId ? <Transcript key={convId} store={app.transcripts.get(convId)} /> : <NewChatEmpty folderId={folderId} />}
       <Composer key={draftId} draftId={draftId} convId={convId} />
     </div>
@@ -75,6 +78,7 @@ function ChatHeader({ convId }: { convId: string | null }) {
         { label: "Reload conversation", icon: <IconRefresh />, run: () => app.requestLoad(convId) },
         ...transcriptMenuActions(app, convId),
         { label: "Copy conversation id", icon: <IconCopy />, run: () => app.copy(convId) },
+        ...chatMenuActions(app, convId),
       ],
     });
   };

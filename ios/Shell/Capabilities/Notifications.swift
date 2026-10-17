@@ -74,9 +74,7 @@ final class Notifications: NSObject, UNUserNotificationCenterDelegate {
     /// `aps-environment` from the embedded provisioning profile; nil when
     /// the build has no push entitlement.
     static let apsEnvironment: String? = {
-        #if targetEnvironment(simulator)
-        return "development"
-        #else
+        // Simulator builds carry no profile; they report unavailable too.
         guard let url = Bundle.main.url(forResource: "embedded", withExtension: "mobileprovision"),
               let data = try? Data(contentsOf: url) else { return nil }
         let text = String(decoding: data, as: UTF8.self)
@@ -85,7 +83,6 @@ final class Notifications: NSObject, UNUserNotificationCenterDelegate {
         guard let plist = try? PropertyListSerialization.propertyList(from: plistData, format: nil) as? [String: Any],
               let entitlements = plist["Entitlements"] as? [String: Any] else { return nil }
         return entitlements["aps-environment"] as? String
-        #endif
     }()
 
     func register() throws {
