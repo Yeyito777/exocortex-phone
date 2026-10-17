@@ -16,6 +16,7 @@ export function Composer({ draftId, convId }: { draftId: string; convId: string 
   const grow = useRef<HTMLDivElement>(null);
   const draft = app.drafts.signalFor(draftId);
   const [hasText, setHasText] = useState(() => draft.peek().trim().length > 0);
+  const [slash, setSlash] = useState(() => draft.peek().startsWith("/"));
   const [suggestions, setSuggestions] = useState<SlashCommand[]>([]);
   const [submitting, setSubmitting] = useState(false);
   const inFlight = useRef(false);
@@ -29,6 +30,7 @@ export function Composer({ draftId, convId }: { draftId: string; convId: string 
     if (el.value !== v) el.value = v;
     if (grow.current) grow.current.dataset.value = `${v} `;
     setHasText(v.trim().length > 0);
+    setSlash(v.startsWith("/"));
     setSuggestions(suggestCommands(v, !!convId));
   };
 
@@ -50,6 +52,8 @@ export function Composer({ draftId, convId }: { draftId: string; convId: string 
     app.lastTypedAt = Date.now();
     if (grow.current) grow.current.dataset.value = `${el.value} `;
     app.drafts.set(draftId, el.value);
+    // Pinned to the end while typing at the end, so the caret is never hidden (PAR-181).
+    if (el.selectionEnd === el.value.length && el.scrollHeight > el.clientHeight) el.scrollTop = el.scrollHeight;
   };
 
   const submit = async (timing?: "next-turn" | "message-end") => {
@@ -91,11 +95,12 @@ export function Composer({ draftId, convId }: { draftId: string; convId: string 
     if (el) el.setSelectionRange(v.length, v.length);
   };
 
+  const onChat = app.ui.page.value === "chat";
   const isCommand = hasText && /^\/\S/.test(draft.value.trim()) && listCommands().some((c) => draft.value.trim().split(/\s/)[0] === `/${c.name}`);
 
   return (
     <div class="composer-wrap">
-      {suggestions.length > 0 && (
+      {onChat && suggestions.length > 0 && (
         <div class="suggestions" role="listbox">
           {suggestions.map((c) => (
             <button class="suggestion" onClick={() => applySuggestion(c)}>
@@ -110,9 +115,11 @@ export function Composer({ draftId, convId }: { draftId: string; convId: string 
           <textarea
             ref={ta}
             rows={1}
-            placeholder={streaming ? "Queue a message…" : convId ? "Message" : "Start a new chat…"}
+            placeholder={streaming ? "Queue a message…" : "Message"}
             enterkeyhint="enter"
-            autoCapitalize="sentences"
+            autoCapitalize={slash ? "off" : "sentences"}
+            autoCorrect={slash ? "off" : "on"}
+            spellcheck={!slash}
             onInput={onInput}
             onKeyDown={onKeyDown}
             onFocus={() => { if (!app.ui.composerFocused.peek()) app.haptic("light", 0.8); app.ui.composerFocused.value = true; }}

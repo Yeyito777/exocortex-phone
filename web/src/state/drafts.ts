@@ -1,8 +1,13 @@
 /**
- * Per-chat composer drafts, persisted (debounced) under `drafts/<id>`.
- * Draft ids: a conversation id, or `new` / `new.<folderId>` for an unsent new chat.
+ * Protected per-chat composer drafts (PAR-188), persisted under `drafts/<id>`.
+ * Draft ids: a conversation id, or `draft:<folderId|root>` for an unsent new chat.
+ *
+ * Saves are debounced (500 ms) and flushed on background/pagehide. If the saved
+ * drafts cannot be read, nothing is ever written over them: edits stay in
+ * memory until a retried load succeeds, then merge after the saved text.
  */
 import { signal, type Signal } from "@preact/signals";
+import type { Bridge } from "../bridge/types";
 import { keySegment, type Persist } from "./persist";
 
 export interface Draft {
@@ -10,37 +15,58 @@ export interface Draft {
   updatedAt: number;
 }
 
-export const NEW_DRAFT = "new";
 export function newDraftId(folderId: string | null | undefined): string {
-  return folderId ? `${NEW_DRAFT}.${folderId}` : NEW_DRAFT;
+  return `draft:${folderId ?? "root"}`;
 }
 
-const SAVE_DELAY_MS = 400;
+/** Storage key segment for a draft id (`:` is not a valid key character). */
+function storageId(id: string): string {
+  return keySegment(id.replace(/^draft:/, "draft."));
+}
+function idFromStorage(segment: string): string {
+  return segment.replace(/^draft\./, "draft:");
+}
+
+const SAVE_DELAY_MS = 500;
+const MAX_DRAFT_CHARS = 32 * 1024 * 1024;
+
+export type DraftLoadState = "loading" | "ok" | "failed";
 
 export class DraftStore {
   private readonly drafts = new Map<string, Signal<string>>();
-  private loaded = false;
+  /** Ids edited before the saved drafts were readable; written once loading succeeds. */
+  private readonly dirtyBeforeLoad = new Set<string>();
+  readonly loadState = signal<DraftLoadState>("loading");
 
-  constructor(private readonly persist: Persist) {}
+  constructor(private readonly persist: Persist, private readonly bridge: Bridge) {}
 
-  /** Load every stored draft (cold start). Typing before this resolves is never overwritten. */
+  /** Load every stored draft. Text typed before the load finished is kept after the saved text. */
   async load(): Promise<void> {
-    const keys = await this.persist.list("drafts/");
-    const values = await this.persist.getManyJSON(keys);
-    for (const [key, value] of Object.entries(values)) {
-      const d = value as Partial<Draft>;
+    this.loadState.value = "loading";
+    let values: Record<string, string | null>;
+    try {
+      const { keys } = await this.bridge.call("storage.list", { prefix: "drafts/" });
+      values = keys.length ? await this.bridge.call("storage.getMany", { keys }) : {};
+    } catch {
+      this.loadState.value = "failed";
+      return;
+    }
+    for (const [key, raw] of Object.entries(values)) {
+      if (raw == null) continue;
+      let d: Partial<Draft>;
+      try { d = JSON.parse(raw) as Partial<Draft>; } catch { continue; }
       if (typeof d?.text !== "string") continue;
-      const id = key.slice("drafts/".length);
-      const s = this.signalFor(id);
-      // If the user already typed, keep the saved text first rather than silently dropping it.
+      const s = this.signalFor(idFromStorage(key.slice("drafts/".length)));
       if (!s.value) s.value = d.text;
       else if (s.value !== d.text && !s.value.startsWith(d.text)) s.value = `${d.text}\n${s.value}`;
     }
-    this.loaded = true;
+    this.loadState.value = "ok";
+    for (const id of this.dirtyBeforeLoad) this.save(id);
+    this.dirtyBeforeLoad.clear();
   }
 
   get isLoaded(): boolean {
-    return this.loaded;
+    return this.loadState.value === "ok";
   }
 
   /** Reactive draft text for an id. */
@@ -56,9 +82,18 @@ export class DraftStore {
 
   set(id: string, text: string): void {
     const s = this.signalFor(id);
-    if (s.value === text) return;
-    s.value = text;
-    this.persist.schedule(`drafts/${keySegment(id)}`, SAVE_DELAY_MS, () => {
+    const value = text.length > MAX_DRAFT_CHARS ? text.slice(0, MAX_DRAFT_CHARS) : text;
+    if (s.value === value) return;
+    s.value = value;
+    if (this.loadState.peek() !== "ok") {
+      this.dirtyBeforeLoad.add(id);
+      return;
+    }
+    this.save(id);
+  }
+
+  private save(id: string): void {
+    this.persist.schedule(`drafts/${storageId(id)}`, SAVE_DELAY_MS, () => {
       const v = this.get(id);
       return v ? ({ text: v, updatedAt: Date.now() } satisfies Draft) : null;
     });

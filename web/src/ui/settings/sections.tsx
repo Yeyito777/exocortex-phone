@@ -141,6 +141,19 @@ function Updates() {
   );
 }
 
+function Drafts() {
+  const app = useApp();
+  const state = app.drafts.loadState.value;
+  if (state === "ok") return <div class="meta">Drafts are saved on this iPhone as you type.</div>;
+  if (state === "loading") return <div class="meta">Reading saved drafts…</div>;
+  return (
+    <>
+      <div class="meta error-text">Saved drafts could not be read. They are left untouched; new typing is kept in memory until they load. Retry when this iPhone is unlocked.</div>
+      <div class="button-row"><button class="text-btn" onClick={() => void app.drafts.load()}>Retry</button></div>
+    </>
+  );
+}
+
 function About() {
   const app = useApp();
   const hello = app.hello;
@@ -154,5 +167,6 @@ function About() {
 
 registerSettingsSection({ id: "appearance", title: "Appearance", order: 10, Component: Appearance });
 registerSettingsSection({ id: "connection", title: "Connection", order: 20, Component: Connection });
+registerSettingsSection({ id: "drafts", title: "Drafts", order: 25, Component: Drafts });
 registerSettingsSection({ id: "updates", title: "App updates", order: 30, Component: Updates });
 registerSettingsSection({ id: "about", title: "About", order: 90, Component: About });
