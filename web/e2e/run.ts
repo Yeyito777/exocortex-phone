@@ -101,7 +101,7 @@ await check("history paging keeps the reading position (largest chat)", async ()
     const probe = await p.evaluate(() => {
       const sc = document.querySelector<HTMLElement>(".transcript")!;
       const top = sc.getBoundingClientRect().top;
-      const el = [...document.querySelectorAll<HTMLElement>(".transcript-content > [data-key]")]
+      const el = [...document.querySelectorAll<HTMLElement>(".vrows > [data-key]")]
         .find((e) => e.getBoundingClientRect().bottom > top + 1 && !e.dataset.key!.startsWith("__") && e.dataset.key !== "instructions")!;
       return { key: el.dataset.key!, y: el.getBoundingClientRect().top - top, start: (window as any).__exoApp.transcripts.peek((window as any).__exoApp.ui.openConvId.value).current.window.startIndex };
     });
