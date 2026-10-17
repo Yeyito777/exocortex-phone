@@ -1,0 +1,63 @@
+/* Full text reader sheet (PAR-332). */
+.reader {
+  display: flex;
+  flex-direction: column;
+  height: calc(82vh - 56px - max(var(--sab), 12px) - var(--kb));
+  min-height: 240px;
+}
+.reader-bar {
+  flex: none;
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  padding: 0 6px 6px 8px;
+  border-bottom: var(--hair) solid color-mix(in srgb, var(--border) 45%, transparent);
+}
+.reader-btn { min-height: 44px; padding: 0 10px; font-size: calc(14px * var(--text-scale, 1)); font-weight: 650; color: var(--accent); }
+.reader-btn:active { opacity: 0.5; }
+.reader-meta { flex: 1; min-width: 0; text-align: center; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.reader-icon {
+  width: 44px;
+  height: 44px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  color: var(--secondary-accent);
+}
+.reader-icon svg { width: 20px; height: 20px; }
+.reader-icon:active:not(:disabled) { opacity: 0.5; }
+.reader-icon:disabled { opacity: 0.3; }
+.reader-icon.on { color: var(--accent); }
+.reader-find {
+  flex: none;
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  padding: 4px 6px 4px 12px;
+  border-bottom: var(--hair) solid color-mix(in srgb, var(--border) 45%, transparent);
+}
+.reader-find-input {
+  flex: 1;
+  min-width: 0;
+  height: 36px;
+  padding: 0 10px;
+  font-size: 16px;
+  background: var(--surface-background);
+  border: var(--hair) solid color-mix(in srgb, var(--border) 50%, transparent);
+  -webkit-appearance: none;
+  appearance: none;
+  border-radius: 0;
+}
+.reader-find-status { min-width: 64px; text-align: right; }
+.reader-scroll { flex: 1; min-height: 0; overflow: auto; -webkit-overflow-scrolling: touch; overscroll-behavior: contain; }
+.reader-text {
+  margin: 0;
+  padding: 12px 16px 24px;
+  font-size: calc(12.5px * var(--text-scale, 1));
+  line-height: 1.5;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  font-family: var(--font-mono);
+}
+::highlight(reader-match) { background-color: color-mix(in srgb, var(--warning) 35%, transparent); color: inherit; }
+::highlight(reader-current) { background-color: var(--warning); color: #000; }

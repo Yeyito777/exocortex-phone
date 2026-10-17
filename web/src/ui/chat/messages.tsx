@@ -1,95 +1,171 @@
 /** Message rows: user bubble, assistant blocks + metadata line, system notices, queued shadows. */
 import { memo } from "preact/compat";
-import { useEffect, useState } from "preact/hooks";
-import type { Block, MessageMetadata, QueuedMessageInfo, ToolResultBlock, ImageRef } from "../../daemon/types";
+import type { Block, MessageMetadata, QueuedMessageInfo, ToolResultBlock, ImageRef, UserMessageAutomation } from "../../daemon/types";
 import { LEGACY_CALL_STATUS_KIND, MODEL_ONLY_NOTICE_KINDS, CONTEXT_COMPACTION_FINISHED_KIND } from "../../daemon/types";
 import type { AssistantMsg, InstructionsMsg, Msg, PendingAI, SystemMsg, UserMsg } from "../../state/transcript/model";
 import type { TranscriptStore } from "../../state/transcripts";
 import { noticeColor } from "../../theme/themes";
 import { useApp } from "../context";
-import { formatDuration, tokensPerSecond } from "../format";
+import { formatDuration } from "../format";
 import { openActionSheet } from "../overlay/overlay";
+import { openReader, shareText } from "../reader/Reader";
+import { IconDoc, IconInfo, IconShare } from "../reader/icons";
 import { BlockView, ImageStrip, type BlockContext } from "./blocks";
 import { isExpanded, toggleExpanded } from "./expansion";
+import { formatBytes, splitUserText } from "./fileenvelope";
 import { IconChevronRight, IconCopy } from "../icons";
+import { Markdown } from "./Markdown";
+import { metadataLabel, metadataParts, metadataText } from "./metadata";
+import { openMessageActions, registerMessageAction, type MessageActionContext } from "./message-actions";
+import { msgPlainText } from "./plaintext";
+import { useSecondTick } from "./ticker";
 
-export interface RowFlags {
-  /** Show the metadata line (last assistant fragment of a visual group). */
-  meta: MessageMetadata | null;
+/** Assistant messages show at most this many blocks before "Open all N blocks" (PAR-134). */
+export const MAX_BLOCKS_PER_MESSAGE = 128;
+
+/** Model-only notices are never shown (PAR-107). */
+export function isHiddenMsg(m: Msg): boolean {
+  if (m.kind === "system") return !!m.metadata?.kind && MODEL_ONLY_NOTICE_KINDS.includes(m.metadata.kind);
+  if (m.kind === "instructions") return !m.text.trim();
+  return false;
 }
+
+export const AUTOMATION_LABELS: Record<UserMessageAutomation["kind"], string> = {
+  external_notification: "Notification",
+  background_task_completion: "Background completion",
+  chrono_wake: "Chrono",
+  chrono_hard_wake: "Chrono hard wake",
+  exo_send: "Exo delegation",
+  subagent_completion: "Subagent completion",
+  goal_continuation: "Goal continuation",
+  daemon_restart: "Daemon restart",
+};
+
+function plainEnv(ctx: MessageActionContext) {
+  return { tools: ctx.app.daemon.tools.peek(), styles: ctx.app.daemon.externalStyles.peek(), outputs: ctx.store.toolOutputs.peek(), withOutputs: true };
+}
+
+// Built-in message actions (others register more, e.g. Edit / rewind).
+registerMessageAction({ id: "copy", label: "Copy message", order: 10, icon: <IconCopy />, run: (m, ctx) => ctx.app.copy(msgPlainText(m, plainEnv(ctx))) });
+registerMessageAction({ id: "share", label: "Share", order: 30, icon: <IconShare />, when: (m) => m.kind !== "instructions", run: (m, ctx) => shareText(ctx.app, msgPlainText(m, plainEnv(ctx))) });
+registerMessageAction({
+  id: "read", label: "Read in full", order: 40, icon: <IconDoc />,
+  run: (m, ctx) => { openReader({ title: m.kind === "assistant" ? "Response" : m.kind === "user" ? "Message" : "System notice", text: msgPlainText(m, plainEnv(ctx)) }); },
+});
 
 export const MessageRow = memo(function MessageRow({ msg, store, meta, live }: { msg: Msg; store: TranscriptStore; meta: MessageMetadata | null; live?: boolean }) {
   switch (msg.kind) {
     case "user":
-      return msg.metadata?.system ? <SystemRow msg={{ kind: "system", key: msg.key, text: msg.text }} /> : <UserRow msg={msg} store={store} />;
+      return msg.metadata?.system ? <SystemRow msg={{ kind: "system", key: msg.key, text: msg.text }} store={store} /> : <UserRow msg={msg} store={store} />;
     case "assistant":
       return <AssistantRow msg={msg} store={store} meta={meta} {...(live ? { live } : {})} />;
     case "system":
-      return <SystemRow msg={msg} />;
+      return <SystemRow msg={msg} store={store} />;
     case "instructions":
       return <InstructionsRow msg={msg} store={store} />;
   }
 });
 
-/** Pull <exocortex_file …> attachments out of user text. */
-function splitUserText(text: string): { text: string; files: { name: string; size: number }[] } {
-  const files: { name: string; size: number }[] = [];
-  const stripped = text.replace(/<exocortex_file name_base64="([^"]*)" size_bytes="(\d+)"[^>]*>[\s\S]*?<\/exocortex_file>/g, (_m, b64: string, size: string) => {
-    let name = "file";
-    try { name = decodeURIComponent(escape(atob(b64))); } catch { /* keep default */ }
-    files.push({ name, size: Number(size) });
-    return "";
-  });
-  return { text: stripped.trim(), files };
+/** A tap on a message (not on its links/controls) opens its actions; the first tap only dismisses the keyboard. */
+function onMessageTap(e: MouseEvent, msg: Msg, ctx: MessageActionContext): void {
+  const t = e.target as HTMLElement;
+  if (t.closest("a, button, [data-href], [data-file], .thumb")) return;
+  if (document.activeElement instanceof HTMLTextAreaElement || document.activeElement instanceof HTMLInputElement) return;
+  const sel = getSelection();
+  if (sel && !sel.isCollapsed) return;
+  e.stopPropagation();
+  openMessageActions(msg, ctx);
 }
 
 function UserRow({ msg, store }: { msg: UserMsg; store: TranscriptStore }) {
   const app = useApp();
-  const { text, files } = splitUserText(msg.text);
+  const parts = splitUserText(msg.text);
   const automated = !!msg.automation;
-  const onLong = (e: Event) => {
-    e.preventDefault();
-    app.haptic("medium");
-    openActionSheet({ actions: [{ label: "Copy message", icon: <IconCopy />, run: () => app.copy(msg.text) }] });
-  };
+  const ctx = { app, store, convId: store.convId };
+  const images = msg.images ?? [];
+  const viewable = images.filter((i) => i.base64 || i.imageId);
   return (
     <div class={`row-user${msg.optimistic ? " optimistic" : ""}${automated ? " automated" : ""}`} data-key={msg.key}>
-      {automated && <div class="automation-label meta">⚙ {msg.automation!.kind.replace(/_/g, " ")}</div>}
-      <div class="bubble selectable" onContextMenu={onLong}>
-        {text && <div class="bubble-text">{text}</div>}
-        {files.length > 0 && <div class="bubble-files meta">{files.map((f) => <span>📎 {f.name}</span>)}</div>}
+      <div class="bubble selectable" onClick={(e) => onMessageTap(e, msg, ctx)} role="article" aria-label={automated ? `Automated message, ${AUTOMATION_LABELS[msg.automation!.kind] ?? "automation"}` : "Your message"}>
+        {parts.map((p, i) => p.kind === "text"
+          ? <div class="bubble-text" key={i}>{p.text}</div>
+          : <FileChip key={i} name={p.name} size={p.sizeBytes} truncated={p.truncated} body={p.body} />)}
+        {!parts.length && !images.length && <div class="bubble-text muted">(empty message)</div>}
       </div>
-      {msg.images?.length ? <ImageStrip images={msg.images} convId={store.convId} /> : null}
+      {viewable.length > 0 && <ImageStrip images={viewable} convId={store.convId} square />}
+      {images.length > viewable.length && <div class="image-count meta">{images.length - viewable.length} image attachment{images.length - viewable.length === 1 ? "" : "s"}</div>}
+      {automated && <div class="automation-label meta">⚙ {AUTOMATION_LABELS[msg.automation!.kind] ?? msg.automation!.kind}</div>}
     </div>
   );
 }
 
-function SystemRow({ msg }: { msg: SystemMsg }) {
+function FileChip({ name, size, truncated, body }: { name: string; size: number; truncated: boolean; body: string }) {
+  return (
+    <button class="file-chip" onClick={(e) => { e.stopPropagation(); openReader({ title: `${name} · extracted text`, text: body }); }}
+      aria-label={`Attached file ${name}, ${formatBytes(size)}${truncated ? ", truncated" : ""}`}
+      aria-describedby="file-chip-hint">
+      <span class="file-icon"><IconDoc /></span>
+      <span class="file-text">
+        <span class="file-name">{name}</span>
+        <span class="file-size meta">{formatBytes(size)}{truncated && <span class="warning-text"> · truncated</span>}</span>
+      </span>
+      <span class="sr-only" id="file-chip-hint">Opens the extracted text sent to the model, not the original file.</span>
+    </button>
+  );
+}
+
+function SystemRow({ msg, store }: { msg: SystemMsg; store: TranscriptStore }) {
+  const app = useApp();
   const kind = msg.metadata?.kind;
   if (kind && MODEL_ONLY_NOTICE_KINDS.includes(kind)) return <div data-key={msg.key} class="row-hidden" />;
   if (kind === CONTEXT_COMPACTION_FINISHED_KIND) {
-    return <div class="row-divider eyebrow" data-key={msg.key}><span>Compaction finished</span></div>;
+    return <div class="row-divider" data-key={msg.key} role="separator" aria-label="Compaction finished"><span>Compaction finished</span></div>;
   }
   const muted = kind === LEGACY_CALL_STATUS_KIND;
-  const color = noticeColor(msg.color);
+  const color = noticeColor(msg.color) ?? "var(--muted)";
+  const open = isExpanded(store.convId, msg.key, false);
+  const ctx = { app, store, convId: store.convId };
   return (
-    <div class={`row-system selectable${muted ? " muted" : ""}`} data-key={msg.key} style={color ? { color } : undefined}>
-      {msg.text}
+    <div class={`row-system${muted ? " muted" : ""}${open ? " open" : ""}`} data-key={msg.key} style={{ "--notice-color": color }}>
+      <button class="sys-head" aria-expanded={open} onClick={() => { app.haptic("selection"); toggleExpanded(store.convId, msg.key); }}
+        aria-label={open ? "System notice, expanded" : `System notice: ${msg.text.slice(0, 200)}`}>
+        <span class="sys-icon"><IconInfo /></span>
+        {open ? <span class="eyebrow sys-label">System notice</span> : <span class="sys-preview">{msg.text}</span>}
+        <span class="disc-chevron"><IconChevronRight /></span>
+      </button>
+      {open && (
+        <div class="sys-body">
+          <div class="selectable"><Markdown text={msg.text} /></div>
+          <div class="sys-actions">
+            <button class="tool-action" onClick={() => app.copy(msg.text)}><IconCopy /> Copy</button>
+            <button class="tool-action" onClick={() => openMessageActions(msg, ctx)}>More…</button>
+          </div>
+        </div>
+      )}
     </div>
   );
 }
 
 function InstructionsRow({ msg, store }: { msg: InstructionsMsg; store: TranscriptStore }) {
   const app = useApp();
+  if (!msg.text.trim()) return <div data-key={msg.key} class="row-hidden" />;
   const open = isExpanded(store.convId, msg.key, false);
   return (
-    <div class={`blk-disclosure row-instructions${open ? " open" : ""}`} data-key={msg.key}>
-      <button class="disc-head" onClick={() => { app.haptic("selection"); toggleExpanded(store.convId, msg.key); }}>
+    <div class={`row-instructions${open ? " open" : ""}`} data-key={msg.key}>
+      <button class="instr-head" aria-expanded={open} onClick={() => { app.haptic("selection"); toggleExpanded(store.convId, msg.key); }}>
         <span class="disc-chevron"><IconChevronRight /></span>
-        <span class="eyebrow disc-label">Instructions</span>
-        {!open && <span class="disc-preview">{msg.text.split("\n")[0]}</span>}
+        <span class="eyebrow instr-label">System Instructions</span>
+        {!open && <span class="disc-preview">{msg.text.split("\n").find((l) => l.trim()) ?? ""}</span>}
       </button>
-      {open && <div class="disc-body selectable">{msg.text}</div>}
+      {open && (
+        <div class="instr-body">
+          <div class="selectable instr-text">{msg.text}</div>
+          <div class="sys-actions">
+            <button class="tool-action" onClick={() => app.copy(msg.text)}><IconCopy /> Copy</button>
+            <button class="tool-action" onClick={() => openReader({ title: "System Instructions", text: msg.text })}>Open</button>
+          </div>
+        </div>
+      )}
     </div>
   );
 }
@@ -107,14 +183,16 @@ function collectResults(blocks: readonly Block[]): { results: Map<string, ToolRe
   return { results, calls, images };
 }
 
-/** Merge consecutive thinking fragments for display. */
-function displayBlocks(blocks: readonly Block[]): Block[] {
-  const out: Block[] = [];
-  for (const b of blocks) {
+/** Merge consecutive thinking fragments for display (PAR-121). */
+function displayBlocks(blocks: readonly Block[]): { block: Block; index: number }[] {
+  const out: { block: Block; index: number }[] = [];
+  blocks.forEach((b, index) => {
     const last = out[out.length - 1];
-    if (b.type === "thinking" && last?.type === "thinking") out[out.length - 1] = { type: "thinking", text: `${last.text}\n\n${b.text}` };
-    else out.push(b);
-  }
+    if (b.type === "thinking" && last?.block.type === "thinking") {
+      const prev = last.block.text.replace(/\n+$/, "");
+      out[out.length - 1] = { block: { type: "thinking", text: prev ? `${prev}\n\n${b.text.replace(/^\n+/, "")}` : b.text }, index: last.index };
+    } else out.push({ block: b, index });
+  });
   return out;
 }
 
@@ -125,20 +203,31 @@ function displayBlocks(blocks: readonly Block[]): Block[] {
 function AssistantRow({ msg, store, meta, live = false }: { msg: AssistantMsg; store: TranscriptStore; meta: MessageMetadata | null; live?: boolean }) {
   const app = useApp();
   const { results, calls, images } = collectResults(msg.blocks);
-  const blocks = displayBlocks(msg.blocks);
+  const all = displayBlocks(msg.blocks);
+  // The end of a long turn is what matters: show its last 128 blocks, the rest in the reader.
+  const capped = all.length > MAX_BLOCKS_PER_MESSAGE;
+  const blocks = capped ? all.slice(all.length - MAX_BLOCKS_PER_MESSAGE) : all;
+  const first = all.length - blocks.length;
   const base = msg.blockStart ?? 0;
   const s = live ? store.state.value! : null;
-  const visible = blocks.some((b) => (b.type !== "text" && b.type !== "thinking") || b.text.trim());
+  const visible = all.some(({ block: b }) => (b.type !== "text" && b.type !== "thinking") || b.text.trim());
+  const showImages = images.length > 0 && app.daemon.imagesEnabled.value;
+  const ctx: MessageActionContext = { app, store, convId: store.convId };
   return (
     <div class={`row-assistant${live ? " live" : ""}`} data-key={msg.key}>
-      {blocks.map((block, i) => {
-        const ctx: BlockContext = { app, store, convId: store.convId, key: `${msg.key}/${base + i}`, live, growing: live && i === blocks.length - 1, results, calls };
-        return <BlockView key={i} block={block} ctx={ctx} />;
+      {capped && (
+        <button class="md-more" onClick={() => openReader({ title: "Response", text: msgPlainText(msg, { tools: app.daemon.tools.peek(), styles: app.daemon.externalStyles.peek(), outputs: store.toolOutputs.peek(), withOutputs: true }) })}>
+          {MAX_BLOCKS_PER_MESSAGE}-block preview · Open all {all.length} blocks
+        </button>
+      )}
+      {blocks.map(({ block, index }, i) => {
+        const bctx: BlockContext = { app, store, convId: store.convId, key: `${msg.key}/${base + index}`, live, growing: live && first + i === all.length - 1, results, calls };
+        return <BlockView key={base + index} block={block} ctx={bctx} />;
       })}
-      {images.length > 0 && <ImageStrip images={images} convId={store.convId} />}
+      {showImages && <ImageStrip images={images} convId={store.convId} />}
       {s && !visible && !s.retry && !s.compactionStartedAt && !s.connectionWait && <div class="working shimmer eyebrow">Working</div>}
       {live && <LiveStatus store={store} />}
-      {meta && <MetaLine meta={meta} live={live} />}
+      {meta && <MetaLine meta={meta} live={live} onTap={() => openMessageActions(msg, ctx)} />}
     </div>
   );
 }
@@ -150,83 +239,81 @@ export function pendingAsMsg(pending: PendingAI): AssistantMsg {
 
 function LiveStatus({ store }: { store: TranscriptStore }) {
   const s = store.state.value!;
-  const now = useNow(1000);
+  const active = !!(s.retry || s.compactionStartedAt || s.connectionWait);
+  const now = useSecondTick(active);
   if (s.retry) {
-    const wait = Math.max(0, Math.ceil((s.retry.resetAt ?? s.retry.at) - now) / 1000);
-    return <div class="live-status warning">⟳ {s.retry.message} — retrying {s.retry.resetAt ? `at ${new Date(s.retry.resetAt).toLocaleTimeString()}` : `in ${Math.ceil(wait)}s`} ({s.retry.attempt}/{s.retry.maxAttempts})</div>;
+    const wait = Math.max(0, Math.ceil(((s.retry.resetAt ?? s.retry.at) - now) / 1000));
+    const when = s.retry.resetAt ? `retrying at ${new Date(s.retry.resetAt).toLocaleTimeString("en-GB", { hour: "2-digit", minute: "2-digit" })}` : `retrying in ${wait}s`;
+    return <div class="live-status warning" role="status">⟳ {s.retry.message} — {when} ({s.retry.attempt}/{s.retry.maxAttempts})…</div>;
   }
-  if (s.compactionStartedAt) return <div class="live-status shimmer">Compacting context… {formatDuration(now - s.compactionStartedAt)}</div>;
-  if (s.connectionWait) return <div class="live-status warning">{s.connectionWait.label ?? "Waiting for connection…"} {formatDuration(now - s.connectionWait.startedAt)}</div>;
+  if (s.compactionStartedAt) return <div class="live-status" role="status"><span class="spinner" /> Compacting conversation context… {formatDuration(now - s.compactionStartedAt)}</div>;
+  if (s.connectionWait) return <div class="live-status warning" role="status"><span class="spinner warn" /> {s.connectionWait.label ?? "Waiting for connection…"} {formatDuration(now - s.connectionWait.startedAt)}</div>;
   return null;
 }
 
-export function useNow(intervalMs: number, active = true): number {
-  const [now, setNow] = useState(Date.now());
-  useEffect(() => {
-    if (!active) return;
-    const t = setInterval(() => setNow(Date.now()), intervalMs);
-    return () => clearInterval(t);
-  }, [intervalMs, active]);
-  return now;
-}
-
-export function MetaLine({ meta, live }: { meta: MessageMetadata; live: boolean }) {
+export function MetaLine({ meta, live, onTap }: { meta: MessageMetadata; live: boolean; onTap?: () => void }) {
   const app = useApp();
-  const now = useNow(1000, live);
-  const summaryModel = meta.model;
-  const model = app.daemon.modelLabel(undefined, summaryModel);
-  const tp = meta.generationThroughput && meta.generationThroughput.model === meta.model ? tokensPerSecond(meta.generationThroughput.rates) : null;
-  const rate = tp === null ? (meta.endedAt === null ? "0.0" : "—") : tp.toFixed(1);
-  const start = meta.workTimerStartedAt ?? meta.startedAt;
-  const duration = formatDuration((meta.endedAt ?? now) - start);
-  const parts = [model, `${rate} tok/s`, duration];
-  if (meta.tokens) parts.push(`${meta.tokens.toLocaleString("en-US")} tokens`);
-  const text = parts.join(" | ");
-  return <div class={`meta-line${live ? " live" : ""}`} aria-label={text}>{text}</div>;
-}
-
-export function QueuedRow({ q }: { q: QueuedMessageInfo }) {
-  const app = useApp();
-  const label = q.source === "global-idle"
-    ? q.waitTarget?.type === "delay" ? `queued: ${q.waitTarget.label}` : "queued: waiting for idle"
-    : q.timing === "next-turn" ? "queued: next turn" : "queued: message end";
-  const onTap = () => openActionSheet({
-    title: "Queued message",
-    actions: [
-      { label: "Copy text", icon: <IconCopy />, run: () => app.copy(q.text) },
-      { label: "Remove from queue", destructive: true, run: () => app.unqueue(q.id) },
-    ],
-  });
+  const now = useSecondTick(live);
+  const parts = metadataParts(meta, { now, showTokens: app.settings.value.value.showTokenCounts });
   return (
-    <div class="row-user queued" data-key={`q:${q.id}`} onClick={onTap}>
-      <div class="bubble">
-        <div class="bubble-text">{q.text}</div>
-      </div>
-      <div class="queued-label meta">{label}</div>
-    </div>
+    <button class={`meta-line${live ? " live" : ""}`} aria-label={metadataLabel(parts)} aria-description="Double tap for message actions" title={metadataText(parts)} onClick={onTap}>
+      <span class="meta-model">{parts.model}</span>
+      <span class="meta-rest">{` | ${parts.rate} tok/s | ${parts.duration}${parts.tokens !== null ? ` | ${parts.tokens} tokens` : ""}`}</span>
+    </button>
   );
 }
 
-/** Combine metadata over a run of assistant fragments (TUI conversation.ts semantics). */
-export function combineMeta(list: (MessageMetadata | null | undefined)[]): MessageMetadata | null {
-  let out: MessageMetadata | null = null;
-  const seenStarts = new Set<number>();
-  for (const m of list) {
-    if (!m) continue;
-    if (!out) {
-      out = { ...m };
-      seenStarts.add(m.startedAt);
-      continue;
-    }
-    const sameTurn = seenStarts.has(m.startedAt);
-    seenStarts.add(m.startedAt);
-    out = {
-      ...m,
-      startedAt: Math.min(out.startedAt, m.startedAt),
-      endedAt: out.endedAt == null || m.endedAt == null ? null : Math.max(out.endedAt, m.endedAt),
-      tokens: sameTurn ? Math.max(out.tokens, m.tokens) : out.tokens + m.tokens,
-      ...(out.workTimerStartedAt !== undefined || m.workTimerStartedAt !== undefined ? { workTimerStartedAt: Math.min(out.workTimerStartedAt ?? out.startedAt, m.workTimerStartedAt ?? m.startedAt) } : {}),
-    };
+// ── queued messages (PAR-143, tui/src/queue.ts) ─────────────────────
+
+/** Wall-clock send time: `14:05`, or `Oct 10 14:05` when it is not today. */
+export function formatQueueDueTime(dueAt: number, now = Date.now(), withSeconds = false): string {
+  const due = new Date(dueAt);
+  const time = due.toLocaleTimeString("en-GB", { hour: "2-digit", minute: "2-digit", ...(withSeconds ? { second: "2-digit" } : {}) });
+  if (due.toDateString() === new Date(now).toDateString()) return time;
+  return `${due.toLocaleDateString("en-US", { month: "short", day: "numeric" })} ${time}`;
+}
+
+export function queueLabel(q: QueuedMessageInfo, provider: string | undefined, now = Date.now()): string {
+  if (q.source === "global-idle") {
+    const w = q.waitTarget ?? { type: "global" as const };
+    if (w.type === "delay") return `queued: at ${formatQueueDueTime((q.createdAt ?? now) + w.delayMs, now, w.delayMs < 3_600_000)}`;
+    if (w.type === "conversation") return `queued: after ${w.label}`;
+    if (w.type === "folder") return `queued: after folder ${w.label}`;
+    return "queued: global idle";
   }
-  return out;
+  if (q.timing !== "next-turn") return "queued: message end";
+  return q.automation || provider === "anthropic" ? "queued: next turn" : "queued: steer";
+}
+
+/** next turn, message end, specific idle target, global idle; FIFO within each. */
+export function orderQueued(list: readonly QueuedMessageInfo[]): QueuedMessageInfo[] {
+  const bucket = (q: QueuedMessageInfo) => q.source !== "global-idle" ? (q.timing === "next-turn" ? 0 : 1) : (q.waitTarget ?? { type: "global" }).type === "global" ? 3 : 2;
+  const b: QueuedMessageInfo[][] = [[], [], [], []];
+  for (const q of list) b[bucket(q)]!.push(q);
+  return b.flat();
+}
+
+export function QueuedRow({ q, provider }: { q: QueuedMessageInfo; provider: string | undefined }) {
+  const app = useApp();
+  const label = queueLabel(q, provider);
+  const optimistic = app.sidebar.isQueueOptimistic(q.id);
+  const onTap = () => {
+    app.haptic("medium", 0.9);
+    openActionSheet({
+      title: "Queued message",
+      message: label,
+      actions: [
+        { label: "Copy text", icon: <IconCopy />, run: () => app.copy(q.text) },
+        { label: "Remove from queue", destructive: true, run: () => app.unqueue(q.id) },
+      ],
+    });
+  };
+  return (
+    <div class="row-user queued" data-key={`q:${q.id}`}>
+      <button class="bubble" onClick={onTap} aria-label={`${label}: ${q.text.slice(0, 200)}`}>
+        <div class="bubble-text">{splitUserText(q.text).map((p) => (p.kind === "text" ? p.text : `📎 ${p.name}`)).join("\n\n")}</div>
+      </button>
+      <div class="queued-label meta">{optimistic && <span class="spinner mini" />}{label}</div>
+    </div>
+  );
 }

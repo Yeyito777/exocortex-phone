@@ -14,9 +14,11 @@ import type { App } from "../../state/app";
 import type { TranscriptStore } from "../../state/transcripts";
 import { useApp } from "../context";
 import { IconChevronRight, IconCopy } from "../icons";
+import { openReader } from "../reader/Reader";
+import { IconOpen } from "../reader/icons";
 import { Markdown } from "./Markdown";
 import { isExpanded, toggleExpanded } from "./expansion";
-import { resolveToolStyle } from "./toolstyle";
+import { collapseToolCall, toolCallDisplay, type ToolCallDisplay } from "./tools/display";
 import { openSheet } from "../overlay/overlay";
 
 export interface BlockContext {
@@ -53,54 +55,117 @@ export function BlockView({ block, ctx }: { block: Block; ctx: BlockContext }) {
 registerBlockRenderer("text", ({ block, ctx }) => {
   const text = (block as { text: string }).text;
   if (!text.trim()) return null;
-  if (text.startsWith("[Context:")) return <div class="blk-context selectable">{text}</div>;
+  if (text.replace(/^\n+/, "").startsWith("[Context:")) return <div class="blk-context selectable">{text.replace(/^\n+/, "")}</div>;
   return <div class="blk-text selectable"><Markdown text={text} live={ctx.growing} /></div>;
 });
 
 // ── thinking ────────────────────────────────────────────────────────
 
 registerBlockRenderer<ThinkingBlock>("thinking", ({ block, ctx }) => {
+  // Claude ends each thinking block with "\n\n"; edge newlines are not content.
   const text = block.text.replace(/^\n+|\n+$/g, "");
   if (!text.trim() && !ctx.growing) return null;
   const open = isExpanded(ctx.convId, ctx.key, ctx.app.settings.value.value.expandThinking);
   const lastLine = ctx.growing && !open ? text.split("\n").filter(Boolean).pop() ?? "" : "";
   return (
     <div class={`blk-disclosure blk-thinking${open ? " open" : ""}`}>
-      <button class="disc-head" onClick={() => { ctx.app.haptic("selection"); toggleExpanded(ctx.convId, ctx.key); }}>
-        <span class="disc-chevron"><IconChevronRight /></span>
-        <span class={`eyebrow disc-label${ctx.growing ? " shimmer" : ""}`}>Thinking</span>
-        {lastLine && <span class="disc-preview">{lastLine}</span>}
-      </button>
-      {open && <div class="disc-body thinking-body selectable">{text}</div>}
+      <div class="disc-row">
+        <button class="disc-head" aria-expanded={open} onClick={() => { ctx.app.haptic("selection"); toggleExpanded(ctx.convId, ctx.key); }}>
+          <span class="disc-chevron"><IconChevronRight /></span>
+          <span class={`eyebrow disc-label${ctx.growing ? " shimmer" : ""}`}>Thinking</span>
+          {lastLine && <span class="disc-preview">{lastLine}</span>}
+        </button>
+        {open && <button class="disc-open eyebrow" onClick={() => openReader({ title: "Thinking", text })}>Open</button>}
+      </div>
+      {open && <div class="disc-body thinking-body selectable"><Markdown text={text} live={ctx.growing} /></div>}
     </div>
   );
 });
 
 // ── tools ───────────────────────────────────────────────────────────
 
-const MAX_OUTPUT_CHARS = 6000;
+/** Verbatim preview size of an expanded tool output (bytes ≈ UTF-16 units here). */
+export const TOOL_OUTPUT_PREVIEW = 6000;
+/** Approximate characters per tool-call row on a phone (12 px monospace). */
+const TOOL_COLS = 44;
+
+function toolColor(d: ToolCallDisplay): string {
+  return d.color ?? "var(--tool)";
+}
+
+/** Output of a tool result: inline (live/included) or lazily loaded via load_tool_outputs. */
+export function useToolOutput(ctx: BlockContext, toolCallId: string, result: ToolResultBlock | undefined): { output: string | null; loading: boolean; error: string | null } {
+  const loaded = ctx.store.toolOutputs.value.get(toolCallId);
+  const loading = ctx.store.toolOutputsLoading.value.has(toolCallId);
+  const error = ctx.store.toolOutputErrors.value.get(toolCallId) ?? null;
+  if (!result) return { output: null, loading: false, error: null };
+  if (result.output) return { output: result.output, loading: false, error: null };
+  if (loaded !== undefined) return { output: loaded, loading: false, error: null };
+  // An empty string is a valid output once the daemon says outputs are included (or it came live).
+  if (ctx.store.state.value!.toolOutputsIncluded || ctx.live) return { output: "", loading: false, error: null };
+  return { output: null, loading, error };
+}
+
+/** Child conversation id from an `exo` subagent result (`{"conversation_id": …}`). */
+function subagentChild(output: string | null): string | null {
+  if (!output || !output.includes("conversation_id")) return null;
+  try {
+    const v = JSON.parse(output) as { conversation_id?: unknown };
+    return typeof v.conversation_id === "string" ? v.conversation_id : null;
+  } catch {
+    return null;
+  }
+}
 
 registerBlockRenderer<ToolCallBlock>("tool_call", ({ block, ctx }) => {
   const daemon = ctx.app.daemon;
-  const style = resolveToolStyle(block, daemon.tools.value, daemon.externalStyles.value);
+  const display = toolCallDisplay(block, daemon.tools.value, daemon.externalStyles.value);
   const result = ctx.results.get(block.toolCallId);
-  const open = isExpanded(ctx.convId, ctx.key, ctx.app.settings.value.value.expandTools);
-  const color = style.color ?? "var(--tool)";
+  const out = useToolOutput(ctx, block.toolCallId, result);
+  // A failed load forces the row open so its retry is visible.
+  const open = !!result && (isExpanded(ctx.convId, ctx.key, ctx.app.settings.value.value.expandTools) || !!out.error);
+  const color = toolColor(display);
   const running = ctx.live && !result;
+  const { visible, hiddenRows } = open ? { visible: display.lines, hiddenRows: 0 } : collapseToolCall(display, TOOL_COLS);
+  const expandable = !!result && out.output !== "";
   const toggle = () => {
+    if (!result) return;
     ctx.app.haptic("selection");
     toggleExpanded(ctx.convId, ctx.key);
-    if (!open && result && !result.output) ctx.app.loadToolOutputs(ctx.convId, [block.toolCallId]);
+    if (!open && out.output === null) ctx.app.loadToolOutputs(ctx.convId, [block.toolCallId]);
   };
+  const child = block.toolName === "exo" ? subagentChild(out.output) : null;
+  const childKnown = child ? ctx.app.sidebar.conversations.value.has(child) : false;
   return (
-    <div class={`blk-tool${open ? " open" : ""}${result?.isError ? " error" : ""}`} style={{ "--tool-color": color }}>
-      <button class="tool-head" onClick={toggle}>
-        <span class="tool-label eyebrow">{style.label}</span>
-        {result?.isError && <span class="tool-err eyebrow">ERR</span>}
-        {running && <span class="spinner tool-spin" />}
-        {style.detail && <span class="tool-detail">{style.detail}</span>}
+    <div
+      class={`blk-tool${open ? " open" : ""}${result?.isError ? " error" : ""}`}
+      style={{ "--tool-color": color }}
+      data-tool-id={result && out.output === null && !out.loading && !out.error ? block.toolCallId : undefined}
+    >
+      <button class="tool-head" onClick={toggle} aria-expanded={expandable ? open : undefined} disabled={!result && !running}>
+        <span class="tool-lines">
+          {visible.map((l, i) => {
+            const c = l.display.color ?? "var(--tool)";
+            const rest = l.hasLabel ? l.text.slice(l.display.label.length) : l.text;
+            return (
+              <span class="tool-line" key={i} style={{ color: c }}>
+                {l.hasLabel && <b class="tool-label">{l.display.label}</b>}{rest || (l.hasLabel ? "" : " ")}
+                {i === visible.length - 1 && result?.isError && <span class="tool-x" aria-label="failed"> ✗</span>}
+              </span>
+            );
+          })}
+          {hiddenRows > 0 && <span class="tool-line tool-more">… +{hiddenRows} more lines</span>}
+        </span>
+        <span class="tool-badges">
+          {result?.isError && <span class="tool-err eyebrow">ERR</span>}
+          {running && <span class="spinner tool-spin" aria-label="Running" />}
+          {expandable && <span class="disc-chevron tool-chevron"><IconChevronRight /></span>}
+        </span>
       </button>
-      {open && <ToolOutput ctx={ctx} toolCallId={block.toolCallId} result={result} input={block.input} />}
+      {child && childKnown && (
+        <button class="tool-action tool-child" onClick={() => ctx.app.openConversation(child)}>Open subagent conversation</button>
+      )}
+      {open && <ToolOutput ctx={ctx} toolCallId={block.toolCallId} result={result} title={display.label} out={out} />}
     </div>
   );
 });
@@ -108,85 +173,93 @@ registerBlockRenderer<ToolCallBlock>("tool_call", ({ block, ctx }) => {
 /** A result whose call is not in the same message (rare) renders on its own. */
 registerBlockRenderer<ToolResultBlock>("tool_result", ({ block, ctx }) => {
   if (ctx.calls.has(block.toolCallId)) return null;
-  const open = isExpanded(ctx.convId, ctx.key, false);
+  const out = useToolOutput(ctx, block.toolCallId, block);
+  const open = isExpanded(ctx.convId, ctx.key, false) || !!out.error;
+  const toggle = () => {
+    ctx.app.haptic("selection");
+    toggleExpanded(ctx.convId, ctx.key);
+    if (!open && out.output === null) ctx.app.loadToolOutputs(ctx.convId, [block.toolCallId]);
+  };
   return (
-    <div class={`blk-tool${open ? " open" : ""}${block.isError ? " error" : ""}`} style={{ "--tool-color": "var(--tool)" }}>
-      <button class="tool-head" onClick={() => toggleExpanded(ctx.convId, ctx.key)}>
-        <span class="tool-label eyebrow">↳ {block.toolName}</span>
-        {block.isError && <span class="tool-err eyebrow">ERR</span>}
+    <div class={`blk-tool${open ? " open" : ""}${block.isError ? " error" : ""}`} style={{ "--tool-color": "var(--tool)" }}
+      data-tool-id={out.output === null && !out.loading && !out.error ? block.toolCallId : undefined}>
+      <button class="tool-head" onClick={toggle} aria-expanded={open}>
+        <span class="tool-lines"><span class="tool-line muted">{block.isError ? "✗" : "↳"} {block.toolName}</span></span>
+        <span class="tool-badges">{block.isError && <span class="tool-err eyebrow">ERR</span>}<span class="disc-chevron tool-chevron"><IconChevronRight /></span></span>
       </button>
-      {open && <ToolOutput ctx={ctx} toolCallId={block.toolCallId} result={block} />}
+      {open && <ToolOutput ctx={ctx} toolCallId={block.toolCallId} result={block} title={block.toolName} out={out} />}
     </div>
   );
 });
 
-function ToolOutput({ ctx, toolCallId, result, input }: { ctx: BlockContext; toolCallId: string; result: ToolResultBlock | undefined; input?: Record<string, unknown> }) {
-  const loaded = ctx.store.toolOutputs.value.get(toolCallId);
-  const loading = ctx.store.toolOutputsLoading.value.has(toolCallId);
-  const error = ctx.store.toolOutputErrors.value.get(toolCallId);
-  const output = result?.output || loaded || "";
-  const command = typeof input?.command === "string" ? input.command : null;
+function ToolOutput({ ctx, toolCallId, result, title, out }: { ctx: BlockContext; toolCallId: string; result: ToolResultBlock | undefined; title: string; out: ReturnType<typeof useToolOutput> }) {
   let body: ComponentChildren;
   if (!result) body = <div class="tool-pending meta">{ctx.live ? "Running…" : "No result"}</div>;
-  else if (output) {
-    const clipped = output.length > MAX_OUTPUT_CHARS ? output.slice(0, MAX_OUTPUT_CHARS) : output;
+  else if (out.output !== null) {
+    const output = out.output.replace(/\n+$/, "");
+    if (!output) body = <div class="tool-pending meta">No output.</div>;
+    else {
+      const clipped = output.length > TOOL_OUTPUT_PREVIEW;
+      body = (
+        <>
+          <div class="tool-actions">
+            <button class="tool-action" onClick={() => openReader({ title, text: output })}><IconOpen /> Read full output</button>
+            <button class="tool-action" onClick={() => ctx.app.copy(output)}><IconCopy /> Copy</button>
+          </div>
+          <pre class={`tool-output selectable${result.isError ? " error" : ""}`}>
+            {clipped ? output.slice(0, TOOL_OUTPUT_PREVIEW) : output}
+            {clipped && <span class="muted">{"\n… preview; open full output above"}</span>}
+          </pre>
+        </>
+      );
+    }
+  } else if (out.error) {
     body = (
-      <>
-        <pre class={`tool-output selectable${result.isError ? " error" : ""}`}>{clipped}{output.length > MAX_OUTPUT_CHARS && <span class="muted">{`\n… ${output.length - MAX_OUTPUT_CHARS} more characters`}</span>}</pre>
-        <div class="tool-actions">
-          {output.length > MAX_OUTPUT_CHARS && <button class="tool-action" onClick={() => openFullText(result.toolName, output)}>Read full output</button>}
-          <button class="tool-action" onClick={() => ctx.app.copy(output)}><IconCopy /> Copy</button>
-        </div>
-      </>
+      <div class="tool-pending">
+        <span class="meta error-text">{out.error}</span>
+        <button class="text-btn small" onClick={() => ctx.app.loadToolOutputs(ctx.convId, [toolCallId])}>Retry result</button>
+      </div>
     );
-  } else if (loading) body = <div class="tool-pending meta"><span class="spinner" /> Loading output…</div>;
-  else if (error) body = <button class="tool-pending meta error-text" onClick={() => { ctx.app.loadToolOutputs(ctx.convId, [toolCallId]); }}>{error} Tap to retry.</button>;
-  else body = <div class="tool-pending meta">(empty output)</div>;
-  return (
-    <div class="tool-body">
-      {command && command.includes("\n") && <pre class="tool-input selectable">{command}</pre>}
-      {body}
-    </div>
-  );
-}
-
-function openFullText(title: string, text: string): void {
-  openSheet(() => <pre class="full-text selectable">{text}</pre>, { title });
+  } else body = <div class="tool-pending meta"><span class="spinner" /> Loading output…</div>;
+  return <div class="tool-body">{body}</div>;
 }
 
 // ── images ──────────────────────────────────────────────────────────
 
-export function ImageStrip({ images, convId }: { images: (ImageRef | ImageAttachment)[]; convId: string }) {
+/** User attachment thumbnails: 84×84 aspect-fill (PAR-113); model images keep their aspect. */
+export function ImageStrip({ images, convId, square }: { images: (ImageRef | ImageAttachment)[]; convId: string; square?: boolean }) {
   if (!images.length) return null;
   return (
-    <div class="image-strip hscroll">
-      {images.map((img, i) => <Thumb key={i} img={img} convId={convId} all={images} index={i} />)}
+    <div class={`image-strip hscroll${square ? " square" : ""}`}>
+      {images.map((img, i) => <Thumb key={i} img={img} convId={convId} all={images} index={i} square={!!square} />)}
     </div>
   );
 }
 
-function Thumb({ img, convId, all, index }: { img: ImageRef | ImageAttachment; convId: string; all: (ImageRef | ImageAttachment)[]; index: number }) {
+function Thumb({ img, convId, all, index, square }: { img: ImageRef | ImageAttachment; convId: string; all: (ImageRef | ImageAttachment)[]; index: number; square: boolean }) {
   const app = useApp();
-  const box = 168;
+  const box = square ? 84 : 168;
   const w = img.width ?? box;
   const h = img.height ?? box;
   const scale = Math.min(1, box / Math.max(w, h));
-  const style = { width: `${Math.round(w * scale)}px`, height: `${Math.round(h * scale)}px` };
-  const src = imageSource(app, img, convId, box * 3);
+  const style = square ? { width: `${box}px`, height: `${box}px` } : { width: `${Math.round(w * scale)}px`, height: `${Math.round(h * scale)}px` };
+  // Decode small: ~200 px for thumbnails (PAR-347).
+  const src = imageSource(app, img, convId, Math.min(256, box * 3));
+  const name = "name" in img && img.name ? img.name : `Image ${index + 1}`;
   return (
-    <button class="thumb" style={style} onClick={() => openViewer(all, index, convId)}>
-      {src.url ? <img src={src.url} alt={"name" in img ? img.name ?? "" : ""} decoding="async" /> : <span class="thumb-status meta">{src.status}</span>}
+    <button class="thumb" style={style} onClick={() => openViewer(all, index, convId)} aria-label={`${name}, open image`}>
+      {src.url ? <img src={src.url} alt="" decoding="async" /> : <span class="thumb-status meta">{src.status}</span>}
     </button>
   );
 }
 
-function imageSource(app: App, img: ImageRef | ImageAttachment, convId: string, px: number): { url?: string; status: string } {
+export function imageSource(app: App, img: ImageRef | ImageAttachment, convId: string, px: number): { url?: string; status: string } {
   if ("base64" in img && img.base64) return { url: `data:${img.mediaType};base64,${img.base64}`, status: "" };
   const id = "id" in img ? img.id : img.imageId;
   if (!id) return { status: "image" };
   const s = app.images.preview(id, convId, px, px).value;
   if (s.status === "ready") return { url: s.url, status: "" };
-  return { status: s.status === "loading" ? "loading image…" : s.message };
+  return { status: s.status === "loading" ? "loading…" : s.message };
 }
 
 function openViewer(images: (ImageRef | ImageAttachment)[], index: number, convId: string): void {

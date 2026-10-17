@@ -92,6 +92,11 @@ export class SidebarStore {
     this.queue.value = [...this.queue.value, entry];
   }
 
+  /** The daemon has not confirmed this queued message yet. */
+  isQueueOptimistic(queueId: string): boolean {
+    return this.optimisticQueue.has(queueId);
+  }
+
   removeQueued(queueId: string): void {
     this.optimisticQueue.delete(queueId);
     this.queue.value = this.queue.value.filter((q) => q.id !== queueId);

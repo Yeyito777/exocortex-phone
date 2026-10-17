@@ -46,6 +46,8 @@ export type TranscriptAction =
   | { type: "local_send_failed"; startedAt: number }
   | { type: "local_send_accepted"; startedAt: number }
   | { type: "hydrate_cache"; state: TranscriptState }
+  /** A client-side notice ("✗ …" errors, queue notices): after the live turn while streaming (PAR-129, PAR-161). */
+  | { type: "local_notice"; text: string; color?: string; id: string }
   | { type: "reset" };
 
 export type TranscriptInput = Event | TranscriptAction;
@@ -331,6 +333,12 @@ export function reduceTranscript(state: TranscriptState, input: TranscriptInput)
     }
     case "hydrate_cache":
       return state.loaded ? state : { ...input.state, fromCache: true, loaded: false };
+    case "local_notice": {
+      const notice: SystemMsg = { kind: "system", key: `n:local:${input.id}`, text: input.text, local: true };
+      if (input.color) notice.color = input.color;
+      if (state.messages.some((m) => m.key === notice.key) || state.tail.some((m) => m.key === notice.key)) return state;
+      return state.pending ? { ...state, tail: [...state.tail, notice] } : { ...state, messages: [...state.messages, notice] };
+    }
     case "reset":
       return emptyTranscript(state.convId);
     default:

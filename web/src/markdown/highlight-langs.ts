@@ -3,6 +3,7 @@ import hljs from "highlight.js/lib/core";
 import bash from "highlight.js/lib/languages/bash";
 import c from "highlight.js/lib/languages/c";
 import cpp from "highlight.js/lib/languages/cpp";
+import csharp from "highlight.js/lib/languages/csharp";
 import css from "highlight.js/lib/languages/css";
 import diff from "highlight.js/lib/languages/diff";
 import go from "highlight.js/lib/languages/go";
@@ -25,7 +26,7 @@ import ini from "highlight.js/lib/languages/ini";
 import makefile from "highlight.js/lib/languages/makefile";
 import lua from "highlight.js/lib/languages/lua";
 
-const langs = { bash, c, cpp, css, diff, go, java, javascript, json, kotlin, markdown, python, ruby, rust, shell, sql, swift, typescript, xml, yaml, latex, ini, makefile, lua };
+const langs = { bash, c, cpp, csharp, css, diff, go, java, javascript, json, kotlin, markdown, python, ruby, rust, shell, sql, swift, typescript, xml, yaml, latex, ini, makefile, lua };
 for (const [name, lang] of Object.entries(langs)) hljs.registerLanguage(name, lang);
 hljs.registerAliases(["sh", "zsh", "console"], { languageName: "bash" });
 hljs.registerAliases(["js", "jsx", "mjs"], { languageName: "javascript" });
@@ -36,5 +37,7 @@ hljs.registerAliases(["yml"], { languageName: "yaml" });
 hljs.registerAliases(["rs"], { languageName: "rust" });
 hljs.registerAliases(["toml"], { languageName: "ini" });
 hljs.registerAliases(["tex"], { languageName: "latex" });
+hljs.registerAliases(["cs", "c#"], { languageName: "csharp" });
+hljs.registerAliases(["md"], { languageName: "markdown" });
 
 export default hljs;

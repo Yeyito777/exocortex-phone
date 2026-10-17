@@ -233,10 +233,10 @@ export class App {
         if (this.ui.openConvId.value === e.convId) this.ui.openConvId.value = null;
         break;
       case "queue_notice":
-        if (!convId || convId === this.ui.openConvId.value) this.ui.toast(e.message, e.level === "error" ? "error" : "warning");
+        if (!convId || convId === this.ui.openConvId.value) this.notice(`✗ ${e.message}`, e.level === "error" ? "error" : "warning", `q:${e.queueId}:${e.message}`);
         break;
       case "error":
-        if (!e.reqId && (!convId || convId === this.ui.openConvId.value)) this.ui.toast(e.message, "error");
+        if (!e.reqId && (!convId || convId === this.ui.openConvId.value)) this.notice(`✗ ${e.message}`, "error");
         break;
       default:
         if (this.sidebar.apply(e)) {
@@ -523,6 +523,14 @@ export class App {
     } catch (err) {
       this.ui.toast(`Stop failed: ${err instanceof Error ? err.message : String(err)}`, "error");
     }
+  }
+
+  /** A "✗ …" notice in the open chat's transcript (TUI pushSystemMessage), or a toast without one. */
+  notice(text: string, color: "error" | "warning", id = `${Date.now()}:${text}`): void {
+    const open = this.ui.openConvId.value;
+    const store = open ? this.transcripts.peek(open) : undefined;
+    if (store && this.ui.page.value === "chat") store.dispatch({ type: "local_notice", text, color, id });
+    else this.ui.toast(text.replace(/^✗ /, ""), color);
   }
 
   // ── shell helpers ─────────────────────────────────────────────────

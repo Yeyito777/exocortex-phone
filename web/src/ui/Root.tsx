@@ -5,11 +5,13 @@ import { ChatScreen } from "./chat/ChatScreen";
 import { SettingsPage } from "./settings/Settings";
 import { OverlayHost } from "./overlay/overlay";
 import { IconDownload } from "./icons";
+import { TextSizeController } from "./a11y/textsize";
 import "./root.css";
 
 export function Root() {
   return (
     <>
+      <TextSizeController />
       <Pager>
         {[<SettingsPage />, <Sidebar />, <ChatScreen />]}
       </Pager>

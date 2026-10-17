@@ -1,0 +1,32 @@
+/*
+ * Text size for surfaces whose CSS uses fixed px (PAR-360). The transcript,
+ * markdown and reader multiply by --text-scale themselves; this file scales the
+ * rest of the app's text without touching each component's stylesheet.
+ */
+:root { --text-scale: 1; }
+html { --fs-body: calc(14.5px * var(--text-scale)); --fs-meta: calc(11px * var(--text-scale)); --fs-eyebrow: calc(10px * var(--text-scale)); --fs-title: calc(15px * var(--text-scale)); }
+.chat-title-text { font-size: calc(14px * var(--text-scale)); }
+.chat-subtitle { font-size: calc(10.5px * var(--text-scale)); }
+.composer-grow, .composer-grow textarea { font-size: calc(16px * max(1, var(--text-scale))); }
+.composer-grow { max-height: calc(6 * 1.4em + 16px); }
+.suggestion-name { font-size: calc(14px * var(--text-scale)); }
+.suggestion-desc { font-size: calc(11px * var(--text-scale)); }
+.action-item { font-size: calc(15px * var(--text-scale)); }
+.action-message { font-size: calc(13px * var(--text-scale)); }
+.toast { font-size: calc(12.5px * var(--text-scale)); }
+.update-chip { font-size: calc(12px * var(--text-scale)); }
+.new-chat-model { font-size: calc(12px * var(--text-scale)); }
+/* Header rails grow with large text (the old app reached 107pt at accessibility3). */
+html.text-large { --topbar-h: calc(44px * min(var(--text-scale), 2.4) * 0.8); }
+.topbar-title { font-size: calc(12px * var(--text-scale)); }
+.text-btn { font-size: calc(13px * var(--text-scale)); }
+.field-value { font-size: calc(13px * var(--text-scale)); }
+.field-value.mono { font-size: calc(11.5px * var(--text-scale)); }
+.toggle-text { font-size: calc(14px * var(--text-scale)); }
+.status-row { font-size: calc(14px * var(--text-scale)); }
+.theme-name { font-size: calc(13px * var(--text-scale)); }
+.connection-pill { font-size: calc(12px * var(--text-scale)); }
+/* Sidebar rows are fixed-height (virtualised, 58px): cap their growth so text never clips. */
+.sb-row { --sb-scale: min(var(--text-scale), 1.24); }
+.sb-row .sb-title { font-size: calc(15px * var(--sb-scale)); }
+.sb-row .meta, .sb-row .activity { font-size: calc(11px * var(--sb-scale)); }

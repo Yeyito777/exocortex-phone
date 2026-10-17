@@ -15,6 +15,10 @@ export interface Settings {
   haptics: boolean;
   /** Post a notification when a chat finishes while not on screen. */
   notifyOnComplete: boolean;
+  /** Append "| N tokens" to assistant metadata lines (PAR-116, PAR-329). */
+  showTokenCounts: boolean;
+  /** Text size step (Dynamic Type, PAR-360): see TEXT_SIZES in ui/a11y/textsize.ts. */
+  textSize: number;
 }
 
 export const DEFAULT_SETTINGS: Settings = {
@@ -23,6 +27,8 @@ export const DEFAULT_SETTINGS: Settings = {
   expandTools: false,
   haptics: true,
   notifyOnComplete: true,
+  showTokenCounts: false,
+  textSize: 0,
 };
 
 export class SettingsStore {
