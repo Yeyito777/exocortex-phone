@@ -20,7 +20,8 @@ export function newDraftId(folderId: string | null | undefined): string {
 }
 
 /** Storage key segment for a draft id (`:` is not a valid key character). */
-function storageId(id: string): string {
+/** Storage key segment of a draft id (`drafts/<segment>`). */
+export function storageId(id: string): string {
   return keySegment(id.replace(/^draft:/, "draft."));
 }
 function idFromStorage(segment: string): string {

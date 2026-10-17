@@ -1,0 +1,163 @@
+/* Composer attachments + voice (ComposerMedia.tsx). Theme tokens only. */
+
+/* "+" leading slot; the island drops its text inset when it has one. */
+.composer.has-leading { padding-left: 4px; }
+.composer.has-tray { flex-wrap: wrap; row-gap: 2px; }
+.cbtn.attach { color: color-mix(in srgb, var(--text) 75%, transparent); }
+.cbtn.attach svg { width: 21px; height: 21px; }
+.cbtn.mic { color: color-mix(in srgb, var(--text) 80%, transparent); }
+
+/* ── tray ─────────────────────────────────────────────── */
+.att-tray {
+  flex: 0 0 100%;
+  display: flex;
+  gap: 7px;
+  overflow-x: auto;
+  overflow-y: hidden;
+  padding: 6px 4px 2px;
+  scrollbar-width: none;
+  overscroll-behavior-x: contain;
+}
+.att-tray::-webkit-scrollbar { display: none; }
+.att-chip {
+  flex: none;
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  height: 43px;
+  padding: 0 6px 0 5px;
+  background: color-mix(in srgb, var(--secondary-accent) 4%, transparent);
+  border: 1px solid color-mix(in srgb, var(--secondary-accent) 15%, transparent);
+  animation: att-in 0.18s var(--ease-out);
+}
+@keyframes att-in { from { opacity: 0; transform: scale(0.92); } }
+.att-chip.preparing { padding: 0 10px; gap: 8px; }
+.att-thumb { width: 33px; height: 33px; object-fit: cover; flex: none; display: block; }
+.att-icon {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  color: var(--secondary-accent);
+  background: color-mix(in srgb, var(--secondary-accent) 6%, transparent);
+  border: var(--hair) solid color-mix(in srgb, var(--secondary-accent) 34%, transparent);
+}
+.att-icon svg { width: 18px; height: 18px; }
+.att-text { display: flex; flex-direction: column; min-width: 0; max-width: 118px; gap: 1px; }
+.att-name { font-size: var(--fs-meta); font-weight: 650; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.att-size { font-size: var(--fs-meta); color: var(--muted); white-space: nowrap; font-variant-numeric: tabular-nums; }
+.att-size.warn { color: var(--warning); }
+/* 18pt glyph, 44pt target. */
+.att-remove {
+  position: relative;
+  width: 18px;
+  height: 18px;
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  color: var(--muted);
+  background: color-mix(in srgb, var(--text) 7%, transparent);
+}
+.att-remove::before { content: ""; position: absolute; inset: -13px -8px; }
+.att-remove svg { width: 10px; height: 10px; stroke-width: 2.6; }
+.att-remove:active { color: var(--text); }
+
+/* ── notices above the island ─────────────────────────── */
+.composer-notices { display: flex; flex-direction: column; gap: 6px; padding: 0 4px 6px; }
+.composer-error {
+  display: flex;
+  align-items: flex-start;
+  gap: 7px;
+  color: var(--error);
+  font-size: var(--fs-meta);
+  line-height: 1.4;
+  animation: notice-in 0.2s var(--ease-out);
+}
+@keyframes notice-in { from { opacity: 0; transform: translateY(6px); } }
+.composer-error > svg { width: 13px; height: 13px; flex: none; margin-top: 1px; }
+.composer-error-text { flex: 1; min-width: 0; }
+.composer-error-close { position: relative; color: var(--muted); width: 16px; height: 16px; flex: none; display: inline-flex; align-items: center; justify-content: center; }
+.composer-error-close::before { content: ""; position: absolute; inset: -14px; }
+.composer-error-close svg { width: 11px; height: 11px; }
+.saved-voice {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px 10px;
+  padding: 8px 10px;
+  background: var(--surface-background);
+  border: var(--hair) solid color-mix(in srgb, var(--border) 45%, transparent);
+  animation: notice-in 0.2s var(--ease-out);
+}
+.saved-voice-text { font-size: var(--fs-meta); color: var(--muted); }
+.saved-voice-actions { display: flex; gap: 8px; margin-left: auto; }
+.chip-btn {
+  min-height: 34px;
+  padding: 0 12px;
+  font-size: 12px;
+  font-weight: 650;
+  border: var(--hair) solid color-mix(in srgb, var(--border) 70%, transparent);
+  position: relative;
+}
+.chip-btn::before { content: ""; position: absolute; inset: -5px 0; }
+.chip-btn.accent { color: var(--accent); border-color: color-mix(in srgb, var(--accent) 50%, transparent); }
+.chip-btn.destructive { color: var(--error); border-color: color-mix(in srgb, var(--error) 40%, transparent); }
+.chip-btn:active:not(:disabled) { background: var(--selection-background); }
+.chip-btn:disabled { opacity: 0.4; }
+
+/* ── recording strip (fixed 40px row inside the 48px island) ── */
+.voice-strip {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  height: 40px;
+  animation: voice-in 0.2s ease;
+}
+@keyframes voice-in { from { opacity: 0; } }
+.voice-strip .cbtn { flex: none; }
+.voice-strip .cbtn.finish { background: var(--accent); color: var(--app-background); }
+.voice-strip .cbtn.finish svg { stroke-width: 2.4; }
+.voice-clock {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 13px;
+  font-variant-numeric: tabular-nums;
+  flex: none;
+  padding: 0 2px;
+}
+.rec-dot { width: 6px; height: 6px; border-radius: 50%; background: var(--error); animation: rec-pulse 1.2s ease-in-out infinite; }
+@keyframes rec-pulse { 50% { opacity: 0.35; } }
+.voice-label { font-size: 13px; padding: 0 4px; white-space: nowrap; font-variant-numeric: tabular-nums; }
+.voice-label.muted { color: var(--muted); }
+.voice-spin { margin-left: 6px; }
+.voice-spacer { flex: 1; }
+.waveform {
+  flex: 1;
+  min-width: 0;
+  height: 32px;
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 3px;
+  overflow: hidden;
+  padding: 0 4px;
+}
+.wf-bar {
+  flex: none;
+  width: 2px;
+  border-radius: 1px;
+  background: color-mix(in srgb, var(--accent) 20%, transparent);
+  transition: height 0.05s linear;
+}
+.wf-bar.on { background: color-mix(in srgb, var(--accent) 85%, transparent); }
+/* The editor stays mounted (draft text, caret, undo) but yields its row to the strip. */
+.composer.voice-active > .cbtn.attach,
+.composer.voice-active > .composer-grow,
+.composer.voice-active > .composer-actions { display: none; }
+
+/* Transcript: images whose bytes and preview id are both gone (PAR-255). */
+.image-missing { padding: 6px 10px; border: var(--hair) dashed color-mix(in srgb, var(--border) 70%, transparent); align-self: flex-end; }
