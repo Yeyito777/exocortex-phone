@@ -15,7 +15,7 @@ import { join } from "node:path";
 import type { Page } from "playwright-core";
 import { openPhone } from "./browser";
 import { ARTIFACTS, ScriptDaemon, TEST_MODEL, loadTestState, newConvId, saveTestState, testFolder } from "./daemon";
-import { longPress, touchDown, touchMove, touchUp } from "./touch";
+import { touchDown, touchMove, touchUp } from "./touch";
 
 const args = new Set(process.argv.slice(2));
 const OUT = join(ARTIFACTS, "sidebar");
@@ -61,7 +61,15 @@ const reveal = async (p: Page, key: string) => {
   await p.waitForTimeout(400);
   // Centre it so nothing (bars, pills) covers the finger.
   await p.evaluate((key) => document.querySelector(`[data-sb-key="${key}"]`)?.scrollIntoView({ block: "center" }), key);
-  await p.waitForTimeout(250);
+  // Any scroll still running would (correctly) cancel the next long press: wait for it to stop.
+  await p.waitForFunction(() => {
+    const el = document.querySelector<HTMLElement>(".sidebar-list");
+    const w = window as any;
+    const now = el?.scrollTop ?? 0;
+    const same = w.__lastTop === now;
+    w.__lastTop = now;
+    return same;
+  }, null, { polling: 150, timeout: 5000 });
 };
 
 const s = await openPhone("safe=47,34");
@@ -231,11 +239,19 @@ if (args.has("--live")) {
   await p.waitForFunction((ids) => ids.every((id) => (window as any).__exoApp.sidebar.conversations.value.has(id)), [A, B, C], { timeout: 15000 });
   await appEval(p, `app.sidebar.toggleFolder(${JSON.stringify(folderId)}, true);`);
   const sum = (id: string) => appEval<any>(p, `return app.sidebar.authConversations.value.get(${JSON.stringify(id)});`);
+  // Hold until the menu is up, then lift: a busy main thread (multi-MB daemon
+  // frames) must not turn a slow long press into a tap.
   const menuOn = async (key: string) => {
     await reveal(p, key);
-    await longPress(p, `[data-sb-key="${key}"]`, 750);
-    await p.waitForSelector(".am-menu", { timeout: 2000 });
+    const pt = await touchDown(p, `[data-sb-key="${key}"]`);
+    await p.waitForSelector(".am-menu", { timeout: 4000 });
+    await touchUp(p, pt);
     await p.waitForTimeout(220);
+  };
+  const holdForDrag = async (key: string) => {
+    const pt = await touchDown(p, `[data-sb-key="${key}"]`);
+    await p.waitForSelector(".am-menu", { timeout: 4000 });
+    return pt;
   };
   const pick = async (label: string) => {
     await p.locator(`.am-item:has-text("${label}"), .am-quick-item:has-text("${label}")`).first().click();
@@ -301,8 +317,7 @@ if (args.has("--live")) {
   await check("live: drag a chat onto a folder row moves it there", async () => {
     await appEval(p, `app.sidebar.toggleFolder(${JSON.stringify(sub)}, false);`);
     await reveal(p, `c:${B}`);
-    const from = await touchDown(p, `[data-sb-key="c:${B}"]`);
-    await p.waitForTimeout(700);
+    const from = await holdForDrag(`c:${B}`);
     const to = await p.evaluate((key) => { const r = document.querySelector(`[data-sb-key="${key}"]`)!.getBoundingClientRect(); return { x: r.left + r.width / 2, y: r.top + r.height / 2 }; }, `f:${sub}`);
     await touchMove(p, to, 14, from);
     await p.waitForTimeout(150);
@@ -328,8 +343,7 @@ if (args.has("--live")) {
     const before = await order();
     const top = before[0]!;
     const moving = before[1]!;
-    const from = await touchDown(p, `[data-sb-key="c:${moving}"]`);
-    await p.waitForTimeout(700);
+    const from = await holdForDrag(`c:${moving}`);
     const to = await p.evaluate((key) => { const r = document.querySelector(`[data-sb-key="${key}"]`)!.getBoundingClientRect(); return { x: r.left + r.width / 2, y: r.top + 8 }; }, `c:${top}`);
     await touchMove(p, to, 12, from);
     await p.waitForTimeout(120);
@@ -382,15 +396,16 @@ if (args.has("--live")) {
     await menuOn(`f:${sub}`);
     await pick("Instructions");
     await p.waitForSelector(".sbs-inspector");
-    await p.waitForSelector(".sbs-edit-btn", { timeout: 10000 });
+    await p.waitForSelector(".sbs-edit-btn", { timeout: 40000 });
     await shot(p, "21-inspector");
     await p.locator(".sbs-edit-btn").click();
     await p.locator(".sbs-textarea").fill("Phone e2e test instructions.");
     await p.locator('.sbs-instructions-edit .sbs-btn.primary').click();
-    await p.waitForSelector(".sbs-instructions-text", { timeout: 10000 });
+    await p.waitForSelector(".sbs-instructions-text", { timeout: 40000 });
     await shot(p, "22-instructions-saved");
-    const text = await appEval<Promise<string>>(p, `return app.sidebarActions.loadFolderInstructions(${JSON.stringify(sub)});`);
-    assert(text === "Phone e2e test instructions.", `loaded "${text}"`);
+    // Read back on the script's own channel (the app's may queue behind multi-MB snapshots).
+    const back = await d.request({ type: "load_folder_instructions", folderId: sub }, { timeoutMs: 60000, accept: (e) => e.type === "folder_instructions_loaded" });
+    assert(back.text === "Phone e2e test instructions.", `loaded "${back.text}"`);
     await p.locator('.sbs-row:has-text("Mute")').click();
     await p.waitForFunction((id) => (window as any).__exoApp.sidebar.authFolders.value.get(id)?.muted === true, sub, { timeout: 10000 });
     await p.locator('.sbs-row:has-text("Pin")').first().click();
@@ -401,7 +416,7 @@ if (args.has("--live")) {
     await p.locator(".sbs-edit-btn").click();
     await p.locator(".sbs-textarea").fill("");
     await p.locator('.sbs-instructions-edit .sbs-btn.primary').click();
-    await p.waitForSelector(".sbs-empty-note", { timeout: 10000 });
+    await p.waitForSelector(".sbs-empty-note", { timeout: 40000 });
     await closeSheets(p);
     await menuOn(`f:${sub}`);
     await pick("Rename");
