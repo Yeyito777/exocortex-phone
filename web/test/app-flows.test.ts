@@ -183,7 +183,7 @@ describe("drafts", () => {
     await app.hydrate();
     app.drafts.set("c9", "typing");
     expect(bridge.storage.has("drafts/c9")).toBe(false);
-    await tick(450);
+    await tick(550); // 500 ms debounce (PAR-188)
     expect(JSON.parse(bridge.storage.get("drafts/c9")!).text).toBe("typing");
     app.drafts.set("c9", "");
     await app.persist.flush();

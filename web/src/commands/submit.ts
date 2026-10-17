@@ -17,6 +17,7 @@ import { NOT_ON_PHONE } from "./builtin/info";
 import { slashEnv, type CommandScope } from "./env";
 import { INLINE_COMMANDS, parseInline } from "./inline";
 import { expandMacros } from "./macros";
+import { modelInfo } from "../state/models";
 import { getCommand } from "./registry";
 import { CommandError, runCommand, showNotice } from "./run";
 import { invocation, resolveShorthands, unescapeLiteral } from "./syntax";
@@ -26,6 +27,8 @@ export interface SubmitOptions {
   images?: ImageAttachment[];
   /** Attachments of any kind in the draft (commands cannot carry them). */
   attachmentCount?: number;
+  /** Image attachments (checked against the model's vision support, PAR-193). */
+  imageCount?: number;
   /**
    * Override the final delivery (new chat / send / queue), e.g. to add
    * attachments. `origin` carries the draft id and the text to restore on failure.
@@ -99,6 +102,12 @@ export async function submitPrompt(app: App, text: string, opts: SubmitOptions =
     if (!scope.convId) return fail(`${primaryName} needs an existing conversation.`);
     if (opts.attachmentCount || images) return fail("Slash commands cannot carry attachments. Remove them or send a regular message.");
     return queueGlobalIdle(app, scope, primary, text, inline.queue, undefined, { name: primaryName });
+  }
+
+  // Images need a vision-capable model (after any /model modifier).
+  const target = inline.selection ?? g;
+  if ((opts.imageCount ?? images?.length ?? 0) > 0 && modelInfo(app.daemon.providers.value, target.provider, target.model)?.supportsImages === false) {
+    return fail(`Image inputs are not supported by ${target.provider}/${target.model}. Remove the attachment or switch to a vision-capable model.`);
   }
 
   if (inline.selection) {

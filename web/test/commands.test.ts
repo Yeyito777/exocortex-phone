@@ -227,3 +227,15 @@ describe("/chrono parsing (PAR-223)", () => {
     expect(parseChronoArgs("in 5m", now)).toEqual({ error: "Add a message to send, or !command to run in the shell." });
   });
 });
+
+describe("command registry", () => {
+  test("a feature module replaces a fallback built-in and inherits its completion metadata", async () => {
+    const { registerCommand, getCommand } = await import("../src/commands/registry");
+    registerCommand({ name: "zz-test", description: "built-in", usage: "/zz-test [a|b]", choices: [{ name: "a", desc: "" }], rank: 5, run() {} }, { fallback: true });
+    registerCommand({ name: "zz-test", description: "built-in again", run() {} }, { fallback: true });
+    expect(getCommand("zz-test")!.description).toBe("built-in");
+    registerCommand({ name: "zz-test", description: "feature", run() {} });
+    expect(getCommand("zz-test")).toMatchObject({ description: "feature", usage: "/zz-test [a|b]", rank: 5 });
+    expect(getCommand("zz-test")!.choices).toEqual([{ name: "a", desc: "" }]);
+  });
+});

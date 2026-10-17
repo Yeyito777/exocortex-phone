@@ -21,6 +21,7 @@ import { Editor, type EditorHandle, type EditorState } from "./composer/Editor";
 import { Picker } from "./composer/Picker";
 import { DraftNotices } from "./composer/DraftNotices";
 import { composerError, composerExtensions, extensionBusy, extensionContentCount, extensionReplacingRow, type ComposerSlotProps } from "./composer/slots";
+import "./composer/settings";
 import "./composer/composer.css";
 
 const MAX_MESSAGE_BYTES = 12 * 1024 * 1024;

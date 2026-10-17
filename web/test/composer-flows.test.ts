@@ -22,7 +22,7 @@ async function ready(opts: { conversations?: ReturnType<typeof summary>[] } = {}
     d.reply(cmd, { type: "pong" });
     if ((cmd as { updateStatusOnly?: boolean }).updateStatusOnly) return;
     d.push(
-      { type: "tools_available", providers: PROVIDERS, tools: [], conversationDefaults: DEFAULTS } as Event,
+      { type: "tools_available", providers: PROVIDERS, tools: [], conversationDefaults: DEFAULTS } as unknown as Event,
       { type: "conversations_list", conversations: opts.conversations ?? [summary("c1")], folders: [] } as Event,
       { type: "queue_updated", messages: [] } as Event,
     );
@@ -46,7 +46,7 @@ async function inChat(a: App, convId = "c1") {
   await until(() => !!a.transcripts.peek(convId)?.current.loaded);
 }
 
-const sent = (d: FakeDaemon, type: string) => d.received.filter((c) => c.type === type) as Record<string, unknown>[];
+const sent = (d: FakeDaemon, type: string) => d.received.filter((c) => c.type === type) as unknown as Record<string, unknown>[];
 const systemRows = (a: App, convId = "c1") => a.transcripts.peek(convId)!.current.messages.filter((m) => m.kind === "system").map((m) => (m as { text: string }).text);
 
 describe("commands run only on Run and are never sent to the model (PAR-199, 204, 205)", () => {
@@ -215,7 +215,7 @@ describe("daemon defaults: confirmed only by a correlated reply, never queued (P
 
   test("never sent while disconnected", async () => {
     const { daemon, app } = await ready();
-    app.client.status.value = "connecting" as never;
+    (app.client.status as unknown as { value: string }).value = "connecting";
     await expect(app.generation.resetDefaults()).rejects.toThrow("Not connected");
     expect(sent(daemon, "reset_conversation_defaults")).toEqual([]);
   });
@@ -285,5 +285,38 @@ describe("guards and small commands (PAR-211, 212, 216, 217, 232)", () => {
     await app.submit("/help");
     expect(daemon.received.length).toBe(before);
     expect(app.composer.notices.value.get("new")?.[0]?.text).toContain("PHONE COMMANDS");
+  });
+});
+
+describe("protected drafts (PAR-188)", () => {
+  test("a failed load never overwrites stored drafts; Retry merges and saves", async () => {
+    const bridge = new FakeBridge();
+    bridge.storage.set("drafts/c1", JSON.stringify({ text: "saved earlier", updatedAt: 1 }));
+    await bridge.start();
+    app = new App(bridge);
+    const list = app.persist.list.bind(app.persist);
+    app.persist.list = async () => { throw new Error("locked"); };
+    await app.drafts.load();
+    expect(app.drafts.loadError.value).toContain("Saved drafts could not be read");
+    app.drafts.set("c1", "typed while locked");
+    await app.persist.flush();
+    expect(JSON.parse(bridge.storage.get("drafts/c1")!).text).toBe("saved earlier");
+    app.persist.list = list;
+    await app.drafts.load();
+    expect(app.drafts.loadError.value).toBeNull();
+    expect(app.drafts.get("c1")).toBe("saved earlier\ntyped while locked");
+    await app.persist.flush();
+    expect(JSON.parse(bridge.storage.get("drafts/c1")!).text).toBe("saved earlier\ntyped while locked");
+  });
+});
+
+describe("vision check (PAR-193)", () => {
+  test("images on a model without vision are refused before sending", async () => {
+    const { daemon, app } = await ready({ conversations: [summary("c1", { provider: "openai", model: "gpt-6-luna" })] });
+    app.daemon.providers.value = app.daemon.providers.value.map((p) => p.id !== "openai" ? p : { ...p, models: p.models.map((m) => (m.id === "gpt-6-luna" ? { ...m, supportsImages: false } : m)) });
+    await inChat(app);
+    expect(await submitPrompt(app, "look", { imageCount: 1 })).toBe(false);
+    expect(app.composer.error("c1")).toBe("Image inputs are not supported by openai/gpt-6-luna. Remove the attachment or switch to a vision-capable model.");
+    expect(sent(daemon, "send_message")).toEqual([]);
   });
 });

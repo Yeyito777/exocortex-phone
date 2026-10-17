@@ -173,7 +173,13 @@ export class App {
     void this.bridge.call("ssh.status").then((s) => { this.ssh.value = s; }, () => {});
     void this.bridge.call("identity.get").then((id) => { this.identity.value = id; }, () => {});
     void this.drafts.load();
-    void this.generation.load();
+    void this.generation.load().catch(() => {});
+    // Drafts and caches survive the page going away too (PAR-188).
+    if (typeof addEventListener === "function") {
+      const onHide = () => void this.flush();
+      addEventListener("pagehide", onHide);
+      this.disposers.push(() => removeEventListener("pagehide", onHide));
+    }
     this.client.start();
     this.updates.start();
     const tap = this.hello.launch.notificationTap;

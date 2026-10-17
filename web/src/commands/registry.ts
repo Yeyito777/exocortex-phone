@@ -63,7 +63,18 @@ export function registerCommand(cmd: SlashCommand, opts: { fallback?: boolean } 
   const i = COMMANDS.findIndex((c) => c.name === cmd.name);
   if (i >= 0) {
     if (opts.fallback) return;
-    COMMANDS[i] = cmd;
+    const prev = COMMANDS[i]!;
+    // A feature module taking over a built-in keeps its completion metadata unless it brings its own.
+    COMMANDS[i] = fallbacks.has(cmd.name)
+      ? {
+        ...cmd,
+        usage: cmd.usage ?? prev.usage,
+        choices: cmd.choices ?? prev.choices,
+        getArgs: cmd.getArgs ?? prev.getArgs,
+        isModifier: cmd.isModifier ?? prev.isModifier,
+        rank: cmd.rank ?? prev.rank,
+      }
+      : cmd;
     fallbacks.delete(cmd.name);
     return;
   }
