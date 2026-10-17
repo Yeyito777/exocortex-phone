@@ -129,7 +129,10 @@
   user-select: text;
   animation: composer-rise 0.2s var(--ease-out);
 }
-.composer-error svg { width: 13px; height: 13px; flex: none; margin-top: 1.5px; }
+.composer-error > svg { width: 13px; height: 13px; flex: none; margin-top: 1.5px; }
+.composer-error-text { flex: 1; min-width: 0; overflow-wrap: anywhere; }
+.composer-error-close { flex: none; width: 44px; height: 32px; margin: -8px -10px -8px 0; display: inline-flex; align-items: center; justify-content: center; color: color-mix(in srgb, var(--error) 75%, transparent); }
+.composer-error-close svg { width: 13px; height: 13px; }
 @keyframes composer-rise { from { opacity: 0; transform: translateY(6px); } to { opacity: 1; transform: none; } }
 
 /* Picker: bounded, full island width, 6pt above the island (and its error label). */

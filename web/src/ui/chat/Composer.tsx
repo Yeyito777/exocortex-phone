@@ -15,12 +15,12 @@ import { getCommand } from "../../commands/registry";
 import { completionInsertText, type SlashCompletion } from "../../commands/slashsearch";
 import { completionContext, highlightSpans, invocation, isCommandSuggestion, suggestionsFor, type CompletionContext } from "../../commands/syntax";
 import { useApp } from "../context";
-import { IconArrowUp, IconBolt, IconClock, IconQueue, IconStop } from "../icons";
+import { IconArrowUp, IconBolt, IconClock, IconClose, IconQueue, IconStop } from "../icons";
 import { openActionSheet } from "../overlay/overlay";
 import { Editor, type EditorHandle, type EditorState } from "./composer/Editor";
 import { Picker } from "./composer/Picker";
 import { DraftNotices } from "./composer/DraftNotices";
-import { composerError, composerExtensions, extensionBusy, extensionContentCount, extensionReplacingRow, registerComposerExtension, type ComposerSlotProps } from "./composer/slots";
+import { clearComposerError, composerError, composerExtensions, extensionBusy, extensionContentCount, extensionReplacingRow, registerComposerExtension, type ComposerSlotProps } from "./composer/slots";
 import { MEDIA_COMPOSER_EXTENSION } from "../media/extension";
 import "./composer/settings";
 import "./composer/composer.css";
@@ -237,7 +237,8 @@ export function Composer({ draftId, convId }: { draftId: string; convId: string 
       {error && (
         <div class="composer-error" role="alert">
           <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3.5L22 20.5H2z" fill="currentColor" /><path d="M12 10v4.5M12 17.2v.3" stroke="var(--app-background)" stroke-width="2" stroke-linecap="round" /></svg>
-          <span>{error}</span>
+          <span class="composer-error-text">{error}</span>
+          <button class="composer-error-close" aria-label="Dismiss" onPointerDown={(e) => e.preventDefault()} onClick={() => { app.haptic("selection"); clearComposerError(app, draftId); }}><IconClose /></button>
         </div>
       )}
       <div class={`composer${replacing ? " replacing" : ""}`}>

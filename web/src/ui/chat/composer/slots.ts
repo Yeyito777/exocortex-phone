@@ -12,6 +12,7 @@
  *     contentCount: (app, id) => n,     // attachments count as content (enables Send)
  *     busy: (app, id) => importing,     // Send disabled
  *     error: (app, id) => msg | null,   // shown in the single error label (PAR-186 order)
+ *     clearError: (app, id) => …,       // its ✕
  *     onPaste: (app, id, e) => …,
  *     discard: (app, id) => …,          // "Discard unsent draft"
  *   });
@@ -44,6 +45,8 @@ export interface ComposerExtension {
   contentCount?(app: App, draftId: string): number;
   busy?(app: App, draftId: string): boolean;
   error?(app: App, draftId: string): string | null;
+  /** The error label's ✕: clear this extension's error. */
+  clearError?(app: App, draftId: string): void;
   onPaste?(app: App, draftId: string, e: ClipboardEvent): void;
   /** "Discard unsent draft" (PAR-190): drop this extension's part of the draft. */
   discard?(app: App, draftId: string): void;
@@ -74,6 +77,12 @@ export function extensionBusy(app: App, draftId: string): boolean {
 
 export function extensionReplacingRow(app: App, draftId: string): ComposerExtension | null {
   return registry.value.find((e) => e.ReplaceRow && e.replacesRow?.(app, draftId)) ?? null;
+}
+
+/** Dismiss the shown error (✕): the composer's own and every extension's. */
+export function clearComposerError(app: App, draftId: string): void {
+  app.composer.setError(draftId, null);
+  for (const e of registry.peek()) e.clearError?.(app, draftId);
 }
 
 /** PAR-186 order: the composer's own error first, then extensions in order. */
