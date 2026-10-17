@@ -34,6 +34,7 @@ final class Updater {
     private var watchdogArmed = false
     private var readyThisPage = false
     private var crashTimes: [Date] = []
+    private var crashVersion: String?
     private var appActive = true
     private var backgroundedAt: Date?
 
@@ -155,10 +156,13 @@ final class Updater {
         record.failedBoots = 0
         record.createdAt = boot.createdAt
         state.records[boot.version] = record
+        let wasFirstBoot = boot.firstBoot
+        // Later reloads of this bundle are not first boots (no watchdog).
+        boot.firstBoot = false
         state.launchesWithoutReady = 0
         persist()
         reporter.report("booted", message: boot.version,
-                        data: ["source": .string(boot.source.rawValue), "firstBoot": .bool(boot.firstBoot)])
+                        data: ["source": .string(boot.source.rawValue), "firstBoot": .bool(wasFirstBoot)])
         emitState()
     }
 
@@ -202,6 +206,7 @@ final class Updater {
 
     func webContentProcessCrashed() {
         let now = Date()
+        if crashVersion != boot.version { crashTimes = []; crashVersion = boot.version }
         crashTimes = crashTimes.filter { now.timeIntervalSince($0) < Self.crashWindow } + [now]
         reporter.report("webview_crash", message: boot.version, data: ["recentCrashes": .int(crashTimes.count)])
         if crashTimes.count >= Self.crashLimit, boot.source == .downloaded {
@@ -299,6 +304,11 @@ final class Updater {
                     }
                 case 204:
                     break
+                case 404:
+                    // No release published yet: stay on the embedded bundle
+                    // and ask again later (never a hot retry loop).
+                    noRelease()
+                    try? await Task.sleep(for: .seconds(30))
                 default:
                     throw UpdateHTTPClient.HTTPError(message: "wait: HTTP \(response.status)")
                 }
@@ -329,6 +339,10 @@ final class Updater {
         do {
             let response = try await http.get("/v1/current", timeout: 20)
             lastCheckAt = Date()
+            if response.status == 404 {
+                noRelease()
+                return
+            }
             guard response.status == 200 else {
                 throw UpdateHTTPClient.HTTPError(message: "current: HTTP \(response.status)")
             }
@@ -340,6 +354,14 @@ final class Updater {
         } catch {
             noteError(error)
         }
+    }
+
+    /// The server has no current release (404): not an error.
+    private func noRelease() {
+        lastError = nil
+        if phase == .checking || phase == .error { phase = state.staged == nil ? .idle : .staged }
+        log.info("no release published yet; staying on \(self.boot.version, privacy: .public)")
+        emitState()
     }
 
     private func noteError(_ error: Error) {

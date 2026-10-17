@@ -55,6 +55,7 @@ final class Shell {
     private var webIdleTimerDisabled = false
     private var recordingAwake = false
     private var backgroundWorkActive = false
+    private var backgroundWorkReason = "Exocortex background work"
     private var backgroundTask: UIBackgroundTaskIdentifier = .invalid
 
     private init() {
@@ -189,8 +190,9 @@ final class Shell {
 
     func setBackgroundWork(active: Bool, reason: String?) {
         backgroundWorkActive = active
+        backgroundWorkReason = reason ?? "Exocortex background work"
         if active, appState == "background" {
-            beginBackgroundTask(name: reason ?? "Exocortex background work")
+            beginBackgroundTask(name: backgroundWorkReason)
         } else if !active {
             endBackgroundTask()
         }
@@ -229,7 +231,7 @@ final class Shell {
             updater.appDidEnterBackground()
             // Always a short grace so the page can persist state; longer
             // while the page holds background work (streams finishing).
-            beginBackgroundTask(name: backgroundWorkActive ? "Exocortex background work" : "Exocortex persist")
+            beginBackgroundTask(name: backgroundWorkActive ? backgroundWorkReason : "Exocortex persist")
             if !backgroundWorkActive {
                 Task { [weak self] in
                     try? await Task.sleep(for: .seconds(5))

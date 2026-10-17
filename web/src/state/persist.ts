@@ -5,11 +5,15 @@
  * Keys (all JSON strings):
  *   settings              Settings
  *   ui                    UiSnapshot (page, open chat, scroll anchors, expanded folders)
- *   drafts/<id>           Draft (per conversation; `new` / `new.<folderId>` for unsent new chats)
- *   draftcfg/<id>         DraftConfig: sparse model/effort/speed overrides of a draft (schemaVersion 2)
+ *   drafts/<id>           Draft (per conversation; `draft.<folderId|root>` for unsent new chats)
+ *   draftcfg/<id>         DraftConfig: sparse model/effort/speed overrides of a draft (same ids; schemaVersion 2)
  *   cache/sidebar         { savedAt, conversations, folders }
  *   cache/conv/<convId>   CachedTranscript (recently opened, bounded)
  *   cache/daemon          { tools, styles, providers, defaults }
+ *   cache/usage           { v, providers: { [id]: { usage, receivedAt } } } (ops/stores.ts)
+ *   push/token            { token, environment, at } (ops/notify.ts; no relay yet, docs/PUSH.md)
+ *   diag/log              LogEntry[] recent shell.log warn/error (ops/diagnostics.ts)
+ *   diag/boots            BootRecord[] bundle boot history (ops/diagnostics.ts)
  */
 import type { Bridge } from "../bridge/types";
 

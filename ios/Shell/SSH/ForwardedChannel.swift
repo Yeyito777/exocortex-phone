@@ -19,17 +19,20 @@ final class ForwardedByteHandler: ChannelInboundHandler, @unchecked Sendable {
 
     private let sink: ForwardedChannelSink
     private let flowControl: ForwardedFlowControl
+    private let activity: LinkActivity?
     private var lastError: String?
     private var closeReported = false
 
-    init(sink: ForwardedChannelSink, flowControl: ForwardedFlowControl) {
+    init(sink: ForwardedChannelSink, flowControl: ForwardedFlowControl, activity: LinkActivity? = nil) {
         self.sink = sink
         self.flowControl = flowControl
+        self.activity = activity
     }
 
     func channelRead(context: ChannelHandlerContext, data: NIOAny) {
         var buffer = unwrapInboundIn(data)
         guard let bytes = buffer.readBytes(length: buffer.readableBytes), !bytes.isEmpty else { return }
+        activity?.touch()
         flowControl.received(bytes.count)
         let flow = flowControl
         sink.received(Data(bytes)) { flow.consumed($0) }

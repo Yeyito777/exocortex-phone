@@ -53,6 +53,14 @@ export interface ResolvedGeneration {
 }
 
 const SAVE_DELAY_MS = 500;
+
+/** Storage segment for a draft id (`draft:<folder|root>` → `draft.<folder|root>`, as in drafts.ts). */
+function storageId(id: string): string {
+  return keySegment(id.replace(/^draft:/, "draft."));
+}
+function idFromStorage(segment: string): string {
+  return segment.replace(/^draft\./, "draft:");
+}
 const KEYS: (keyof DraftConfig)[] = ["provider", "model", "effort", "fastMode", "delegation", "legacy"];
 
 export function isEmptyConfig(c: DraftConfig | undefined): boolean {
@@ -95,7 +103,7 @@ export class GenerationStore {
     const values = await this.persist.getManyJSON(keys);
     const next = new Map(this.configs.value);
     for (const [key, value] of Object.entries(values)) {
-      const id = key.slice("draftcfg/".length);
+      const id = idFromStorage(key.slice("draftcfg/".length));
       if (next.has(id)) continue; // edited before the load finished
       const cfg = parseDraftConfig(value);
       if (!isEmptyConfig(cfg)) next.set(id, cfg);
@@ -124,7 +132,7 @@ export class GenerationStore {
     if (isEmptyConfig(clean)) next.delete(draftId); else next.set(draftId, clean);
     this.configs.value = next;
     this.revisions.set(draftId, this.revision(draftId) + 1);
-    this.persist.schedule(`draftcfg/${keySegment(draftId)}`, SAVE_DELAY_MS, () => {
+    this.persist.schedule(`draftcfg/${storageId(draftId)}`, SAVE_DELAY_MS, () => {
       const c = this.configs.value.get(draftId);
       return c ? { schemaVersion: 2, ...c } : null;
     });

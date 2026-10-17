@@ -16,6 +16,7 @@ bun run serve:dist     # dev bridge also serving dist/ on http://127.0.0.1:5199
 bun test               # unit + fixture-replay tests (no network)
 bun run e2e            # Playwright WebKit, iPhone 13, against the real daemon (read-only)
 bun run e2e -- --live  # + one cheap send/stream and a new chat in phone-app-test
+bun e2e/ops.ts [--live] [--only=<name>]  # ops screens (accounts, usage, diagnostics, updates; --live: goal/Chrono/BTW/notifications)
 bun e2e/cleanup.ts --yes   # delete what e2e/fixtures created on the daemon
 bun run sync-protocol  # re-vendor the daemon protocol (scripts/sync-protocol.sh)
 bun run publish -- --notes "…"   # ship to the phone (scripts/publish.ts)
@@ -92,7 +93,9 @@ App root in every build (handy in Safari Web Inspector on the phone).
 | `src/ui/sidebar/` | virtualised sidebar, rows, long-press actions, pull-to-refresh |
 | `src/ui/chat/` | `ChatScreen` (header), `Transcript` (scroll/anchoring/paging), `messages.tsx` (rows, metadata line), `blocks.tsx` (block renderer registry + images), `Composer` (+ `composer/`: `Editor`, `Picker`, `slots.ts`, reader, settings section), `generation/` (model/effort/speed inspector), `toolstyle.ts` |
 | `src/ui/settings/` | settings page + section registry |
-| `src/ui/overlay/` | sheets, action sheets, confirmations |
+| `src/ui/overlay/` | sheets (`tall` sheets lay out their own scroll + footer; sheets ride above the keyboard), action sheets, confirmations |
+| `src/state/ops/` | `App.ops`: accounts watch + usage cache (`stores.ts`), BTW panels + mutation replay (`btw.ts`), completion notifications / taps / badge / background grace / push token (`notify.ts`), diagnostics log + boot history (`diagnostics.ts`), update-server queries over a raw channel (`update-server.ts`), and pure view models (`accounts-view.ts`, `usage-view.ts`, `activity.ts`, `chrono.ts` grammar, `time.ts`) |
+| `src/ui/ops/` | ops screens as sheets: Accounts, Usage (+ chip), Activity, Goal, Chrono, BTW, System prompt, Tokens, Diagnostics, Update history; their settings sections, chat-menu entries, slash commands (/goal /chrono /btw /accounts /usage /tokens /system /hide) and the floating chat chips |
 | `src/ui/common/` | `TopBar` (with page rail), `VirtualList` |
 | `dev/bridge-server.ts` | dev bridge (ssh channels, file storage in `.dev-storage/`, fake updates, `/__dev/*` hooks) |
 | `test/` | unit tests; `fixtures/*.ndjson` = recorded real daemon traffic (`e2e/record-fixture.ts`) |
@@ -174,9 +177,22 @@ from `src/ui/settings/sections.tsx` (built-ins use orders 10–90). Reuse
 (`src/state/settings.ts`).
 
 **Add a sheet / menu.** `openActionSheet({ title, message?, actions: [{ label, detail?, icon?, destructive?, run }] })`,
-`confirmAction({...})`, or a custom body with `openSheet((close) => <View onDone={close} />, { title })`
-(`src/ui/overlay/overlay.tsx`). While a sheet is open `app.ui.sheetOpen` is
-true (hot updates wait).
+`confirmAction({...})`, or a custom body with `openSheet((close) => <View onDone={close} />, { title, tall? })`
+(`src/ui/overlay/overlay.tsx`). `tall: true` gives a fixed-height sheet whose
+body is a flex column (use `.ops-sheet` / `.ops-scroll` from `src/ui/ops/ops.css`
+for a scroll area with a pinned footer). While a sheet is open `app.ui.sheetOpen` is
+true (hot updates wait). Long read-only text: `openReader(title, text)`
+(`src/ui/ops/common.tsx`, Copy + Share).
+
+**Add a conversation-menu action.** `registerChatMenuActions("my-feature", (app, convId) => [{ label, detail?, icon?, run }])`
+(`src/ui/chat/menu.ts`); entries follow the built-in actions of the chat's `…` menu.
+
+**Observe daemon events for a feature store.** `App.handleEvent` first calls
+`app.ops.observe(e, prevSummary)` (`src/state/ops/index.ts`): a store returns
+`true` to consume an event (its own replies, e.g. `accounts`, `btw_*`,
+`chrono_result`) or `false` to only watch it (`usage_update`,
+`conversation_updated`, `conversation_loaded`). Re-send state the daemon forgets
+on reconnect from `Ops.onConnected(ctx)`.
 
 **Add a page-level view / gesture.** Pages are the three children of `<Pager>`
 in `ui/Root.tsx`; keep them mounted (visibility gates work, not identity).
@@ -195,10 +211,10 @@ Navigate with `app.setPage()` / `app.openConversation()`.
   sidebar semantics, Markdown.
 * Record new fixtures: `bun e2e/record-fixture.ts <name> "<prompt>"` (creates a
   cheap conversation in `phone-app-test`).
-* `bun run e2e` — WebKit iPhone 13 (390×844 @3x, touch) through the dev bridge:
+* `bun run e2e` — WebKit with Playwright's iPhone 13 profile (390×664 CSS viewport — Safari chrome excluded; the shell's web view is the full 390×844 — @3x, touch) through the dev bridge:
   sidebar, open chat, history paging with zero anchor drift, live streaming
   with a main-thread lag probe, SSH drop (`--reconnect`), new chat, hot update
-  landing in place, themes. Screenshots in `.artifacts/`.
+  landing in place, composer geometry + caret (16 lines), themes. Screenshots in `.artifacts/`.
   `bun e2e/tour.ts` takes a screenshot tour; `bun e2e/montage.ts out.png a.png b.png`
   makes a contact sheet.
 

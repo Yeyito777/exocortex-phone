@@ -58,7 +58,7 @@ await p.waitForFunction(() => (window as any).__exoApp?.client.status.value === 
 await p.waitForFunction(() => (window as any).__exoApp?.daemon.providers.value.length > 0, null, { timeout: 30000 });
 
 // A fresh new-chat draft at the top level: nothing is created until a send.
-await appEval(p, `app.openConversation(null, { folderId: null }); app.drafts.clear("new");`);
+await appEval(p, `app.openConversation(null, { folderId: null }); app.drafts.clear("draft:root");`);
 await p.waitForTimeout(700);
 await keyboard(336);
 await ta().tap();
@@ -192,7 +192,7 @@ await check("draft model change stays local; header subtitle follows", async () 
   await setText("/model anthropic claude-haiku-5-5");
   await p.locator(".cbtn.send").tap();
   await p.waitForTimeout(400);
-  const cfg = await appEval<Record<string, unknown>>(p, `return app.generation.draftConfig("new");`);
+  const cfg = await appEval<Record<string, unknown>>(p, `return app.generation.draftConfig("draft:root");`);
   assert(cfg.model === "claude-haiku-5-5" && cfg.provider === "anthropic", `cfg ${JSON.stringify(cfg)}`);
   const sub1 = await p.locator(".chat-subtitle-text").textContent();
   assert(sub1?.toLowerCase().includes("haiku"), `subtitle ${sub1}`);
@@ -202,7 +202,7 @@ await check("draft model change stays local; header subtitle follows", async () 
   await setText("/effort low");
   await p.locator(".cbtn.send").tap();
   await p.waitForTimeout(300);
-  const cfg2 = await appEval<Record<string, unknown>>(p, `return app.generation.draftConfig("new");`);
+  const cfg2 = await appEval<Record<string, unknown>>(p, `return app.generation.draftConfig("draft:root");`);
   assert(cfg2.effort === "low", `effort ${JSON.stringify(cfg2)}`);
   const created = await appEval<boolean>(p, `return app.ui.openConvId.value !== null;`);
   assert(!created, "a conversation was created");
@@ -223,7 +223,7 @@ await check("model inspector sheet: pickers, speed, daemon defaults (read-only)"
   await shot("09-inspector");
   await p.locator(".gen-secondary", { hasText: "Use daemon defaults" }).tap();
   await p.waitForTimeout(200);
-  const cfg = await appEval<Record<string, unknown>>(p, `return app.generation.draftConfig("new");`);
+  const cfg = await appEval<Record<string, unknown>>(p, `return app.generation.draftConfig("draft:root");`);
   assert(!cfg.model && !cfg.effort, `still overridden ${JSON.stringify(cfg)}`);
   await p.locator(".overlay-backdrop").click({ position: { x: 10, y: 10 } });
   await p.waitForTimeout(400);
@@ -336,7 +336,7 @@ if (args.has("--themes")) {
       await p.waitForTimeout(400);
       await keyboard(336);
     }
-    await appEval(p, `app.settings.update({ theme: "whale" }); app.drafts.clear("new"); app.generation.setDraftConfig("new", {});`);
+    await appEval(p, `app.settings.update({ theme: "whale" }); app.drafts.clear("draft:root"); app.generation.setDraftConfig("draft:root", {});`);
     return "3 themes";
   });
 }

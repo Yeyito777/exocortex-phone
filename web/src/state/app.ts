@@ -28,6 +28,7 @@ import { TRANSCRIPT_EVENTS } from "./transcript/reducer";
 import { Transcripts } from "./transcripts";
 import { UiStore, type Page, type UiSnapshot } from "./ui";
 import { UpdatesStore } from "./updates";
+import { Ops } from "./ops";
 import { applyTheme } from "../theme/apply";
 import "../commands/builtin";
 import { submitPrompt, type SubmitOptions } from "../commands/submit";
@@ -35,6 +36,7 @@ import { ComposerStore } from "./composer";
 import { GenerationStore } from "./generation";
 import { PathCompletionStore } from "./paths";
 import { Prewarmer } from "./prewarm";
+import { loadHighlight, loadKatex } from "../markdown/lazy";
 
 const OLDER_PAGE_TURNS = 15;
 const INITIAL_BACKFILL_TURNS = 10;
@@ -71,6 +73,8 @@ export class App {
   readonly paths: PathCompletionStore;
   /** OpenAI transport prewarm while composing (PAR-195). */
   readonly prewarm = new Prewarmer((convId, draft) => { this.client.send({ type: "prewarm_conversation", convId, ...(draft ? { draft: true } : {}) }); });
+  /** Accounts/usage, goals/Chrono/tasks/BTW, notifications, diagnostics (src/state/ops). */
+  readonly ops: Ops;
   readonly ssh = signal<SSHState | null>(null);
   readonly appState = signal<"active" | "inactive" | "background">("active");
   readonly identity = signal<{ publicKey: string; fingerprint: string } | null>(null);
@@ -87,7 +91,7 @@ export class App {
       },
     });
     this.settings = new SettingsStore(this.persist);
-    this.drafts = new DraftStore(this.persist);
+    this.drafts = new DraftStore(this.persist, bridge);
     this.ui = new UiStore(this.persist, () => [...this.sidebar.expanded.value]);
     this.transcripts = new Transcripts(this.persist);
     this.images = new ImageStore(this.client);
@@ -102,6 +106,7 @@ export class App {
       isSafe: () => !this.ui.touching.value && !this.ui.sheetOpen.value && Date.now() - this.lastTypedAt > 2500,
       flush: () => this.flush(),
     });
+    this.ops = new Ops(this);
   }
 
   get hello(): Hello {
@@ -175,19 +180,23 @@ export class App {
     );
     void this.bridge.call("ssh.status").then((s) => { this.ssh.value = s; }, () => {});
     void this.bridge.call("identity.get").then((id) => { this.identity.value = id; }, () => {});
-    void this.drafts.load();
     void this.generation.load().catch(() => {});
-    // Drafts and caches survive the page going away too (PAR-188).
-    if (typeof addEventListener === "function") {
+    void this.drafts.load().then(() => {
+      if (this.drafts.loadState.peek() === "failed") this.ui.toast("Saved drafts could not be read. Retry in Settings when this iPhone is unlocked.", "warning", 6000);
+    });
+    if (typeof window !== "undefined") {
       const onHide = () => void this.flush();
-      addEventListener("pagehide", onHide);
-      this.disposers.push(() => removeEventListener("pagehide", onHide));
+      window.addEventListener("pagehide", onHide);
+      this.disposers.push(() => window.removeEventListener("pagehide", onHide));
     }
     this.client.start();
     this.updates.start();
+    this.ops.start();
     const tap = this.hello.launch.notificationTap;
     if (tap) this.onNotificationTap(tap.data, tap.threadId);
     if (this.hello.launch.url) this.openURL(this.hello.launch.url);
+    // Prefetch the lazy renderers so math/code never flash as raw text on first sight (PAR-155).
+    setTimeout(() => { void loadKatex().catch(() => {}); void loadHighlight().catch(() => {}); }, 1200);
     // Warm the rest of the transcript cache in the background.
     setTimeout(() => void this.transcripts.loadCacheIndex().then((ids) => this.transcripts.hydrateFromCache(ids.filter((id) => !this.transcripts.peek(id)))), 1500);
   }
@@ -196,10 +205,12 @@ export class App {
   private onConnected(ctx: ConnectedContext): void {
     const id = this.ui.openConvId.value;
     if (id && !id.startsWith("pending:")) this.requestLoad(id, ctx);
+    this.ops.onConnected(ctx);
   }
 
   private onAppState(state: "active" | "inactive" | "background"): void {
     this.appState.value = state;
+    this.ops.onAppState(state);
     if (state === "background") void this.flush();
     if (state === "active") {
       const id = this.ui.openConvId.value;
@@ -216,7 +227,7 @@ export class App {
   }
 
   isIdle(): boolean {
-    if (this.ui.touching.value || this.ui.sheetOpen.value || this.ui.composerFocused.value) return false;
+    if (this.ui.touching.value || this.ui.paging.value || this.ui.sheetOpen.value || this.ui.composerFocused.value) return false;
     const draftId = this.currentDraftId();
     if (this.drafts.get(draftId).trim()) return false;
     return Date.now() - this.lastTypedAt > 3000;
@@ -226,6 +237,7 @@ export class App {
 
   handleEvent(e: Event): void {
     const convId = (e as { convId?: string }).convId;
+    if (this.ops.observe(e, e.type === "conversation_updated" ? this.sidebar.conversations.value.get(e.summary.id) : undefined)) return;
     switch (e.type) {
       case "conversation_loaded": {
         const store = this.transcripts.peek(e.convId);
@@ -250,9 +262,7 @@ export class App {
         break;
       }
       case "conversation_updated": {
-        const prev = this.sidebar.conversations.value.get(e.summary.id);
         this.sidebar.apply(e);
-        if (prev?.streaming && !e.summary.streaming) this.onConversationFinished(e.summary);
         const store = this.transcripts.peek(e.summary.id);
         if (store && !store.current.pending && e.summary.streaming === false) {
           // nothing: the transcript reconciles via message_complete/history_updated
@@ -297,24 +307,8 @@ export class App {
     if (e.hasOlderHistory && visible < 24) this.loadOlder(convId, "initial-backfill");
   }
 
-  private onConversationFinished(summary: ConversationSummary): void {
-    const s = this.settings.value.value;
-    if (!s.notifyOnComplete || summary.notificationsMuted) return;
-    const onScreen = this.appState.value === "active" && this.ui.page.value === "chat" && this.ui.openConvId.value === summary.id;
-    if (onScreen) return;
-    if (this.appState.value === "active") return; // in-app: the sidebar dot is enough
-    this.bridge.send("notifications.post", {
-      id: `done-${summary.id}-${summary.updatedAt}`,
-      title: summary.title || "Exocortex",
-      body: "Response finished",
-      threadId: summary.id,
-      data: { convId: summary.id },
-    });
-  }
-
   private onNotificationTap(data: unknown, threadId?: string): void {
-    const convId = (data as { convId?: string } | undefined)?.convId ?? threadId;
-    if (convId) this.openConversation(convId);
+    this.ops.routeTap(data, threadId);
   }
 
   openURL(url: string): void {
@@ -548,7 +542,7 @@ export class App {
     const pending = this.transcripts.peek(convId)?.current.pending;
     this.haptic("medium");
     try {
-      await this.client.request({ type: "abort", convId, ...(pending ? { expectedStartedAt: pending.metadata.startedAt } : {}), reason: "user" }, { timeoutMs: 12_000, accept: (e) => e.type === "ack" });
+      await this.client.request({ type: "abort", convId, ...(pending ? { expectedStartedAt: pending.metadata.startedAt } : {}), reason: "user" }, { timeoutMs: 12_000, accept: (e) => e.type === "ack", waitForReady: false });
     } catch (err) {
       this.ui.toast(`Stop failed: ${err instanceof Error ? err.message : String(err)}`, "error");
     }
@@ -576,5 +570,6 @@ export class App {
     for (const d of this.disposers.splice(0)) d();
     this.client.stop();
     this.updates.stop();
+    this.ops.dispose();
   }
 }

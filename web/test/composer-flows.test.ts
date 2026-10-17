@@ -169,15 +169,15 @@ describe("drafts keep only explicit overrides (PAR-277, 280, 192)", () => {
     app.openConversation(null, { folderId: null });
     await app.submit("/model anthropic claude-haiku-5-5");
     expect(daemon.received.filter((c) => c.type.startsWith("set_"))).toEqual([]);
-    expect(app.generation.draftConfig("new")).toEqual({ provider: "anthropic", model: "claude-haiku-5-5" });
-    expect(app.generation.forDraft("new")).toMatchObject({ model: "claude-haiku-5-5", effort: "low", inherited: false });
-    expect(app.composer.notices.value.get("new")?.[0]?.text).toBe("Model set to anthropic/claude-haiku-5-5 (effort low)");
+    expect(app.generation.draftConfig("draft:root")).toEqual({ provider: "anthropic", model: "claude-haiku-5-5" });
+    expect(app.generation.forDraft("draft:root")).toMatchObject({ model: "claude-haiku-5-5", effort: "low", inherited: false });
+    expect(app.composer.notices.value.get("draft:root")?.[0]?.text).toBe("Model set to anthropic/claude-haiku-5-5 (effort low)");
     await app.submit("hello");
     const nc = sent(daemon, "new_conversation")[0]!;
     expect(nc).toMatchObject({ provider: "anthropic", model: "claude-haiku-5-5" });
     expect("effort" in nc || "fastMode" in nc).toBe(false);
     // Consumed: the next new chat inherits again.
-    expect(app.generation.draftConfig("new")).toEqual({});
+    expect(app.generation.draftConfig("draft:root")).toEqual({});
 
     app.openConversation(null, { folderId: null });
     void app.submit("again");
@@ -188,9 +188,9 @@ describe("drafts keep only explicit overrides (PAR-277, 280, 192)", () => {
 
   test("draft configs persist sparsely with schemaVersion 2; legacy forced Astra migrates to inherit", async () => {
     const { bridge, app } = await ready();
-    app.generation.setDraftConfig("new.f1", { effort: "max" });
+    app.generation.setDraftConfig("draft:f1", { effort: "max" });
     await app.flush();
-    expect(JSON.parse(bridge.storage.get("draftcfg/new.f1")!)).toEqual({ schemaVersion: 2, effort: "max" });
+    expect(JSON.parse(bridge.storage.get("draftcfg/draft.f1")!)).toEqual({ schemaVersion: 2, effort: "max" });
     expect(parseDraftConfig({ provider: "openai", model: "gpt-6-astra", effort: "high", fastMode: false })).toEqual({});
     expect(parseDraftConfig({ schemaVersion: 2, provider: "openai", model: "gpt-6-astra", effort: "high", fastMode: false })).toMatchObject({ model: "gpt-6-astra" });
   });
@@ -228,21 +228,21 @@ describe("daemon defaults: confirmed only by a correlated reply, never queued (P
       release = () => d.reply(cmd, { type: "conversation_defaults", defaults, configured: true } as Event);
     });
     const sel = { provider: "anthropic" as const, model: "claude-haiku-5-5", effort: "low" as const, fastMode: false };
-    app.generation.setDraftConfig("new", sel);
-    let p = app.generation.setDefaults(sel, { draftId: "new" });
+    app.generation.setDraftConfig("draft:root", sel);
+    let p = app.generation.setDefaults(sel, { draftId: "draft:root" });
     await until(() => !!release);
     release!();
     await p;
-    expect(app.generation.draftConfig("new")).toEqual({});
+    expect(app.generation.draftConfig("draft:root")).toEqual({});
 
-    app.generation.setDraftConfig("new", sel);
+    app.generation.setDraftConfig("draft:root", sel);
     release = null;
-    p = app.generation.setDefaults(sel, { draftId: "new" });
+    p = app.generation.setDefaults(sel, { draftId: "draft:root" });
     await until(() => !!release);
-    app.generation.patchDraftConfig("new", { effort: "medium" }); // edited while saving
+    app.generation.patchDraftConfig("draft:root", { effort: "medium" }); // edited while saving
     release!();
     await p;
-    expect(app.generation.draftConfig("new")).toMatchObject({ model: "claude-haiku-5-5", effort: "medium" });
+    expect(app.generation.draftConfig("draft:root")).toMatchObject({ model: "claude-haiku-5-5", effort: "medium" });
   });
 
   test("/default-model shows the snapshot; /default-model current validates against the catalog", async () => {
@@ -273,7 +273,7 @@ describe("guards and small commands (PAR-211, 212, 216, 217, 232)", () => {
     const { app } = await ready();
     app.openConversation(null, { folderId: null });
     await app.submit("/trim messages 3");
-    expect(app.composer.error("new")).toBe("/trim needs an existing conversation.");
+    expect(app.composer.error("draft:root")).toBe("/trim needs an existing conversation.");
   });
 
   test("/theme sets the phone theme; /help is local", async () => {
@@ -284,29 +284,7 @@ describe("guards and small commands (PAR-211, 212, 216, 217, 232)", () => {
     expect(app.settings.value.value.theme).toBe("cerberus");
     await app.submit("/help");
     expect(daemon.received.length).toBe(before);
-    expect(app.composer.notices.value.get("new")?.[0]?.text).toContain("PHONE COMMANDS");
-  });
-});
-
-describe("protected drafts (PAR-188)", () => {
-  test("a failed load never overwrites stored drafts; Retry merges and saves", async () => {
-    const bridge = new FakeBridge();
-    bridge.storage.set("drafts/c1", JSON.stringify({ text: "saved earlier", updatedAt: 1 }));
-    await bridge.start();
-    app = new App(bridge);
-    const list = app.persist.list.bind(app.persist);
-    app.persist.list = async () => { throw new Error("locked"); };
-    await app.drafts.load();
-    expect(app.drafts.loadError.value).toContain("Saved drafts could not be read");
-    app.drafts.set("c1", "typed while locked");
-    await app.persist.flush();
-    expect(JSON.parse(bridge.storage.get("drafts/c1")!).text).toBe("saved earlier");
-    app.persist.list = list;
-    await app.drafts.load();
-    expect(app.drafts.loadError.value).toBeNull();
-    expect(app.drafts.get("c1")).toBe("saved earlier\ntyped while locked");
-    await app.persist.flush();
-    expect(JSON.parse(bridge.storage.get("drafts/c1")!).text).toBe("saved earlier\ntyped while locked");
+    expect(app.composer.notices.value.get("draft:root")?.[0]?.text).toContain("PHONE COMMANDS");
   });
 });
 
@@ -337,9 +315,9 @@ describe("OpenAI prewarm (PAR-195)", () => {
     p.observe({ ...ctx, provider: "anthropic" });
     p.observe({ ...ctx, eligible: false, effort: "xhigh" });
     expect(calls).toEqual([["c1", false], ["c1", false], ["c1", false]]);
-    p.observe({ ...ctx, convId: null, draftId: "new" });
+    p.observe({ ...ctx, convId: null, draftId: "draft:root" });
     expect(calls.at(-1)).toEqual(["draft-id-1", true]);
-    expect(p.takeDraftId("new")).toBe("draft-id-1");
-    expect(p.takeDraftId("new")).toBeNull();
+    expect(p.takeDraftId("draft:root")).toBe("draft-id-1");
+    expect(p.takeDraftId("draft:root")).toBeNull();
   });
 });

@@ -75,6 +75,9 @@ final class ShellUITests: XCTestCase {
         XCTAssertTrue(app.staticTexts["Shell harness"].waitForExistence(timeout: 15))
         Thread.sleep(forTimeInterval: 3)
         open("exocortex://harness/run?g=ssh&a=hold%2046281")
+        if ProcessInfo.processInfo.environment["BACKGROUND_WORK"] == "1" {
+            open("exocortex://harness/run?g=shell&a=bg%20work%20on")
+        }
         Thread.sleep(forTimeInterval: 2)
         XCUIDevice.shared.press(.home)
         Thread.sleep(forTimeInterval: Double(ProcessInfo.processInfo.environment["BACKGROUND_SECONDS"] ?? "8") ?? 8)
@@ -83,11 +86,107 @@ final class ShellUITests: XCTestCase {
         attach("foreground")
     }
 
+    /// Audio round trip and pasteboard image normalisation, driven through
+    /// harness controls; results land in os_log ("HARNESS URL …").
+    func testAudioAndClipboardImage() throws {
+        // 3000×2000 opaque image: must come back as JPEG ≤ 2048 px.
+        let size = CGSize(width: 3000, height: 2000)
+        let format = UIGraphicsImageRendererFormat()
+        format.scale = 1
+        format.opaque = true
+        UIPasteboard.general.image = UIGraphicsImageRenderer(size: size, format: format).image { context in
+            UIColor.systemTeal.setFill()
+            context.fill(CGRect(origin: .zero, size: size))
+        }
+        app.launch()
+        XCTAssertTrue(app.staticTexts["Shell harness"].waitForExistence(timeout: 15))
+        Thread.sleep(forTimeInterval: 2)
+        for (url, wait) in [
+            ("g=audio&a=permission%3F", 1.0), ("g=audio&a=start", 2.5), ("g=audio&a=stop", 1.0),
+            ("g=audio&a=list", 0.5), ("g=audio&a=read%20last", 0.5), ("g=audio&a=play%20last", 3.0),
+            ("g=audio&a=delete%20last", 0.5), ("g=media&a=clipboard%20img", 3.0),
+        ] {
+            open("exocortex://harness/run?\(url)")
+            Thread.sleep(forTimeInterval: wait)
+        }
+        attach("audio-media")
+    }
+
+    /// Picks the first library photo through PHPicker (`media.pickPhotos`).
+    func testPickPhoto() throws {
+        app.launch()
+        XCTAssertTrue(app.staticTexts["Shell harness"].waitForExistence(timeout: 15))
+        Thread.sleep(forTimeInterval: 2)
+        open("exocortex://harness/run?g=media&a=photos")
+        Thread.sleep(forTimeInterval: 3)
+        attach("picker")
+        let photo = app.images.firstMatch
+        XCTAssertTrue(photo.waitForExistence(timeout: 10), "no photos in the picker")
+        photo.tap()
+        Thread.sleep(forTimeInterval: 1)
+        attach("selected")
+        for label in ["Add", "Done"] where app.buttons[label].exists {
+            app.buttons[label].tap()
+            break
+        }
+        Thread.sleep(forTimeInterval: 4)
+        attach("after-pick")
+    }
+
+    /// Picks `harness-doc.pdf` from On My iPhone (`media.pickDocuments`).
+    /// Put the file into the simulator's File Provider local storage first.
+    func testPickDocument() throws {
+        app.launch()
+        XCTAssertTrue(app.staticTexts["Shell harness"].waitForExistence(timeout: 15))
+        Thread.sleep(forTimeInterval: 2)
+        open("exocortex://harness/run?g=media&a=documents")
+        Thread.sleep(forTimeInterval: 3)
+        attach("documents")
+        let file = app.descendants(matching: .any).matching(NSPredicate(format: "label BEGINSWITH 'harness-doc'")).firstMatch
+        if !file.waitForExistence(timeout: 5) {
+            // Navigate Browse → On My iPhone first.
+            if app.buttons["Browse"].waitForExistence(timeout: 3) { app.buttons["Browse"].tap() }
+            Thread.sleep(forTimeInterval: 1.5)
+            let location = app.descendants(matching: .any).matching(NSPredicate(format: "label CONTAINS 'On My iPhone'")).firstMatch
+            if location.waitForExistence(timeout: 5) { location.tap() }
+            Thread.sleep(forTimeInterval: 2)
+            attach("on-my-iphone")
+        }
+        XCTAssertTrue(file.waitForExistence(timeout: 8), "harness-doc.pdf not listed")
+        file.tap()
+        Thread.sleep(forTimeInterval: 1)
+        for label in ["Open", "Done"] where app.buttons[label].exists {
+            app.buttons[label].tap()
+            break
+        }
+        Thread.sleep(forTimeInterval: 4)
+        attach("after-pick")
+    }
+
+    /// Presents the share sheet (`share.present`) and closes it: resolves
+    /// `{ completed: false }`.
+    func testShareSheet() throws {
+        app.launch()
+        XCTAssertTrue(app.staticTexts["Shell harness"].waitForExistence(timeout: 15))
+        Thread.sleep(forTimeInterval: 2)
+        open("exocortex://harness/run?g=media&a=share")
+        Thread.sleep(forTimeInterval: 3)
+        attach("share-sheet")
+        // The sheet's content is out of process; iOS 26's has no Close
+        // button: tap outside it. The result is checked in the harness log.
+        app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.12)).tap()
+        Thread.sleep(forTimeInterval: 2)
+    }
+
     private func open(_ url: String) {
         XCUIDevice.shared.system.open(URL(string: url)!)
         let springboard = XCUIApplication(bundleIdentifier: "com.apple.springboard")
         let openButton = springboard.buttons["Open"]
         if openButton.waitForExistence(timeout: 3) { openButton.tap() }
+        // Permission prompts triggered by the control (mic, paste).
+        for button in [springboard.buttons["Allow"], app.buttons["Allow Paste"], springboard.buttons["Allow Paste"]] {
+            if button.waitForExistence(timeout: 1) { button.tap() }
+        }
     }
 
     /// Grants notification permission, posts a notification through the
