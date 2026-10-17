@@ -67,6 +67,7 @@ await p.waitForTimeout(300);
 await check("picker: commands at the leading position, bounded, 44pt rows, tabs with counts", async () => {
   await setText("/");
   await p.waitForSelector(".picker", { timeout: 3000 });
+  await p.waitForTimeout(250); // entrance animation
   const box = await p.locator(".picker").boundingBox();
   const island = await p.locator(".composer").boundingBox();
   const header = await p.locator(".chat-page .topbar").boundingBox();
@@ -369,16 +370,13 @@ if (args.has("--live")) {
   });
 
   await check("live: inline modifiers only (no send) and an invalid one keeps the text", async () => {
-    await setText("/effort bogus please");
-    await p.locator(".cbtn.send").tap();
-    await p.waitForTimeout(400);
-    // "/effort bogus" is not an inline modifier → plain text would be sent; use an invalid /model instead.
-    await setText("hello /model anthropic not-a-model");
+    // An unknown provider is rejected whatever the account's catalog allows (custom ids may be).
+    await setText("hello /model nosuchprovider some-model");
     await p.locator(".cbtn.send").tap();
     await p.waitForSelector(".composer-error", { timeout: 3000 });
     const err = await p.locator(".composer-error").textContent();
-    assert(err?.includes("Unknown model"), `error ${err}`);
-    assert((await value()) === "hello /model anthropic not-a-model", "text not kept");
+    assert(err?.includes("Unknown provider"), `error ${err}`);
+    assert((await value()) === "hello /model nosuchprovider some-model", "text not kept");
     await setText("/effort medium /effort low");
     await p.locator(".cbtn.send").tap();
     await p.waitForTimeout(800);
@@ -391,7 +389,8 @@ if (args.has("--live")) {
   await check("live: /rename, /system reader, /ping", async () => {
     await setText("/rename composer e2e renamed");
     await p.locator(".cbtn.send").tap();
-    await p.waitForFunction((id) => (window as any).__exoApp.sidebar.conversations.value.get(id)?.title === "composer e2e renamed", convId, { timeout: 10000 });
+    await p.waitForFunction((id) => (window as any).__exoApp.sidebar.conversations.value.get(id)?.title === "composer e2e renamed", convId, { timeout: 10000 })
+      .catch(async () => { throw new Error(`rename: ${await appEval<string>(p, `return JSON.stringify({ t: app.sidebar.conversations.value.get(${JSON.stringify(convId)})?.title, e: app.composer.error(${JSON.stringify(convId)}), d: app.drafts.get(${JSON.stringify(convId)}) });`)}`); });
     await setText("/system");
     await p.locator(".cbtn.send").tap();
     await p.waitForSelector(".reader-text", { timeout: 10000 });
@@ -401,7 +400,8 @@ if (args.has("--live")) {
     await ta().tap();
     await setText("/ping");
     await p.locator(".cbtn.send").tap();
-    await p.waitForFunction(() => [...document.querySelectorAll(".row-system")].some((e) => e.textContent?.includes("round trip")), null, { timeout: 10000 });
+    await p.waitForFunction(() => [...document.querySelectorAll(".row-system")].some((e) => e.textContent?.includes("round trip")), null, { timeout: 10000 })
+      .catch(async () => { throw new Error(`ping: ${await appEval<string>(p, `return JSON.stringify({ e: app.composer.error(${JSON.stringify(convId)}), rows: [...document.querySelectorAll(".row-system")].map((x) => x.textContent).slice(-3) });`)}`); });
     return "renamed, system prompt shown, ping answered";
   });
 

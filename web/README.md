@@ -84,12 +84,13 @@ App root in every build (handy in Safari Web Inspector on the phone).
 | `src/state/transcript/reducer.ts` | pure transcript reducer (daemon events + local actions) |
 | `src/state/transcripts.ts` | per-conversation `TranscriptStore` (signals, tool outputs), LRU, on-device cache |
 | `src/state/{drafts,settings,ui,updates,daemon-info,images,persist}.ts` | drafts (debounced), settings, navigation/anchors/toasts, hot-update policy, bootstrap data, `get_image` previews, storage wrapper |
-| `src/commands/registry.ts` | slash commands |
+| `src/state/{models,generation,composer,paths,prewarm}.ts` | model catalog helpers; per-chat selection + sparse draft overrides + daemon defaults (reqId-correlated); composer errors/draft notices; remote path completion cache; OpenAI prewarm |
+| `src/commands/` | `registry.ts` (slash commands), `builtin/` (model/effort/speed/defaults, conversation and info commands), `submit.ts` (the composer submission pipeline), `syntax.ts` (caret completion context, `//`, invocations, highlight spans), `slashsearch.ts` (TUI fuzzy search + shorthands), `inline.ts` (inline `/model /effort /fast /ultrafast /queue`), `macros.ts` + **generated** `macros.generated.ts` (TUI macro catalog), `queuetargets.ts`, `chrono.ts` |
 | `src/markdown/` | `render.ts` (marked + math + escaping, per-block cache), `lazy.ts` (KaTeX/hljs loaders), `highlight-langs.ts` |
 | `src/theme/` | exact Whale/Cerberus/Tonikawa palettes → CSS vars, `shell.setAppearance` |
 | `src/ui/Root.tsx`, `Pager.tsx` | three pages (settings \| sidebar \| chat) on native scroll-snap, update chip, toasts |
 | `src/ui/sidebar/` | virtualised sidebar, rows, long-press actions, pull-to-refresh |
-| `src/ui/chat/` | `ChatScreen` (header), `Transcript` (scroll/anchoring/paging), `messages.tsx` (rows, metadata line), `blocks.tsx` (block renderer registry + images), `Composer`, `toolstyle.ts` |
+| `src/ui/chat/` | `ChatScreen` (header), `Transcript` (scroll/anchoring/paging), `messages.tsx` (rows, metadata line), `blocks.tsx` (block renderer registry + images), `Composer` (+ `composer/`: `Editor`, `Picker`, `slots.ts`, reader, settings section), `generation/` (model/effort/speed inspector), `toolstyle.ts` |
 | `src/ui/settings/` | settings page + section registry |
 | `src/ui/overlay/` | sheets, action sheets, confirmations |
 | `src/ui/common/` | `TopBar` (with page rail), `VirtualList` |
@@ -145,10 +146,27 @@ registerBlockRenderer("tool_call", ({ block, ctx }) => <MyToolView block={block}
 flags and the paired tool `results`. Per-tool special cases can switch on
 `block.toolName` inside the `tool_call` renderer.
 
-**Add a slash command.** Append to `COMMANDS` in `src/commands/registry.ts` or
-call `registerCommand({ name, description, args?, needsConversation?, run(app, args) })`.
-The composer shows suggestions while typing `/…` and turns Send into Run;
-throwing from `run` shows the error and restores the draft.
+**Add a slash command.** From a module imported at startup call
+`registerCommand({ name, description, usage?, choices?, getArgs?(app), needsConversation?, isModifier?(text), rank?, run(app, args, ctx) })`
+(`src/commands/registry.ts`). `choices`/`getArgs` feed the picker's nested
+argument completion (`getArgs` returns lists keyed `"/name"`, `"/name arg"`, …);
+`ctx` gives `notice(text, { reader? })` (local transcript row, or the full
+reader), `fail(msg)`, `requireConversation()`, `requireIdle()`. Throwing shows
+the error in the composer's error label and restores the draft. Commands only
+run from an explicit Run; completion inserts text. Built-ins register with
+`{ fallback: true }`, so a feature module's plain registration replaces them
+(inheriting their completion metadata) regardless of import order. Macros come
+from the TUI: `bun run sync-protocol` regenerates `src/commands/macros.generated.ts`.
+
+**Add composer controls.** `registerComposerExtension({ id, Above?, Tray?, Leading?, IdleTrailing?, ReplaceRow?, replacesRow?, contentCount?, busy?, error?, onPaste?, discard? })`
+(`src/ui/chat/composer/slots.ts`): leading buttons ("+"), the control shown
+instead of Send while there is no content (mic), trays inside the island,
+bars above it, a row that replaces the editor while active (the editor stays
+mounted), content that enables Send, busy states, errors for the single error
+label (PAR-186 order) and "Discard unsent draft". Submission: `app.submit(text, opts)`
+→ `submitPrompt` (`src/commands/submit.ts`) takes `attachmentCount`, `imageCount`
+and an optional `deliver(convId, body, timing, images, origin)` override for
+the final send.
 
 **Add a settings section.** `registerSettingsSection({ id, title, order, Component })`
 from `src/ui/settings/sections.tsx` (built-ins use orders 10–90). Reuse
