@@ -157,8 +157,9 @@ export function Editor(props: Props) {
         else if (box.top - pad < y) y = Math.max(0, box.top - pad);
       }
       if (Math.abs(y - el.scrollTop) > 0.5) {
-        st.current.selfScroll = true;
+        const before = el.scrollTop;
         el.scrollTop = y;
+        if (el.scrollTop !== before) st.current.selfScroll = true;
         if (mirror.current) mirror.current.scrollTop = el.scrollTop;
       }
     });
@@ -219,6 +220,12 @@ export function Editor(props: Props) {
     if (!el) return;
     live.current.onText(el.value);
     paint(el.value);
+    // Typing at the end pins the end now (not a frame later); reveal() handles the rest.
+    if (el.selectionEnd === el.value.length && el.scrollHeight > el.clientHeight && !st.current.touching) {
+      const before = el.scrollTop;
+      el.scrollTop = el.scrollHeight;
+      if (el.scrollTop !== before) st.current.selfScroll = true;
+    }
     emit();
     reveal();
   };

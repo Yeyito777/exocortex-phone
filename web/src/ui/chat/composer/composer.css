@@ -231,24 +231,3 @@
 .draft-notice.error .draft-notice-text { color: var(--error); }
 .draft-notice button { width: 44px; height: 44px; flex: none; display: inline-flex; align-items: center; justify-content: center; color: color-mix(in srgb, var(--text) 55%, transparent); }
 .draft-notice button svg { width: 15px; height: 15px; }
-
-/* Full-text reader for long command results. */
-.reader-text {
-  margin: 0;
-  padding: 4px 16px 16px;
-  font-family: var(--font-mono);
-  font-size: 13px;
-  line-height: 1.5;
-  white-space: pre-wrap;
-  overflow-wrap: anywhere;
-  -webkit-user-select: text;
-  user-select: text;
-}
-.reader-actions { display: flex; gap: 8px; padding: 0 16px 8px; }
-.reader-actions button {
-  min-height: 44px;
-  padding: 0 14px;
-  border: var(--hair) solid color-mix(in srgb, var(--border) 60%, transparent);
-  font-size: 13px;
-  color: var(--accent);
-}
