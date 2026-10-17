@@ -6,7 +6,7 @@ const MIN_SHELL_BUILD = 100;
 
 function gitVersion(): { short: string; dirty: boolean } {
   try {
-    const short = execSync("git rev-parse --short HEAD", { cwd: import.meta.dirname }).toString().trim();
+    const short = execSync("git rev-parse --short=7 HEAD", { cwd: import.meta.dirname }).toString().trim();
     const dirty = execSync("git status --porcelain -- .", { cwd: import.meta.dirname }).toString().trim().length > 0;
     return { short, dirty };
   } catch {
@@ -55,7 +55,7 @@ export default defineConfig({
   },
   server: {
     host: "127.0.0.1",
-    port: 5173,
+    port: Number(process.env.EXO_VITE_PORT ?? "5173"),
     strictPort: true,
     proxy: {
       "/__bridge": { target: `ws://127.0.0.1:${process.env.EXO_BRIDGE_PORT ?? "5199"}`, ws: true },
