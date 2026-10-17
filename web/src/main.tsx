@@ -70,13 +70,25 @@ async function boot(): Promise<void> {
   (window as unknown as { __exoApp?: App }).__exoApp = app;
   installGestureTracking(app);
   installKeyboardLayout(app);
-  await app.hydrate();
+  try {
+    await app.hydrate();
+  } catch (err) {
+    // A corrupt cache must never keep the app from booting (the watchdog would roll back).
+    bridge.send("shell.log", { level: "error", message: `hydrate failed: ${err instanceof Error ? err.message : String(err)}` });
+  }
   const mount = document.getElementById("app")!;
   render(<AppContext.Provider value={app}><Root /></AppContext.Provider>, mount);
-  requestAnimationFrame(() => {
+  // After the first frame — but never depend on rAF alone: a web view launched in
+  // the background may not paint, and a missing shell.ready rolls the bundle back.
+  let started = false;
+  const ready = () => {
+    if (started) return;
+    started = true;
     bridge.send("shell.ready", { version: bridge.hello.bundle.version });
     app.start();
-  });
+  };
+  requestAnimationFrame(ready);
+  setTimeout(ready, 150);
 }
 
 boot().catch((err: unknown) => {
