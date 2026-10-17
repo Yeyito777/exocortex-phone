@@ -11,6 +11,7 @@ import type { Bridge } from "./bridge/types";
 import { App } from "./state/app";
 import { AppContext } from "./ui/context";
 import { Root } from "./ui/Root";
+import "./commands/turns";
 import "./styles/base.css";
 import "./styles/markdown.css";
 

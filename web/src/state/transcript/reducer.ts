@@ -45,6 +45,9 @@ export type TranscriptAction =
   | { type: "local_send"; text: string; startedAt: number; model?: string; images?: ImageAttachment[] }
   | { type: "local_send_failed"; startedAt: number }
   | { type: "local_send_accepted"; startedAt: number }
+  /** Replay/compaction started locally: an empty live tail (no user row) until the daemon's stream adopts it. */
+  | { type: "local_turn_start"; startedAt: number; model?: string; compaction?: boolean }
+  | { type: "local_turn_failed"; startedAt: number }
   | { type: "hydrate_cache"; state: TranscriptState }
   | { type: "reset" };
 
@@ -328,6 +331,23 @@ export function reduceTranscript(state: TranscriptState, input: TranscriptInput)
       const { optimistic: _o, ...rest } = messages[i] as UserMsg;
       messages[i] = rest as UserMsg;
       return { ...state, messages };
+    }
+    case "local_turn_start": {
+      if (state.pending) return state;
+      const pending: PendingAI = {
+        key: nextKey(state.messages, identityBase("assistant", input.startedAt, undefined)),
+        blocks: [],
+        metadata: { startedAt: input.startedAt, endedAt: null, model: input.model ?? state.model ?? "", tokens: 0 },
+        blockOffset: 0,
+        committed: [],
+        hydrated: true,
+      };
+      return { ...state, pending, retry: null, ...(input.compaction ? { compactionStartedAt: input.startedAt } : {}) };
+    }
+    case "local_turn_failed": {
+      const p = state.pending;
+      if (!p || p.metadata.startedAt !== input.startedAt || hasVisibleBlocks(p.blocks)) return state;
+      return { ...state, pending: null, compactionStartedAt: state.compactionStartedAt === input.startedAt ? null : state.compactionStartedAt };
     }
     case "hydrate_cache":
       return state.loaded ? state : { ...input.state, fromCache: true, loaded: false };

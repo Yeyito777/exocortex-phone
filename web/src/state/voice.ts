@@ -1,0 +1,491 @@
+/**
+ * Voice messages (PAR-243…250): record with the shell's `audio.*`, transcribe
+ * with the daemon's `transcribe_audio`, insert the text into the draft the
+ * recording started from.
+ *
+ * Safety rules (old app `ChatComposerVoiceRecorder.swift`):
+ * - A recording is deleted only after a non-empty transcript was inserted, or
+ *   when the user explicitly cancels/discards it. Too short, no speech, errors,
+ *   interruptions, backgrounding, leaving the chat and relaunch all keep it as
+ *   the draft's *saved recording* (Retry voice / Discard recording).
+ * - One saved recording per draft; a new one is blocked until it is resolved.
+ * - Each transcription attempt has an id, so a late result never lands in a
+ *   cancelled attempt or a different draft (PAR-250).
+ *
+ * The shell has no pause: pause stops the native segment and resume starts a
+ * new one; segments are joined (util/wav.ts) before upload. The shell keeps
+ * the screen awake while it records and restores the idle timer itself
+ * (PAR-245). Saved recordings are tracked under `voice/<draftId>` and
+ * cross-checked against `audio.list` on launch.
+ */
+import { batch, signal, type Signal } from "@preact/signals";
+import type { Recording } from "../bridge/types";
+import { RequestTimeoutError } from "../daemon/client";
+import type { TranscriptionResultEvent } from "../daemon/types";
+import { base64ToBytes, bytesToBase64, concatWav, wavDataBytes } from "../util/wav";
+import type { App } from "./app";
+import { keySegment } from "./persist";
+
+export type VoicePhase = "idle" | "permission" | "recording" | "paused" | "transcribing";
+
+export const MAX_RECORDING_MS = 5 * 60_000;
+export const TRANSCRIBE_TIMEOUT_MS = 90_000;
+/** 16 kHz mono 16-bit: 150 ms of audio. */
+const MIN_PCM_BYTES = 4_800;
+export const WAVEFORM_SAMPLES = 36;
+
+export const VOICE_TEXT = {
+  permission: "Microphone access is required for voice transcription.",
+  saved: "A saved voice recording is available to retry.",
+  blocked: "Retry or discard the saved recording before recording another.",
+  limit: "Five-minute recording limit reached. Your recording is saved for transcription.",
+  interrupted: "Recording saved after interruption. Retry transcription or discard it.",
+  tooShort: "The recording was too short to transcribe.",
+  noSpeech: "No speech was detected in the recording.",
+  timeout: "Voice transcription took too long. Try again.",
+  couldNotStart: "The microphone recording could not start.",
+  offline: "Connect to Exocortex to transcribe voice.",
+  busy: "Another recording is in progress.",
+} as const;
+
+interface LiveSession {
+  draftId: string;
+  phase: "permission" | "recording" | "paused";
+  /** Finished native segments, in order. */
+  segments: Recording[];
+  /** Native recording in progress. */
+  current: string | null;
+  /** Wall clock when `current` started (fallback when no level events arrive). */
+  currentStartedAt: number;
+  attempt: number;
+}
+
+export interface SavedVoice {
+  v: 1;
+  draftId: string;
+  segments: Recording[];
+  /** A native recording that was in progress when this was written (crash safety). */
+  current?: string;
+  updatedAt: number;
+}
+
+export class VoiceStore {
+  readonly live = signal<LiveSession | null>(null);
+  /** Mic level history for the waveform (0…1, newest last). */
+  readonly samples = signal<readonly number[]>(new Array(WAVEFORM_SAMPLES).fill(0));
+  /** Recorded time across segments, ms. */
+  readonly elapsedMs = signal(0);
+  readonly saved = signal<ReadonlyMap<string, SavedVoice>>(new Map());
+  /** Running transcriptions: draftId → attempt id. */
+  readonly jobs = signal<ReadonlyMap<string, number>>(new Map());
+  /** Bumped with the draft id after a transcript is inserted (the composer refocuses). */
+  readonly inserted = signal<{ draftId: string; seq: number } | null>(null);
+  private readonly errors = new Map<string, Signal<string | null>>();
+  private attemptSeq = 0;
+  private ticker: ReturnType<typeof setInterval> | null = null;
+  private lastLevelAt = 0;
+  private stopping: Promise<void> | null = null;
+
+  constructor(private readonly app: App) {}
+
+  // ── queries ───────────────────────────────────────────────────────
+
+  phaseFor(draftId: string): VoicePhase {
+    const live = this.live.value;
+    if (live?.draftId === draftId) return live.phase;
+    return this.jobs.value.has(draftId) ? "transcribing" : "idle";
+  }
+
+  savedFor(draftId: string): SavedVoice | undefined {
+    return this.saved.value.get(draftId);
+  }
+
+  errorFor(draftId: string): Signal<string | null> {
+    let s = this.errors.get(draftId);
+    if (!s) this.errors.set(draftId, (s = signal<string | null>(null)));
+    return s;
+  }
+
+  /** Recording, paused or waiting for permission anywhere. */
+  get busy(): boolean {
+    return this.live.peek() !== null;
+  }
+
+  // ── lifecycle ─────────────────────────────────────────────────────
+
+  /** Restore saved recordings, dropping references the shell no longer has. */
+  async load(): Promise<void> {
+    const persist = this.app.persist;
+    const keys = await persist.list("voice/");
+    const values = await persist.getManyJSON(keys);
+    let present: Map<string, Recording> | null = null;
+    try {
+      const res = await this.app.bridge.call("audio.list");
+      present = new Map(res.recordings.map((r) => [r.recordingId, r]));
+    } catch { /* keep everything we know about */ }
+    const out = new Map(this.saved.peek());
+    for (const value of Object.values(values)) {
+      const sv = value as Partial<SavedVoice>;
+      if (sv?.v !== 1 || typeof sv.draftId !== "string" || !Array.isArray(sv.segments)) continue;
+      if (out.has(sv.draftId) || this.live.peek()?.draftId === sv.draftId) continue;
+      let segments = sv.segments;
+      if (sv.current) segments = [...segments, { recordingId: sv.current, mimeType: "audio/wav", durationMs: 0, sizeBytes: 0, createdAt: sv.updatedAt ?? Date.now() }];
+      if (present) segments = segments.filter((s) => present!.has(s.recordingId)).map((s) => present!.get(s.recordingId)!);
+      if (!segments.length) {
+        void persist.remove(this.key(sv.draftId));
+        continue;
+      }
+      const restored: SavedVoice = { v: 1, draftId: sv.draftId, segments, updatedAt: sv.updatedAt ?? Date.now() };
+      out.set(sv.draftId, restored);
+      if (restored.segments !== sv.segments || sv.current) void persist.setJSON(this.key(sv.draftId), restored);
+    }
+    this.saved.value = out;
+  }
+
+  private key(draftId: string): string {
+    return `voice/${keySegment(draftId)}`;
+  }
+
+  private writeSaved(draftId: string, sv: SavedVoice | null): void {
+    const map = new Map(this.saved.peek());
+    if (sv) map.set(draftId, sv);
+    else map.delete(draftId);
+    this.saved.value = map;
+    // Written at once (not debounced): this is the only record of the audio.
+    if (sv) void this.app.persist.setJSON(this.key(draftId), sv);
+    else void this.app.persist.remove(this.key(draftId));
+  }
+
+  private persistLive(): void {
+    const live = this.live.peek();
+    if (!live) return;
+    if (!live.segments.length && !live.current) return;
+    const sv: SavedVoice = { v: 1, draftId: live.draftId, segments: live.segments, ...(live.current ? { current: live.current } : {}), updatedAt: Date.now() };
+    // Kept out of `saved` while live (the strip shows instead of the retry banner).
+    void this.app.persist.setJSON(this.key(live.draftId), sv);
+  }
+
+  // ── recording ─────────────────────────────────────────────────────
+
+  async start(draftId: string): Promise<void> {
+    const err = this.errorFor(draftId);
+    if (this.live.peek()) {
+      if (this.live.peek()!.draftId !== draftId) err.value = VOICE_TEXT.busy;
+      return;
+    }
+    if (this.jobs.peek().has(draftId)) return;
+    if (this.saved.peek().has(draftId)) {
+      err.value = VOICE_TEXT.blocked;
+      this.app.notifyHaptic("warning");
+      return;
+    }
+    err.value = null;
+    this.dismissKeyboard();
+    const attempt = ++this.attemptSeq;
+    this.live.value = { draftId, phase: "permission", segments: [], current: null, currentStartedAt: 0, attempt };
+    let granted = false;
+    try {
+      const res = await this.app.bridge.call("audio.permission", { request: true });
+      granted = res.status === "granted";
+    } catch { /* treated as denied */ }
+    if (this.live.peek()?.attempt !== attempt) return;
+    if (!granted) {
+      this.live.value = null;
+      err.value = VOICE_TEXT.permission;
+      return;
+    }
+    await this.startSegment(attempt);
+  }
+
+  private async startSegment(attempt: number): Promise<void> {
+    let recordingId: string;
+    try {
+      recordingId = (await this.app.bridge.call("audio.start")).recordingId;
+    } catch (e) {
+      const live = this.live.peek();
+      if (live?.attempt !== attempt) return;
+      const draftId = live.draftId;
+      if (live.segments.length) this.toSaved(live, null);
+      else this.live.value = null;
+      this.errorFor(draftId).value = /denied/.test(String(e)) ? VOICE_TEXT.permission : VOICE_TEXT.couldNotStart;
+      this.stopTicker();
+      return;
+    }
+    const live = this.live.peek();
+    if (live?.attempt !== attempt) {
+      // Cancelled or suspended while starting: keep what the shell recorded.
+      void this.app.bridge.call("audio.stop").then((r) => this.adoptOrphan(r), () => {});
+      return;
+    }
+    batch(() => {
+      this.live.value = { ...live, phase: "recording", current: recordingId, currentStartedAt: Date.now() };
+      if (!live.segments.length) {
+        this.samples.value = new Array(WAVEFORM_SAMPLES).fill(0);
+        this.elapsedMs.value = 0;
+      }
+    });
+    this.persistLive();
+    this.app.haptic("medium");
+    this.startTicker();
+  }
+
+  /** A segment the shell finished after we stopped caring (e.g. cancel raced start): delete it. */
+  private adoptOrphan(r: Recording): void {
+    void this.app.bridge.call("audio.delete", { recordingId: r.recordingId }).catch(() => {});
+  }
+
+  private baseMs(live: LiveSession): number {
+    return live.segments.reduce((n, s) => n + (s.durationMs || 0), 0);
+  }
+
+  private startTicker(): void {
+    this.stopTicker();
+    this.lastLevelAt = 0;
+    this.ticker = setInterval(() => {
+      const live = this.live.peek();
+      if (!live || live.phase !== "recording") return;
+      const now = Date.now();
+      // Without level events (older shell), still advance the timer and decay the wave.
+      if (now - this.lastLevelAt > 300) {
+        this.elapsedMs.value = this.baseMs(live) + (now - live.currentStartedAt);
+        this.pushLevel(0);
+      }
+      if (this.elapsedMs.peek() >= MAX_RECORDING_MS) void this.suspend(VOICE_TEXT.limit);
+    }, 100);
+  }
+
+  private stopTicker(): void {
+    if (this.ticker) clearInterval(this.ticker);
+    this.ticker = null;
+  }
+
+  private pushLevel(level: number): void {
+    const next = this.samples.peek().slice(1);
+    next.push(Math.max(0, Math.min(1, level)));
+    this.samples.value = next;
+  }
+
+  /** `audio.level` from the shell (~20 Hz). */
+  onLevel(e: { level: number; recordingId?: string; elapsedMs?: number }): void {
+    const live = this.live.peek();
+    if (!live || live.phase !== "recording" || (e.recordingId && e.recordingId !== live.current)) return;
+    this.lastLevelAt = Date.now();
+    batch(() => {
+      this.pushLevel(e.level);
+      this.elapsedMs.value = this.baseMs(live) + (e.elapsedMs ?? Date.now() - live.currentStartedAt);
+    });
+    if (this.elapsedMs.peek() >= MAX_RECORDING_MS) void this.suspend(VOICE_TEXT.limit);
+  }
+
+  /** `audio.interrupted`: the shell stopped the recording and kept it. */
+  async onInterrupted(e: { recordingId: string; reason?: string }): Promise<void> {
+    const live = this.live.peek();
+    if (!live || live.current !== e.recordingId) return;
+    this.stopTicker();
+    let rec: Recording | undefined;
+    try {
+      rec = (await this.app.bridge.call("audio.list")).recordings.find((r) => r.recordingId === e.recordingId);
+    } catch { /* fall back below */ }
+    const cur = this.live.peek();
+    if (!cur || cur.current !== e.recordingId) return;
+    this.toSaved(cur, rec ?? { recordingId: e.recordingId, mimeType: "audio/wav", durationMs: Date.now() - cur.currentStartedAt, sizeBytes: 0, createdAt: cur.currentStartedAt });
+    this.errorFor(cur.draftId).value = e.reason === "limit" ? VOICE_TEXT.limit : VOICE_TEXT.interrupted;
+    this.app.notifyHaptic("warning");
+  }
+
+  /** End the live session, keeping its audio as the draft's saved recording. */
+  private toSaved(live: LiveSession, last: Recording | null): void {
+    const segments = last ? [...live.segments, last] : live.segments;
+    batch(() => {
+      this.live.value = null;
+      this.writeSaved(live.draftId, segments.length ? { v: 1, draftId: live.draftId, segments, updatedAt: Date.now() } : null);
+    });
+  }
+
+  private async stopCurrent(live: LiveSession): Promise<Recording | null> {
+    if (!live.current) return null;
+    try {
+      return await this.app.bridge.call("audio.stop");
+    } catch {
+      // Already stopped by the system: find it among the preserved recordings.
+      try {
+        return (await this.app.bridge.call("audio.list")).recordings.find((r) => r.recordingId === live.current) ?? null;
+      } catch {
+        return null;
+      }
+    }
+  }
+
+  async pause(): Promise<void> {
+    const live = this.live.peek();
+    if (!live || live.phase !== "recording") return;
+    this.stopTicker();
+    const rec = await this.stopCurrent(live);
+    const cur = this.live.peek();
+    if (cur?.attempt !== live.attempt) return;
+    this.live.value = { ...cur, phase: "paused", current: null, segments: rec ? [...cur.segments, rec] : cur.segments };
+    this.pushLevel(0);
+    this.persistLive();
+    this.app.haptic("light");
+  }
+
+  async resume(): Promise<void> {
+    const live = this.live.peek();
+    if (!live || live.phase !== "paused") return;
+    if (this.elapsedMs.peek() >= MAX_RECORDING_MS) {
+      this.errorFor(live.draftId).value = VOICE_TEXT.limit;
+      return;
+    }
+    this.live.value = { ...live, phase: "recording", currentStartedAt: Date.now() };
+    await this.startSegment(live.attempt);
+  }
+
+  /**
+   * Stop the live recording and keep it as the saved recording (leaving the
+   * chat, backgrounding, the limit). Transcriptions already running continue
+   * and still land in their draft.
+   */
+  suspend(message?: string): Promise<void> {
+    if (this.stopping) return this.stopping;
+    const live = this.live.peek();
+    if (!live) return Promise.resolve();
+    this.stopTicker();
+    if (live.phase === "permission") {
+      this.live.value = null;
+      return Promise.resolve();
+    }
+    this.stopping = (async () => {
+      const rec = live.phase === "recording" ? await this.stopCurrent(live) : null;
+      const cur = this.live.peek();
+      if (cur?.attempt === live.attempt) {
+        this.toSaved(cur, rec);
+        if (message) this.errorFor(cur.draftId).value = message;
+      }
+    })().finally(() => { this.stopping = null; });
+    return this.stopping;
+  }
+
+  /** ✕ while recording/paused: discard this recording. While transcribing: stop waiting, keep the audio. */
+  async cancel(draftId: string): Promise<void> {
+    const live = this.live.peek();
+    if (live?.draftId === draftId) {
+      this.stopTicker();
+      this.live.value = null;
+      if (live.current) await this.app.bridge.call("audio.cancel").catch(() => {});
+      for (const s of live.segments) void this.app.bridge.call("audio.delete", { recordingId: s.recordingId }).catch(() => {});
+      // The in-progress segment may already exist natively (cancel only discards the live one).
+      if (live.current) void this.app.bridge.call("audio.delete", { recordingId: live.current }).catch(() => {});
+      this.writeSaved(draftId, null);
+      batch(() => {
+        this.errorFor(draftId).value = null;
+        this.elapsedMs.value = 0;
+        this.samples.value = new Array(WAVEFORM_SAMPLES).fill(0);
+      });
+      this.app.haptic("light");
+      return;
+    }
+    if (this.jobs.peek().has(draftId)) {
+      const jobs = new Map(this.jobs.peek());
+      jobs.delete(draftId);
+      this.jobs.value = jobs;
+      if (this.saved.peek().has(draftId)) this.errorFor(draftId).value = VOICE_TEXT.saved;
+    }
+  }
+
+  /** Discard the draft's saved recording (explicit user action). */
+  discard(draftId: string): void {
+    const sv = this.saved.peek().get(draftId);
+    if (!sv || this.jobs.peek().has(draftId)) return;
+    for (const s of sv.segments) void this.app.bridge.call("audio.delete", { recordingId: s.recordingId }).catch(() => {});
+    this.writeSaved(draftId, null);
+    this.errorFor(draftId).value = null;
+    this.app.haptic("light");
+  }
+
+  // ── transcription ────────────────────────────────────────────────
+
+  /** ✓ finish (live) or Retry voice (saved): transcribe into `draftId`. */
+  async finish(draftId: string): Promise<void> {
+    const live = this.live.peek();
+    if (live?.draftId === draftId && live.phase !== "permission") {
+      this.stopTicker();
+      const rec = live.phase === "recording" ? await this.stopCurrent(live) : null;
+      const cur = this.live.peek();
+      if (cur?.attempt !== live.attempt) return;
+      this.toSaved(cur, rec);
+      this.app.haptic("light");
+    }
+    const sv = this.saved.peek().get(draftId);
+    if (!sv || this.jobs.peek().has(draftId)) return;
+    const err = this.errorFor(draftId);
+    err.value = null;
+    const attempt = ++this.attemptSeq;
+    this.jobs.value = new Map(this.jobs.peek()).set(draftId, attempt);
+    const current = () => this.jobs.peek().get(draftId) === attempt;
+    const fail = (message: string) => {
+      if (!current()) return;
+      const jobs = new Map(this.jobs.peek());
+      jobs.delete(draftId);
+      batch(() => {
+        this.jobs.value = jobs;
+        err.value = message;
+      });
+      this.app.notifyHaptic("error");
+    };
+    try {
+      if (this.app.client.status.peek() !== "ready") await this.app.client.waitForReady(10_000).catch(() => { throw new Error(VOICE_TEXT.offline); });
+      const parts: Uint8Array[] = [];
+      let mimeType = sv.segments[0]?.mimeType || "audio/wav";
+      for (const s of sv.segments) {
+        const r = await this.app.bridge.call("audio.read", { recordingId: s.recordingId });
+        parts.push(base64ToBytes(r.base64));
+        mimeType = r.mimeType || mimeType;
+      }
+      if (!current()) return;
+      const audio = concatWav(parts);
+      if (!audio) throw new Error("The recording segments could not be joined. Retry or discard it.");
+      if (/wav/.test(mimeType) && wavDataBytes(audio) < MIN_PCM_BYTES) throw new Error(VOICE_TEXT.tooShort);
+      const res = await this.app.client.request<TranscriptionResultEvent>(
+        { type: "transcribe_audio", audioBase64: bytesToBase64(audio), mimeType: parts.length > 1 ? "audio/wav" : mimeType },
+        { timeoutMs: TRANSCRIBE_TIMEOUT_MS, accept: (e) => e.type === "transcription_result" },
+      );
+      if (!current()) return;
+      const text = res.text.trim();
+      if (!text) throw new Error(VOICE_TEXT.noSpeech);
+      // Success: the text goes into the originating draft, then the audio may go.
+      this.insert(draftId, text);
+      const jobs = new Map(this.jobs.peek());
+      jobs.delete(draftId);
+      batch(() => {
+        this.jobs.value = jobs;
+        this.writeSaved(draftId, null);
+        this.elapsedMs.value = 0;
+        this.samples.value = new Array(WAVEFORM_SAMPLES).fill(0);
+        this.inserted.value = { draftId, seq: (this.inserted.peek()?.seq ?? 0) + 1 };
+      });
+      for (const s of sv.segments) void this.app.bridge.call("audio.delete", { recordingId: s.recordingId }).catch(() => {});
+      this.app.notifyHaptic("success");
+    } catch (e) {
+      fail(e instanceof RequestTimeoutError ? VOICE_TEXT.timeout : e instanceof Error ? e.message : String(e));
+    }
+  }
+
+  /** Insert transcript text into a draft with a separating space when needed. */
+  insert(draftId: string, text: string): void {
+    const cleaned = text.trim();
+    if (!cleaned) return;
+    const cur = this.app.drafts.get(draftId);
+    const next = !cur ? cleaned : /\s$/.test(cur) ? cur + cleaned : `${cur} ${cleaned}`;
+    this.app.drafts.set(draftId, next);
+  }
+
+  private dismissKeyboard(): void {
+    const el = document.activeElement;
+    if (el instanceof HTMLElement) el.blur();
+    this.app.bridge.send("keyboard.dismiss");
+  }
+
+  dispose(): void {
+    this.stopTicker();
+  }
+}
