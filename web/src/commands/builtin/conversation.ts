@@ -8,7 +8,8 @@ import type { ChronoResultEvent, ConversationCreatedEvent, GoalUpdatedEvent, Sys
 import type { App } from "../../state/app";
 import { newConversationId } from "../../util/id";
 import { chronoShortId } from "../../daemon/protocol/chrono";
-import { CHRONO_USAGE, formatChronoResult, parseChronoArgs, parseGoalDuration } from "../chrono";
+import { CHRONO_USAGE, chronoCommand, formatChronoResult, parseChronoArgs } from "../../state/ops/chrono";
+import { parseGoalDuration } from "../../state/ops/time";
 import { expandMacros } from "../macros";
 import { queueTargetItems } from "../queuetargets";
 import { registerCommand, type CommandContext, type SlashCommand } from "../registry";
@@ -278,29 +279,12 @@ fallback({
     const req = parsed as Exclude<typeof parsed, { error: string }>;
     if (!ctx.convId) ctx.fail("Open a conversation before using /chrono: scheduled messages are sent to it.");
     const convId = ctx.convId!;
-    const tz = Intl.DateTimeFormat().resolvedOptions().timeZone;
-    const cmd = req.action === "create"
-      ? {
-        type: "chrono" as const, convId, action: "create" as const, at: isoWithOffset(req.at), timezone: tz,
-        ...(req.repeat ? { repeat: req.repeat } : {}),
-        ...(req.message !== undefined ? { message: expandMacros(req.message, app.daemon.macroEnvironment.value) } : {}),
-        ...(req.command !== undefined ? { command: req.command } : {}),
-      }
-      : req.action === "cancel"
-        ? { type: "chrono" as const, convId, action: "cancel" as const, scheduleId: req.scheduleId }
-        : { type: "chrono" as const, convId, action: "list" as const };
+    if (req.action === "create" && req.message !== undefined) req.message = expandMacros(req.message, app.daemon.macroEnvironment.value);
+    const cmd = chronoCommand(convId, req);
     const e = await app.client.request<ChronoResultEvent>(cmd, { accept: (x) => x.type === "chrono_result" });
     ctx.notice(formatChronoResult(e));
   },
 });
-
-/** ISO-8601 with the phone's explicit UTC offset (the daemon requires an offset). */
-function isoWithOffset(ms: number): string {
-  const d = new Date(ms);
-  const off = -d.getTimezoneOffset();
-  const pad = (n: number, w = 2) => String(Math.trunc(Math.abs(n))).padStart(w, "0");
-  return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}T${pad(d.getHours())}:${pad(d.getMinutes())}:${pad(d.getSeconds())}${off >= 0 ? "+" : "-"}${pad(off / 60)}:${pad(off % 60)}`;
-}
 
 fallback({
   name: "queue",

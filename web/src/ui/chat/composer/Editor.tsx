@@ -145,12 +145,17 @@ export function Editor(props: Props) {
       if (st.current.touching || performance.now() - st.current.lastUserScroll < USER_SCROLL_GRACE_MS) return;
       if (el.scrollHeight <= el.clientHeight + 1) return;
       if (mirror.current) mirror.current.scrollTop = el.scrollTop;
-      const box = caretBox();
-      if (!box) return;
-      const pad = 9;
       let y = el.scrollTop;
-      if (box.bottom + pad > y + el.clientHeight) y = box.bottom + pad - el.clientHeight;
-      else if (box.top - pad < y) y = Math.max(0, box.top - pad);
+      if (el.selectionEnd === el.value.length) {
+        // Typing at the end: pinned to the end, padding included.
+        y = el.scrollHeight - el.clientHeight;
+      } else {
+        const box = caretBox();
+        if (!box) return;
+        const pad = 9;
+        if (box.bottom + pad > y + el.clientHeight) y = box.bottom + pad - el.clientHeight;
+        else if (box.top - pad < y) y = Math.max(0, box.top - pad);
+      }
       if (Math.abs(y - el.scrollTop) > 0.5) {
         st.current.selfScroll = true;
         el.scrollTop = y;

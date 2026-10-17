@@ -4,10 +4,12 @@
  * or a 📁 folder; absent means global idle.
  */
 import type { ConversationSummary, FolderSummary, QueueWaitTarget } from "../daemon/types";
+import { parseDurationMs } from "../state/ops/time";
 import type { CompletionItem } from "./macros";
 
+export { parseDurationMs };
+
 const FOLDER_ICON = "📁";
-const MAX_DATE_MS = 8_640_000_000_000_000;
 
 export interface QueueTargetSource {
   conversations: ReadonlyMap<string, ConversationSummary>;
@@ -15,27 +17,6 @@ export interface QueueTargetSource {
 }
 
 interface Candidate { completionName: string; label: string; aliases: string[]; desc: string; waitTarget: QueueWaitTarget }
-
-/** shared/src/duration.ts `parseDurationMs`. */
-export function parseDurationMs(value: unknown): number | null {
-  if (typeof value !== "string") return null;
-  const d = value.trim();
-  if (!d) return null;
-  const re = /\s*(\d+(?:\.\d+)?)\s*(ms|s|m|h|d)/iy;
-  let total = 0;
-  let offset = 0;
-  while (offset < d.length) {
-    re.lastIndex = offset;
-    const m = re.exec(d);
-    if (!m) return null;
-    const unit = m[2]!.toLowerCase();
-    total += Number(m[1]) * (unit === "ms" ? 1 : unit === "s" ? 1e3 : unit === "m" ? 6e4 : unit === "h" ? 3.6e6 : 8.64e7);
-    if (!Number.isFinite(total)) return null;
-    offset = re.lastIndex;
-  }
-  const r = Math.round(total);
-  return Number.isSafeInteger(r) && r > 0 && r <= MAX_DATE_MS - Date.now() ? r : null;
-}
 
 export function folderPath(folders: ReadonlyMap<string, FolderSummary>, id: string | null | undefined): string {
   const names: string[] = [];

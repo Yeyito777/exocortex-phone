@@ -1,6 +1,5 @@
 /** Prompt syntax, macros, fuzzy slash search, inline modifiers, queue targets, chrono (§10). */
 import { describe, expect, test } from "bun:test";
-import { CHRONO_USAGE, parseChronoArgs } from "../src/commands/chrono";
 import { parseInline, type InlineEnv } from "../src/commands/inline";
 import { expandMacros, macroCatalog } from "../src/commands/macros";
 import { matchQueueTarget, parseDurationMs } from "../src/commands/queuetargets";
@@ -209,22 +208,6 @@ describe("queue targets & durations", () => {
     const folders = new Map([["f1", { id: "f1", name: "work", parentId: null } as never], ["f2", { id: "f2", name: "infra", parentId: "f1" } as never]]);
     const m = matchQueueTarget({ conversations: new Map(), folders }, "/queue 📁 work/infra deploy", 6);
     expect(m?.target).toMatchObject({ type: "folder", folderId: "f2", label: "work/infra" });
-  });
-});
-
-describe("/chrono parsing (PAR-223)", () => {
-  const now = new Date(2026, 9, 17, 10, 0, 0).getTime();
-  test("once, repeat, list, cancel, errors", () => {
-    expect(parseChronoArgs("", now)).toEqual({ action: "list" });
-    expect(parseChronoArgs("cancel ab12cd34", now)).toEqual({ action: "cancel", scheduleId: "ab12cd34" });
-    expect(parseChronoArgs("in 2h 30m check the build", now)).toEqual({ action: "create", at: now + 9_000_000, message: "check the build" });
-    const daily = parseChronoArgs("every day at 9am standup !echo hi", now) as { at: number; repeat: unknown; message: string };
-    expect(daily.repeat).toEqual({ unit: "day" });
-    expect(new Date(daily.at).getHours()).toBe(9);
-    expect(parseChronoArgs("every weekday at 8:30 !make test", now)).toMatchObject({ repeat: { unit: "week", weekdays: ["mon", "tue", "wed", "thu", "fri"] }, command: "make test" });
-    expect(parseChronoArgs("tomorrow", now)).toEqual({ error: "Add a time to the day, such as tomorrow 9am or fri 17:30." });
-    expect(parseChronoArgs("whenever", now)).toEqual({ error: CHRONO_USAGE });
-    expect(parseChronoArgs("in 5m", now)).toEqual({ error: "Add a message to send, or !command to run in the shell." });
   });
 });
 

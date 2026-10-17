@@ -14,7 +14,7 @@ Branch `feat/composer`. Evidence: `bun test` (`test/commands.test.ts`, `test/com
 | PAR-185 | done | Failed send/queue/new chat restores the typed (unexpanded) text into the originating draft (`\n` first if it changed) and shows the error there (`App.failSend`). Test: "macros expand … failed send restores". |
 | PAR-186 | done | Single error label above the island, animated in. Order: composer error, then extension errors (attachments, voice). The picker is anchored above it (e2e asserts no overlap). |
 | PAR-187 | done | Stop in the error colour with a spinner while stopping; no longer needs `ready`. |
-| PAR-188 | done | 500ms debounce, pagehide/background flush. An unreadable store is never overwritten: edits stay in memory and merge on Retry (Settings → "New chats & drafts"). Typing before load is merged after the saved text. Test: "protected drafts". |
+| PAR-188 | done | Main's protected `DraftStore` (P0 pass, kept in the merge): 500ms debounce, pagehide/background flush, an unreadable store is never overwritten, Retry in Settings → Drafts. Draft model overrides use the same `draft.<folder|root>` storage ids (`draftcfg/…`). |
 | PAR-189 | done | Send/command failures restore into and label their origin draft (`SendOrigin`); toast only if the user is elsewhere. |
 | PAR-190 | done | Header "…" → "Discard unsent draft" with confirmation. Disabled while submitting or when empty; extensions clear their part via `discard`. |
 | PAR-191 | done | 12 MB text budget in the composer. The attachments part is media's (`opts.deliver`). |
@@ -47,16 +47,16 @@ Branch `feat/composer`. Evidence: `bun test` (`test/commands.test.ts`, `test/com
 | PAR-218 | done | /rename keeps the mark prefix, optimistic with rollback; empty title runs generate_title. e2e --live. |
 | PAR-219/220 | done | /replay, /compact (fallback registrations; media's own replace them). `/compact /queue …` defers via queue_message `command`. |
 | PAR-221 | done | /trim with help text and guards. |
-| PAR-222 | done | /goal incl. max-time and removed-flag errors; without a chat, creates one with goalObjective. Fallback (ops' /goal replaces it, keeping the picker args). |
-| PAR-223 | done | /chrono parse (TUI port) + chrono_result notices; ops' /chrono replaces it. |
-| PAR-224 | partial | /btw is ops' (registered on feat/ops); not on this branch. |
+| PAR-222 | done | /goal: ops' registration (merged) replaces my fallback, keeping my picker args (pause/resume/complete/clear/max-time). Mine also creates a chat via goalObjective when none is open. |
+| PAR-223 | done | /chrono: ops' registration (merged) with my list/cancel <id>/every completion. A TUI parse port is also kept in commands/chrono.ts. |
+| PAR-224 | done (ops) | /btw comes from ops (merged from main); not registered here. |
 | PAR-225 | done | /instructions show/set/clear; without a chat, creates one first. |
 | PAR-226 | done | /system → get_system_prompt → reader. e2e --live. |
 | PAR-227 | done | Bare /queue shows usage; inline /queue [target] → global-idle queue_message (conversation, 📁 folder or delay). Tests. |
 | PAR-228 | done | /usage summary; /usage reset → consume_usage_reset (never run against the real daemon). |
-| PAR-229 | partial | /accounts opens Settings (ops' Accounts screen). /account, /login, /logout: "not supported on phone yet" (P2). |
-| PAR-230 | no | P2; ops' /tokens covers it on feat/ops. |
-| PAR-231 | partial | /time, /convo done. /diagnostics and /hide (P2) are not here (ops has /hide). |
+| PAR-229 | done / P2 no | /accounts: ops' Accounts screen (mine is a fallback). /account, /login, /logout reply "not supported on phone yet" (P2). |
+| PAR-230 | done (ops) | /tokens from ops. |
+| PAR-231 | partial | /time and /convo here, /hide from ops. /diagnostics (P2) not done. |
 | PAR-232 | done | /theme show/set. |
 | PAR-233 | done | /stop; /ping shows the daemon round trip; `/ping notif|off` maps to finish notifications. |
 | PAR-234 | no | P2 /proxy. |
