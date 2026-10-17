@@ -6,8 +6,8 @@ const MIN_SHELL_BUILD = 100;
 
 function gitVersion(): { short: string; dirty: boolean } {
   try {
-    const short = execSync("git rev-parse --short HEAD", { cwd: __dirname }).toString().trim();
-    const dirty = execSync("git status --porcelain -- .", { cwd: __dirname }).toString().trim().length > 0;
+    const short = execSync("git rev-parse --short HEAD", { cwd: import.meta.dirname }).toString().trim();
+    const dirty = execSync("git status --porcelain -- .", { cwd: import.meta.dirname }).toString().trim().length > 0;
     return { short, dirty };
   } catch {
     return { short: "nogit", dirty: false };

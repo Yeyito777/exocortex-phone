@@ -139,7 +139,8 @@ if (args.has("--live") && testConv) {
     await p.locator(".composer textarea").fill(args.has("--reconnect") ? "Count from 1 to 1200, one number per line, nothing else." : "In 3 short sentences, what do whales eat? Use **bold** once.");
     await p.locator(".cbtn.send").click();
     await p.waitForSelector(".row-assistant.live", { timeout: 30000 });
-    await p.waitForSelector(".row-assistant.live .blk-text", { timeout: 60000 });
+    // Short replies can finish within a frame or two: either catch it live or completed.
+    await p.waitForFunction((n0) => !!document.querySelector(".row-assistant.live .blk-text") || document.querySelectorAll(".row-assistant:not(.live)").length > n0, n0, { timeout: 60000 });
     await s.shot("e2e-04-streaming");
     if (args.has("--reconnect")) {
       await fetch(new URL("/__dev/drop", BASE_URL), { method: "POST" });
@@ -154,6 +155,31 @@ if (args.has("--live") && testConv) {
     assert(n1 > n0, "no new assistant message");
     assert(lag.over50 <= 1, `main thread blocked >50 ms ${lag.over50} times (worst ${lag.worst} ms)`);
     return `streamed + completed${args.has("--reconnect") ? " across an SSH drop" : ""}; main-thread lag worst ${lag.worst} ms, p99 ${lag.p99} ms`;
+  });
+}
+
+if (args.has("--live")) {
+  await check("new chat from the phone-app-test folder row", async () => {
+    const folderId = loadTestState().folderId;
+    assert(folderId, "no phone-app-test folder recorded");
+    // Cheapest/fastest model for live tests (AGENTS.md), via the new-chat model selection.
+    await appEval(p, `app.ui.newChatModel.value = ${JSON.stringify(TEST_MODEL)}; app.setPage("sidebar"); app.sidebar.search.value = "";`);
+    await p.waitForTimeout(700);
+    await p.locator(`.sb-folder:has-text("phone-app-test") .sb-folder-new`).click();
+    await p.waitForTimeout(700);
+    await p.locator(".composer textarea").fill("Reply with exactly: pong");
+    await p.locator(".cbtn.send").click();
+    const id = await p.waitForFunction(() => (window as any).__exoApp.ui.openConvId.value, null, { timeout: 5000 }).then((h) => h.jsonValue() as Promise<string>);
+    const st = loadTestState();
+    saveTestState({ ...st, conversations: [...st.conversations, id] }); // for cleanup
+    await p.waitForSelector(".row-assistant:not(.live)", { timeout: 60000 });
+    const sum = await appEval<{ folderId: string; title: string }>(p, `return app.sidebar.conversations.value.get(${JSON.stringify(id)});`);
+    await appEval(p, `app.setPage("sidebar");`);
+    await p.waitForTimeout(800);
+    await s.shot("e2e-05b-new-chat-sidebar");
+    assert(sum.folderId === folderId, `created in ${sum.folderId}`);
+    assert((sum as { model?: string }).model === TEST_MODEL.model, `created with ${(sum as { model?: string }).model}`);
+    return `created ${id} in the folder, title "${sum.title}"`;
   });
 }
 
@@ -194,7 +220,7 @@ await check("settings + themes render", async () => {
   return "3 themes applied";
 });
 
-const errors = s.logs.filter((l) => l.startsWith("[pageerror]") || (l.startsWith("[error]") && !l.includes("interactive-widget")));
+const errors = s.logs.filter((l) => (l.startsWith("[pageerror]") || l.startsWith("[error]")) && !l.includes("interactive-widget") && !l.includes("ResizeObserver loop"));
 await check("no page errors", async () => {
   assert(errors.length === 0, errors.slice(0, 3).join(" | "));
   return "clean console";

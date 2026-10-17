@@ -20,7 +20,11 @@ function installErrorForwarding(bridge: Bridge): void {
     if (sent++ > 50) return; // never flood the report log
     bridge.send("shell.log", { level: "error", message, ...(data !== undefined ? { data } : {}) });
   };
-  window.addEventListener("error", (e: ErrorEvent) => forward(`js error: ${e.message}`, { source: e.filename, line: e.lineno, col: e.colno, stack: e.error?.stack }));
+  window.addEventListener("error", (e: ErrorEvent) => {
+    // Benign: anchoring adjusts scroll inside ResizeObserver callbacks; the rest is delivered next frame.
+    if (/ResizeObserver loop/.test(e.message)) { e.stopImmediatePropagation(); return; }
+    forward(`js error: ${e.message}`, { source: e.filename, line: e.lineno, col: e.colno, stack: e.error?.stack });
+  });
   window.addEventListener("unhandledrejection", (e: PromiseRejectionEvent) => {
     const r = e.reason;
     forward(`unhandled rejection: ${r instanceof Error ? r.message : String(r)}`, r instanceof Error ? { stack: r.stack } : undefined);

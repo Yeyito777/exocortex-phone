@@ -26,7 +26,8 @@ export function ChatScreen() {
 function NewChatEmpty({ folderId }: { folderId: string | null }) {
   const app = useApp();
   const folder = folderId ? app.sidebar.folders.value.get(folderId) : null;
-  const d = app.daemon.defaults.value?.defaults;
+  const pick = app.ui.newChatModel.value;
+  const d = pick ? { fastMode: false, effort: "default", ...pick } : app.daemon.defaults.value?.defaults;
   return (
     <div class="transcript-wrap">
       <div class="new-chat">
@@ -44,7 +45,7 @@ function ChatHeader({ convId }: { convId: string | null }) {
   const state = store?.state.value;
   const status = app.client.status.value;
   const streaming = app.isStreaming(convId);
-  const d = app.daemon.defaults.value?.defaults;
+  const d = app.ui.newChatModel.value ?? app.daemon.defaults.value?.defaults;
   const provider = summary?.provider ?? state?.provider ?? d?.provider;
   const model = summary?.model ?? state?.model ?? d?.model;
   const effort = summary?.effort ?? state?.effort ?? d?.effort;

@@ -461,7 +461,8 @@ export class App {
     const convId = `${Date.now()}-${Math.random().toString(16).slice(2, 8)}`;
     const startedAt = Date.now();
     const draftId = newDraftId(folderId);
-    const defaults = this.daemon.defaults.value?.defaults;
+    const pick = this.ui.newChatModel.value;
+    const defaults = pick ? { ...this.daemon.defaults.value?.defaults, ...pick } : this.daemon.defaults.value?.defaults;
     const now = Date.now();
     let minOrder = 0;
     for (const c of this.sidebar.conversations.value.values()) if (!c.pinned && (c.folderId ?? null) === folderId && c.sortOrder < minOrder) minOrder = c.sortOrder;
@@ -483,6 +484,7 @@ export class App {
     try {
       const created = await this.client.request<ConversationCreatedEvent>({
         type: "new_conversation", convId, title: "pending", folderId,
+        ...(pick ? { provider: pick.provider, model: pick.model, ...(pick.effort ? { effort: pick.effort } : {}) } : {}),
         initialMessage: { text, startedAt, ...(images?.length ? { images } : {}) },
       }, { accept: (e) => e.type === "conversation_created" });
       store.dispatch({ type: "local_send_accepted", startedAt });

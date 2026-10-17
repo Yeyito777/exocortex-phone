@@ -3,6 +3,7 @@
  * page, open chat, per-chat scroll anchors, expanded folders. Persisted under `ui`.
  */
 import { signal } from "@preact/signals";
+import type { EffortLevel, ProviderId } from "../daemon/types";
 import type { Persist } from "./persist";
 
 export type Page = "settings" | "sidebar" | "chat";
@@ -31,6 +32,11 @@ export class UiStore {
   readonly page = signal<Page>("sidebar");
   readonly openConvId = signal<string | null>(null);
   readonly newChatFolderId = signal<string | null>(null);
+  /**
+   * Model selection for the next new chat (null = daemon defaults). A model
+   * picker for new chats writes this; e2e tests use it to pick the cheapest model.
+   */
+  readonly newChatModel = signal<{ provider: ProviderId; model: string; effort?: EffortLevel } | null>(null);
   /** Bumps whenever the user starts a fresh new-chat draft (composer remount/focus). */
   readonly newChatRevision = signal(0);
   readonly anchors = new Map<string, ScrollAnchor>();
