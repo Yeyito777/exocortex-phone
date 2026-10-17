@@ -656,7 +656,7 @@ export class App {
 
   copy(text: string): void {
     this.bridge.send("clipboard.writeText", { text });
-    this.haptic("light");
+    this.haptic("selection"); // PAR-345: copied = selection
     this.ui.toast("Copied");
   }
 

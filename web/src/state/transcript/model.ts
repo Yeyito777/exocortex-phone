@@ -42,6 +42,8 @@ export interface AssistantMsg extends MsgBase {
   metadata: MessageMetadata | null;
   /** First block index of this entry when the loaded window starts inside it. */
   blockStart?: number;
+  /** The turn stopped for a durable sleep (`streaming_stopped {reason: "suspended"}`): shown in warning colour. */
+  suspended?: boolean;
 }
 
 export interface SystemMsg extends MsgBase {

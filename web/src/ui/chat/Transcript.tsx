@@ -34,6 +34,7 @@ import { orderQueued, QueuedRow } from "../turns/QueuedRow";
 import { onTranscriptClick, onTranscriptCopy } from "./interactions";
 import { registerTranscriptControl } from "./control";
 import { openFileLink } from "./filelinks";
+import { loadDisclosures } from "./expansion";
 import { textScale } from "../a11y/textsize";
 import "./transcript.css";
 
@@ -476,6 +477,8 @@ export function Transcript({ store }: { store: TranscriptStore }) {
   const revealRef = useRef(reveal);
   revealRef.current = reveal;
   useEffect(() => registerTranscriptControl(store.convId, { reveal: (k) => revealRef.current(k) }), [store.convId]);
+
+  useEffect(() => { void loadDisclosures(app.persist); }, []);
 
   // Starting a text selection pauses tail-follow (PAR-141).
   useEffect(() => {

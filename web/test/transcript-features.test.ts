@@ -169,3 +169,13 @@ describe("reader find (PAR-332)", () => {
     expect(findMatches("hello", "")).toEqual([]);
   });
 });
+
+describe("suspended turns (PAR-156)", () => {
+  test("streaming_stopped {reason: suspended} marks the committed turn", () => {
+    let s = emptyTranscript("c");
+    s = reduceTranscript(s, { type: "streaming_started", convId: "c", startedAt: 5, model: "m", provider: "anthropic", snapshotKind: "start" } as never);
+    s = reduceTranscript(s, { type: "text_chunk", convId: "c", text: "sleeping…" } as never);
+    s = reduceTranscript(s, { type: "streaming_stopped", convId: "c", reason: "suspended" } as never);
+    expect((s.messages.at(-1) as AssistantMsg).suspended).toBe(true);
+  });
+});

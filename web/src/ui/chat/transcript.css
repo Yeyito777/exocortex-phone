@@ -126,6 +126,7 @@
 .meta-model { flex: 0 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; }
 .meta-rest { flex: none; white-space: pre; }
 .meta-line:active { color: var(--text); }
+.row-assistant.suspended .meta-line { color: var(--warning); }
 .working, .live-status { font-size: calc(11px * var(--text-scale, 1)); color: var(--muted); display: flex; align-items: center; gap: 8px; }
 .live-status.warning { color: var(--warning); }
 .spinner.warn { border-top-color: var(--warning); }

@@ -219,7 +219,7 @@ function AssistantRow({ msg, store, meta, live = false }: { msg: AssistantMsg; s
   const showImages = images.length > 0 && app.daemon.imagesEnabled.value;
   const ctx: MessageActionContext = { app, store, convId: store.convId };
   return (
-    <div class={`row-assistant${live ? " live" : ""}`} data-key={msg.key}>
+    <div class={`row-assistant${live ? " live" : ""}${msg.suspended ? " suspended" : ""}`} data-key={msg.key}>
       {capped && (
         <button class="md-more" onClick={() => openReader({ title: "Response", text: msgPlainText(msg, { tools: app.daemon.tools.peek(), styles: app.daemon.externalStyles.peek(), outputs: store.toolOutputs.peek(), withOutputs: true }) })}>
           {MAX_BLOCKS_PER_MESSAGE}-block preview · Open all {all.length} blocks

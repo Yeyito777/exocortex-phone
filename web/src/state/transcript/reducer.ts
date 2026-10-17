@@ -191,7 +191,9 @@ export function reduceTranscript(state: TranscriptState, input: TranscriptInput)
         blocks = p.blockOffset <= input.persistedBlocks.length ? subtractCommitted(input.persistedBlocks.slice(p.blockOffset), p.committed) : p.blocks;
       }
       const metadata = { ...p.metadata, endedAt: p.metadata.endedAt ?? Date.now() };
-      const messages = hasVisibleBlocks(blocks) ? [...state.messages, { kind: "assistant", key: p.key, blocks, metadata } as AssistantMsg] : state.messages;
+      const done: AssistantMsg = { kind: "assistant", key: p.key, blocks, metadata };
+      if (input.reason === "suspended") done.suspended = true;
+      const messages = hasVisibleBlocks(blocks) ? [...state.messages, done] : state.messages;
       return finishStream({ ...state, messages });
     }
 
