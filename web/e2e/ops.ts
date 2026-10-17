@@ -218,6 +218,15 @@ if (args.has("--live")) {
     return labels.join(" · ");
   });
 
+  await check("usage warning chip at ≤ 20% (local event, restored after)", async () => {
+    await appEval(p, `window.__usageBackup = app.ops.usage.get("anthropic"); app.handleEvent({ type: "usage_update", provider: "anthropic", usage: { fiveHour: { utilization: 88, resetsAt: Date.now() + 3600e3 }, sevenDay: { utilization: 40, resetsAt: Date.now() + 5 * 86400e3 } } });`);
+    await p.waitForSelector(".chat-chips .usage-chip", { timeout: 3000 });
+    await themed("usage-warn-chip");
+    await appEval(p, `app.handleEvent({ type: "usage_update", provider: "anthropic", usage: window.__usageBackup ?? null });`);
+    await p.waitForTimeout(200);
+    return `chip ${await p.locator(".chat-chips .usage-chip").count() ? "still shown (real usage is low)" : "hidden again"}`;
+  });
+
   await check("system prompt (read-only) via get_system_prompt", async () => {
     await appEval(p, `void app.submit("/system");`);
     await p.waitForSelector(".overlay.shown .ops-reader-text", { timeout: 15000 });

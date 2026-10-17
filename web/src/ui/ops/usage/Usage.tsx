@@ -100,11 +100,15 @@ export function UsageChip({ provider }: { provider: string }) {
     else openUsage();
   };
   const label = `Usage: 5-hour ${c.fiveHour == null ? "unknown" : `${Math.round(c.fiveHour)}% left`}, weekly ${c.weekly == null ? "unknown" : `${Math.round(c.weekly)}% left`}`;
+  const low = Math.round(Math.min(c.fiveHour ?? 100, c.weekly ?? 100));
   return (
-    <button class="usage-chip" onClick={open} aria-label={label}>
-      <span class="usage-chip-bars">
-        <Bar fraction={c.fiveHour ?? 0} color={color} height={3} />
-        <Bar fraction={c.weekly ?? 0} color={color} height={3} />
+    <button class={`usage-chip tone-${c.tone}`} onClick={open} aria-label={label}>
+      <span class="usage-chip-inner">
+        <span class="usage-chip-bars">
+          <Bar fraction={c.fiveHour ?? 0} color={color} height={3} />
+          <Bar fraction={c.weekly ?? 0} color={color} height={3} />
+        </span>
+        {c.tone !== "accent" && <span class="usage-chip-pct" style={{ color }}>{low}%</span>}
       </span>
     </button>
   );

@@ -8,6 +8,8 @@ import { btwBusy } from "../../../state/ops/btw";
 import { useApp } from "../../context";
 import { openActivity, useActivityRows } from "../activity/Activity";
 import { openBtw } from "../btw/Btw";
+import { compactUsage } from "../../../state/ops/usage-view";
+import { UsageChip } from "../usage/Usage";
 
 function ActivityChip({ convId }: { convId: string }) {
   const app = useApp();
@@ -50,10 +52,20 @@ function BtwChip({ convId }: { convId: string }) {
   );
 }
 
+/** The compact usage chip (PAR-287) surfaces here once this chat's provider is at ≤ 20% of a window. */
+function UsageWarnChip({ convId }: { convId: string }) {
+  const app = useApp();
+  const provider = app.sidebar.conversations.value.get(convId)?.provider;
+  const c = provider ? compactUsage(app.ops.usage.get(provider)) : null;
+  if (!c || c.tone === "accent" || !provider) return null;
+  return <UsageChip provider={provider} />;
+}
+
 export function ChatOverlays({ convId }: { convId: string | null }) {
   if (!convId) return null;
   return (
     <div class="chat-chips">
+      <UsageWarnChip convId={convId} />
       <BtwChip convId={convId} />
       <ActivityChip convId={convId} />
     </div>
