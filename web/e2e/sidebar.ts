@@ -167,6 +167,36 @@ await check("header … menu and select mode", async () => {
   return "2 selected via taps, Done exits";
 });
 
+await check("perf: re-sent list keeps identity; tree/activity rebuild cost on the real sidebar (PAR-089)", async () => {
+  const r = await appEval<{ n: number; resend: number; same: boolean; rows: number; toggle: number; upsert: number }>(p, `
+    const sb = app.sidebar;
+    const convs = [...sb.authConversations.value.values()].map((c) => ({ ...c }));
+    const folders = [...sb.authFolders.value.values()].map((f) => ({ ...f }));
+    const before = sb.conversations.value;
+    let t = performance.now();
+    sb.replaceAll(convs, folders);
+    void sb.rows.value; void sb.activity.value; void sb.folderActivity.value;
+    const resend = performance.now() - t;
+    const same = sb.conversations.value === before;
+    const f = folders.find((x) => !sb.expanded.value.has(x.id));
+    t = performance.now();
+    if (f) sb.toggleFolder(f.id, true);
+    const rows = sb.rows.value.length;
+    const toggle = performance.now() - t;
+    if (f) sb.toggleFolder(f.id, false);
+    const c = convs[0];
+    t = performance.now();
+    sb.apply({ type: "conversation_updated", summary: { ...c, messageCount: c.messageCount } });
+    sb.apply({ type: "conversation_updated", summary: { ...c, streaming: !c.streaming } });
+    void sb.rows.value; void sb.activity.value; void sb.folderActivity.value;
+    const upsert = performance.now() - t;
+    sb.apply({ type: "conversation_updated", summary: c });
+    return { n: convs.length, resend, same, rows, toggle, upsert };`);
+  assert(r.same, "identical list replaced the map");
+  assert(r.upsert < 50, `live update rebuild ${r.upsert.toFixed(1)} ms`);
+  return `${r.n} chats: identical list ${r.resend.toFixed(1)} ms (identity kept), expand ${r.toggle.toFixed(1)} ms, live update + rebuild ${r.upsert.toFixed(1)} ms`;
+});
+
 await check("themes: sidebar + menu render in all three", async () => {
   for (const t of ["cerberus", "tonikawa", "whale"]) {
     await appEval(p, `app.settings.update({ theme: ${JSON.stringify(t)} });`);

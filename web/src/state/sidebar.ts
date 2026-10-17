@@ -151,13 +151,22 @@ export class SidebarStore {
       return out;
     });
 
+    // Per-row results are reused while their inputs are identical (a live update recomputes one row).
+    const memo = new WeakMap<ConversationSummary, { q: readonly QueuedMessageInfo[] | undefined; local: boolean; muted: boolean; a: ConvActivity }>();
     this.activity = computed(() => {
       const out = new Map<string, ConvActivity>();
       const q = this.queueByConv.value;
       const local = this.localStreaming.value;
       const muted = this.mutedFolders.value;
       for (const c of this.conversations.value.values()) {
-        out.set(c.id, conversationActivity(c, q.get(c.id) ?? [], c.id === local, !!c.folderId && muted.has(c.folderId)));
+        const cq = q.get(c.id);
+        const isLocal = c.id === local;
+        const isMuted = !!c.folderId && muted.has(c.folderId);
+        const hit = memo.get(c);
+        if (hit && hit.q === cq && hit.local === isLocal && hit.muted === isMuted) { out.set(c.id, hit.a); continue; }
+        const a = conversationActivity(c, cq ?? [], isLocal, isMuted);
+        memo.set(c, { q: cq, local: isLocal, muted: isMuted, a });
+        out.set(c.id, a);
       }
       return out;
     });
