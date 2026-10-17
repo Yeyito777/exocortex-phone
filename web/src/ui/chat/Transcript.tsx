@@ -133,7 +133,12 @@ export function Transcript({ store }: { store: TranscriptStore }) {
       const r = (kids[mid] as HTMLElement).getBoundingClientRect();
       if (r.bottom > top + 1) { found = mid; hi = mid - 1; } else lo = mid + 1;
     }
-    const el = found >= 0 ? (kids[found] as HTMLElement) : null;
+    // Anchor on a real message row, never on the history edge/status rows.
+    let el: HTMLElement | null = null;
+    for (let i = Math.max(0, found); found >= 0 && i < kids.length; i++) {
+      const k = (kids[i] as HTMLElement).dataset.key;
+      if (k && !k.startsWith("__") && k !== "instructions") { el = kids[i] as HTMLElement; break; }
+    }
     const key = el?.dataset.key;
     anchor.current = key ? { key, offset: el!.getBoundingClientRect().top - top } : null;
   };
@@ -153,7 +158,7 @@ export function Transcript({ store }: { store: TranscriptStore }) {
     if (!positioned.current) {
       positioned.current = true;
       const saved = app.ui.anchors.get(store.convId);
-      if (saved && !saved.bottom) {
+      if (saved && !saved.bottom && !saved.key.startsWith("__") && saved.key !== "instructions") {
         const el = ct.querySelector<HTMLElement>(`[data-key="${cssEscape(saved.key)}"]`);
         if (el) {
           follow.current = false;
@@ -180,9 +185,14 @@ export function Transcript({ store }: { store: TranscriptStore }) {
     if (!el) return;
     const delta = el.getBoundingClientRect().top - sc.getBoundingClientRect().top - a.offset;
     if (Math.abs(delta) > 0.5) setScrollTop(sc.scrollTop + delta);
+    // Still near the top after a page landed: keep paging without waiting for a scroll event.
+    if (sc.scrollTop < sc.clientHeight * 1.5) app.loadOlder(store.convId);
   };
 
   useLayoutEffect(correct);
+  if (import.meta.env.DEV || new URLSearchParams(location.search).has("debug")) {
+    (window as unknown as { __transcript?: unknown }).__transcript = { follow, anchor, positioned, programmatic, lastScrollAt };
+  }
 
   useEffect(() => {
     const sc = scroller.current;

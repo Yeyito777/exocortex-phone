@@ -18,6 +18,7 @@ export function Composer({ draftId, convId }: { draftId: string; convId: string 
   const [hasText, setHasText] = useState(() => draft.peek().trim().length > 0);
   const [suggestions, setSuggestions] = useState<SlashCommand[]>([]);
   const [submitting, setSubmitting] = useState(false);
+  const inFlight = useRef(false);
   const streaming = app.isStreaming(convId);
   const pending = convId ? app.transcripts.peek(convId)?.pending.value : null;
   const ready = app.client.status.value === "ready";
@@ -53,7 +54,7 @@ export function Composer({ draftId, convId }: { draftId: string; convId: string 
 
   const submit = async (timing?: "next-turn" | "message-end") => {
     const text = ta.current?.value ?? "";
-    if (!text.trim() || submitting) return;
+    if (!text.trim() || inFlight.current) return;
     if (streaming && !timing && !text.trim().startsWith("/")) {
       openActionSheet({
         title: "Deliver message",
@@ -64,10 +65,12 @@ export function Composer({ draftId, convId }: { draftId: string; convId: string 
       });
       return;
     }
+    inFlight.current = true;
     setSubmitting(true);
     try {
       await app.submit(text, timing ? { timing } : {});
     } finally {
+      inFlight.current = false;
       setSubmitting(false);
     }
   };

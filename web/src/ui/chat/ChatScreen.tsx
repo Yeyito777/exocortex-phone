@@ -85,7 +85,7 @@ function ChatHeader({ convId }: { convId: string | null }) {
           <span class="chat-subtitle">
             {dot && <span class={`sub-dot ${dot}`} />}
             <span class="chat-subtitle-text">{subtitle}</span>
-            {ctx != null && status === "ready" && !streaming && <span class="chat-ctx">{formatTokens(ctx)} ctx</span>}
+            {ctx != null && status === "ready" && !streaming && <span class="chat-ctx">· {formatTokens(ctx)} ctx</span>}
           </span>
         </button>
       }

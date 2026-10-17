@@ -46,6 +46,12 @@ export interface RequestOptions {
   timeoutMs?: number;
   /** Resolve only on a matching event with this reqId (others with the reqId are ignored). */
   accept?: (event: Event) => boolean;
+  /**
+   * Also resolve on an uncorrelated event (no matching reqId needed). For
+   * commands the daemon acknowledges only with a broadcast, e.g. send_message
+   * → streaming_started / user_message with the client's startedAt.
+   */
+  resolveOn?: (event: Event) => boolean;
   /** Wait for the handshake if not ready yet (default true). Handshake hooks pass false. */
   waitForReady?: boolean;
 }
@@ -67,6 +73,7 @@ interface Pending {
   resolve(e: Event): void;
   reject(err: Error): void;
   accept?: (e: Event) => boolean;
+  resolveOn?: (e: Event) => boolean;
   timer: ReturnType<typeof setTimeout>;
 }
 
@@ -234,7 +241,7 @@ export class DaemonClient {
         this.pending.delete(reqId);
         reject(new RequestTimeoutError(cmd.type, timeoutMs));
       }, remaining);
-      this.pending.set(reqId, { type: cmd.type, generation: this.generation, resolve: resolve as (e: Event) => void, reject, accept: options.accept, timer });
+      this.pending.set(reqId, { type: cmd.type, generation: this.generation, resolve: resolve as (e: Event) => void, reject, accept: options.accept, resolveOn: options.resolveOn, timer });
       this.write(withId);
     });
   }
@@ -379,6 +386,15 @@ export class DaemonClient {
       try { l(events); } catch (err) { this.log("error", "event listener threw", errorText(err)); }
     }
     for (const e of events) {
+      if (this.pending.size) {
+        for (const [id, p] of this.pending) {
+          if (p.resolveOn && p.resolveOn(e)) {
+            clearTimeout(p.timer);
+            this.pending.delete(id);
+            p.resolve(e);
+          }
+        }
+      }
       const reqId = (e as { reqId?: string }).reqId;
       if (!reqId) continue;
       const p = this.pending.get(reqId);

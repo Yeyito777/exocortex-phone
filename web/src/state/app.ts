@@ -90,7 +90,10 @@ export class App {
       this.ui.hydrate(ui ?? null);
       if (ui?.expanded) this.sidebar.expanded.value = new Set(ui.expanded);
       const sc = v["cache/sidebar"] as SidebarCache | undefined;
-      if (sc?.v === 1 && Array.isArray(sc.conversations)) this.sidebar.replaceAll(sc.conversations, sc.folders, true);
+      // Live flags are ephemeral: never show a cached "working" state as current.
+      if (sc?.v === 1 && Array.isArray(sc.conversations)) {
+        this.sidebar.replaceAll(sc.conversations.map((c) => (c.streaming || c.providerWaiting ? { ...c, streaming: false, providerWaiting: false } : c)), sc.folders, true);
+      }
       const dc = v["cache/daemon"] as DaemonInfoSnapshot | undefined;
       if (dc?.providers) this.daemon.hydrate(dc);
     });
@@ -411,7 +414,11 @@ export class App {
     this.drafts.clear(convId);
     this.haptic("light");
     try {
-      await this.client.request({ type: "send_message", convId, text, startedAt, ...(images?.length ? { images } : {}) }, { accept: (e) => e.type === "ack" });
+      // The daemon acknowledges a send only by starting the turn (or echoing our user message).
+      await this.client.request({ type: "send_message", convId, text, startedAt, ...(images?.length ? { images } : {}) }, {
+        accept: (e) => e.type === "ack",
+        resolveOn: (e) => (e.type === "streaming_started" || e.type === "user_message") && e.convId === convId && e.startedAt === startedAt,
+      });
       store.dispatch({ type: "local_send_accepted", startedAt });
       return true;
     } catch (err) {

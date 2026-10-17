@@ -484,9 +484,20 @@ function windowFrom(ev: { historyStartIndex?: number; historyStartBlockIndex?: n
 }
 
 function onLoaded(state: TranscriptState, ev: ConversationLoadedEvent): TranscriptState {
-  const window = windowFrom(ev, ev.entries);
+  let window = windowFrom(ev, ev.entries);
   const { instructions, msgs } = entriesToMsgs(ev.entries, window.startIndex, window.startBlockIndex);
-  let messages: Msg[] = instructions ? [instructions, ...msgs] : msgs;
+  let body = msgs;
+  // Reload of a conversation we already show (reconnect, reopen): keep the older
+  // pages the reader has loaded when the new window continues them exactly.
+  if (state.loaded && window.startIndex > state.window.startIndex && window.startBlockIndex === 0 && body[0]) {
+    const local = state.messages.find((m) => m.idx === window.startIndex);
+    if (local && local.key === body[0].key && !(local.kind === "assistant" && local.blockStart)) {
+      const prefix = state.messages.filter((m) => m.kind !== "instructions" && m.idx !== undefined && m.idx < window.startIndex);
+      body = [...prefix, ...body];
+      window = { ...state.window, total: window.total };
+    }
+  }
+  let messages: Msg[] = instructions ? [instructions, ...body] : body;
   messages = restoreOptimistic(state.messages, messages);
   let pending: PendingAI | null = null;
   if (ev.pendingAI) {

@@ -83,7 +83,7 @@ const math: TokenizerAndRendererExtension[] = [
 
 const marked = new Marked({
   gfm: true,
-  breaks: false,
+  breaks: true,
   extensions: math,
   renderer: {
     html({ text }) {
