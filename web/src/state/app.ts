@@ -28,6 +28,7 @@ import { TRANSCRIPT_EVENTS } from "./transcript/reducer";
 import { Transcripts } from "./transcripts";
 import { UiStore, type Page, type UiSnapshot } from "./ui";
 import { UpdatesStore } from "./updates";
+import { Ops } from "./ops";
 import { applyTheme } from "../theme/apply";
 import { findCommand } from "../commands/registry";
 
@@ -52,6 +53,8 @@ export class App {
   readonly transcripts: Transcripts;
   readonly images: ImageStore;
   readonly updates: UpdatesStore;
+  /** Accounts/usage, goals/Chrono/tasks/BTW, notifications, diagnostics (src/state/ops). */
+  readonly ops: Ops;
   readonly ssh = signal<SSHState | null>(null);
   readonly appState = signal<"active" | "inactive" | "background">("active");
   readonly identity = signal<{ publicKey: string; fingerprint: string } | null>(null);
@@ -77,6 +80,7 @@ export class App {
       isSafe: () => !this.ui.touching.value && !this.ui.sheetOpen.value && Date.now() - this.lastTypedAt > 2500,
       flush: () => this.flush(),
     });
+    this.ops = new Ops(this);
   }
 
   get hello(): Hello {
@@ -153,6 +157,7 @@ export class App {
     void this.drafts.load();
     this.client.start();
     this.updates.start();
+    this.ops.start();
     const tap = this.hello.launch.notificationTap;
     if (tap) this.onNotificationTap(tap.data, tap.threadId);
     if (this.hello.launch.url) this.openURL(this.hello.launch.url);
@@ -164,10 +169,12 @@ export class App {
   private onConnected(ctx: ConnectedContext): void {
     const id = this.ui.openConvId.value;
     if (id && !id.startsWith("pending:")) this.requestLoad(id, ctx);
+    this.ops.onConnected(ctx);
   }
 
   private onAppState(state: "active" | "inactive" | "background"): void {
     this.appState.value = state;
+    this.ops.onAppState(state);
     if (state === "background") void this.flush();
     if (state === "active") {
       const id = this.ui.openConvId.value;
@@ -194,6 +201,7 @@ export class App {
 
   handleEvent(e: Event): void {
     const convId = (e as { convId?: string }).convId;
+    if (this.ops.observe(e, e.type === "conversation_updated" ? this.sidebar.conversations.value.get(e.summary.id) : undefined)) return;
     switch (e.type) {
       case "conversation_loaded": {
         const store = this.transcripts.peek(e.convId);
@@ -218,9 +226,7 @@ export class App {
         break;
       }
       case "conversation_updated": {
-        const prev = this.sidebar.conversations.value.get(e.summary.id);
         this.sidebar.apply(e);
-        if (prev?.streaming && !e.summary.streaming) this.onConversationFinished(e.summary);
         const store = this.transcripts.peek(e.summary.id);
         if (store && !store.current.pending && e.summary.streaming === false) {
           // nothing: the transcript reconciles via message_complete/history_updated
@@ -265,24 +271,8 @@ export class App {
     if (e.hasOlderHistory && visible < 24) this.loadOlder(convId, "initial-backfill");
   }
 
-  private onConversationFinished(summary: ConversationSummary): void {
-    const s = this.settings.value.value;
-    if (!s.notifyOnComplete || summary.notificationsMuted) return;
-    const onScreen = this.appState.value === "active" && this.ui.page.value === "chat" && this.ui.openConvId.value === summary.id;
-    if (onScreen) return;
-    if (this.appState.value === "active") return; // in-app: the sidebar dot is enough
-    this.bridge.send("notifications.post", {
-      id: `done-${summary.id}-${summary.updatedAt}`,
-      title: summary.title || "Exocortex",
-      body: "Response finished",
-      threadId: summary.id,
-      data: { convId: summary.id },
-    });
-  }
-
   private onNotificationTap(data: unknown, threadId?: string): void {
-    const convId = (data as { convId?: string } | undefined)?.convId ?? threadId;
-    if (convId) this.openConversation(convId);
+    this.ops.routeTap(data, threadId);
   }
 
   openURL(url: string): void {
@@ -547,5 +537,6 @@ export class App {
     for (const d of this.disposers.splice(0)) d();
     this.client.stop();
     this.updates.stop();
+    this.ops.dispose();
   }
 }

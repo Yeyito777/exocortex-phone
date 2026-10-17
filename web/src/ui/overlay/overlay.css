@@ -24,6 +24,14 @@
   box-shadow: 0 -12px 40px rgb(0 0 0 / 0.45);
 }
 .overlay.shown .sheet { transform: translateY(0); }
+/* Sheets with inputs ride above the keyboard. */
+.sheet {
+  bottom: var(--kb);
+  max-height: min(82%, calc(100% - var(--kb) - var(--sat) - 8px));
+  transition: transform 0.28s var(--ease-out), bottom var(--kb-duration) var(--kb-curve), max-height var(--kb-duration) var(--kb-curve);
+}
+.sheet.tall { height: min(82%, calc(100% - var(--kb) - var(--sat) - 8px)); }
+.sheet.tall .sheet-body { flex: 1; min-height: 0; overflow: hidden; display: flex; flex-direction: column; }
 .sheet-grabber { padding: 8px 16px 6px; touch-action: none; }
 .sheet-grabber > span {
   display: block;
