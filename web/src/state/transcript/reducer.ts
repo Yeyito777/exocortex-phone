@@ -1,0 +1,602 @@
+/**
+ * Pure transcript reducer: (state, daemon event | local action) → state.
+ *
+ * Semantics mirror the TUI (tui/src/events/*) and the previous iPhone app:
+ * - history windows carry absolute entry/block cursors; older pages prepend;
+ * - the live assistant tail (`pending`) is fed by chunks and reconciled by
+ *   snapshots (streaming_started blocks, streaming_sync, history_updated
+ *   pendingAI) and by message_complete/streaming_stopped canonical blocks;
+ * - an injected user turn / notice commits the visible live segment early and
+ *   records it in `pending.committed` so completion does not duplicate it.
+ * Unchanged sub-objects keep their identity so the UI re-renders minimally.
+ */
+import type {
+  Block,
+  ConversationHistoryLoadedEvent,
+  ConversationLoadedEvent,
+  DisplayEntry,
+  Event,
+  HistoryUpdatedEvent,
+  AIMessagePayload,
+  MessageMetadata,
+  ImageAttachment,
+} from "../../daemon/types";
+import { CONTEXT_COMPACTION_FINISHED_KIND } from "../../daemon/types";
+import {
+  assignKeys,
+  emptyTranscript,
+  entriesToMsgs,
+  hasVisibleBlocks,
+  identityBase,
+  isStrictExtension,
+  mergeSnapshot,
+  nextKey,
+  subtractCommitted,
+  type AssistantMsg,
+  type Msg,
+  type PendingAI,
+  type SystemMsg,
+  type TranscriptState,
+  type UserMsg,
+} from "./model";
+
+/** Local (client-originated) actions. */
+export type TranscriptAction =
+  | { type: "local_send"; text: string; startedAt: number; model?: string; images?: ImageAttachment[] }
+  | { type: "local_send_failed"; startedAt: number }
+  | { type: "local_send_accepted"; startedAt: number }
+  | { type: "hydrate_cache"; state: TranscriptState }
+  | { type: "reset" };
+
+export type TranscriptInput = Event | TranscriptAction;
+
+/** Events the transcript reducer consumes (all carry convId). */
+export const TRANSCRIPT_EVENTS = new Set<string>([
+  "conversation_loaded", "conversation_history_loaded", "history_updated",
+  "streaming_started", "streaming_stopped", "block_start", "text_chunk", "thinking_chunk", "streaming_sync",
+  "tool_call", "tool_result", "tokens_update", "context_update", "message_complete",
+  "user_message", "system_message", "stream_retry", "context_compaction_status", "connection_wait_status",
+  "goal_updated", "conversation_unwound", "system_instructions_updated",
+]);
+
+export function reduceTranscript(state: TranscriptState, input: TranscriptInput): TranscriptState {
+  switch (input.type) {
+    case "conversation_loaded": return onLoaded(state, input);
+    case "conversation_history_loaded": return onHistoryPage(state, input);
+    case "history_updated": return onHistoryUpdated(state, input);
+
+    case "streaming_started": {
+      let s = state;
+      if (input.compactionStartedAt !== undefined) s = { ...s, compactionStartedAt: input.compactionStartedAt ?? null };
+      if (input.connectionWaitStartedAt !== undefined) {
+        s = { ...s, connectionWait: input.connectionWaitStartedAt == null ? null : { startedAt: input.connectionWaitStartedAt, ...(input.connectionWaitLabel ? { label: input.connectionWaitLabel } : {}) } };
+      }
+      let p = s.pending;
+      if (!p) {
+        p = {
+          key: nextKey(s.messages, identityBase("assistant", input.startedAt, undefined)),
+          blocks: [],
+          metadata: { startedAt: input.startedAt, endedAt: null, model: input.model, tokens: 0 },
+          blockOffset: input.blockOffset ?? 0,
+          committed: [],
+          hydrated: true,
+        };
+      } else {
+        const sameClock = p.metadata.startedAt === input.startedAt;
+        p = {
+          ...p,
+          // Re-key only while nothing is visible, so a mounted response never remounts.
+          key: !sameClock && !hasVisibleBlocks(p.blocks) && !p.committed.length ? nextKey(s.messages, identityBase("assistant", input.startedAt, undefined)) : p.key,
+          metadata: { ...p.metadata, startedAt: input.startedAt, model: input.model || p.metadata.model, endedAt: null },
+        };
+      }
+      if (input.workTimerStartedAt !== undefined) p = { ...p, metadata: { ...p.metadata, workTimerStartedAt: input.workTimerStartedAt } };
+      if (input.generationThroughput && (input.snapshotKind === "start" || input.generationThroughput)) {
+        p = { ...p, metadata: { ...p.metadata, generationThroughput: input.generationThroughput } };
+      }
+      if (input.snapshotKind === "start") p = { ...p, blockOffset: input.blockOffset ?? 0, committed: [] };
+      if (input.blocks) {
+        const adopt = p.hydrated || p.blocks.length === 0 || isStrictExtension(p.blocks, input.blocks);
+        if (adopt) {
+          p = { ...p, blocks: mergeSnapshot(p.blocks, input.blocks), hydrated: true };
+          if (!p.committed.length && input.blockOffset !== undefined) p = { ...p, blockOffset: input.blockOffset };
+        }
+      }
+      if (input.tokens !== undefined && (p.hydrated || p.metadata.tokens === 0 || input.tokens >= p.metadata.tokens)) {
+        p = { ...p, metadata: { ...p.metadata, tokens: input.tokens } };
+      }
+      return { ...s, pending: p, retry: input.snapshotKind === "start" ? null : s.retry, provider: input.provider, model: input.model || s.model };
+    }
+
+    case "block_start":
+      return withPending(state, (p) => ({ ...p, hydrated: false, blocks: [...p.blocks, { type: input.blockType, text: "" }] }));
+
+    case "text_chunk":
+    case "thinking_chunk": {
+      const kind = input.type === "text_chunk" ? "text" : "thinking";
+      const s = state.retry ? { ...state, retry: null } : state;
+      return withPending(s, (p) => {
+        const blocks = p.blocks.slice();
+        const last = blocks[blocks.length - 1];
+        if (last && last.type === kind) blocks[blocks.length - 1] = { type: kind, text: last.text + input.text };
+        else blocks.push({ type: kind, text: input.text });
+        return { ...p, hydrated: false, blocks };
+      });
+    }
+
+    case "streaming_sync":
+      return withPending(state, (p) => {
+        let end = p.blocks.length;
+        while (end > 0) {
+          const t = p.blocks[end - 1]!.type;
+          if (t !== "text" && t !== "thinking") break;
+          end -= 1;
+        }
+        return { ...p, hydrated: false, blocks: [...p.blocks.slice(0, end), ...input.blocks] };
+      });
+
+    case "tool_call":
+      return withPending(state, (p) => ({
+        ...p,
+        hydrated: false,
+        blocks: [...p.blocks, {
+          type: "tool_call", toolCallId: input.toolCallId, toolName: input.toolName, input: input.input, summary: input.summary,
+          ...(input.presentation ? { presentation: input.presentation } : {}),
+        }],
+      }));
+
+    case "tool_result":
+      return withPending(state, (p) => ({
+        ...p,
+        hydrated: false,
+        blocks: [...p.blocks, {
+          type: "tool_result", toolCallId: input.toolCallId, toolName: input.toolName, output: input.output, isError: input.isError,
+          ...(input.images?.length ? { images: input.images } : {}),
+        }],
+      }));
+
+    case "tokens_update":
+      return withPending(state, (p) => ({
+        ...p,
+        metadata: { ...p.metadata, tokens: input.tokens, ...(input.generationThroughput ? { generationThroughput: input.generationThroughput } : {}) },
+      }));
+
+    case "context_update":
+      return state.contextTokens === input.contextTokens ? state : { ...state, contextTokens: input.contextTokens };
+
+    case "message_complete": {
+      const p = state.pending;
+      if (!p) return { ...state, retry: null, compactionStartedAt: null, connectionWait: null };
+      const blocks = p.blockOffset <= input.blocks.length ? subtractCommitted(input.blocks.slice(p.blockOffset), p.committed) : p.blocks;
+      const metadata: MessageMetadata = {
+        ...p.metadata,
+        endedAt: input.endedAt,
+        tokens: input.tokens,
+        ...(input.generationThroughput ? { generationThroughput: input.generationThroughput } : {}),
+      };
+      const messages = hasVisibleBlocks(blocks) ? [...state.messages, { kind: "assistant", key: p.key, blocks, metadata } as AssistantMsg] : state.messages;
+      return finishStream({ ...state, messages });
+    }
+
+    case "streaming_stopped": {
+      const p = state.pending;
+      if (!p) return finishStream(state);
+      let blocks = p.blocks;
+      if (input.persistedBlocks) {
+        blocks = p.blockOffset <= input.persistedBlocks.length ? subtractCommitted(input.persistedBlocks.slice(p.blockOffset), p.committed) : p.blocks;
+      }
+      const metadata = { ...p.metadata, endedAt: p.metadata.endedAt ?? Date.now() };
+      const messages = hasVisibleBlocks(blocks) ? [...state.messages, { kind: "assistant", key: p.key, blocks, metadata } as AssistantMsg] : state.messages;
+      return finishStream({ ...state, messages });
+    }
+
+    case "user_message": {
+      const dup = input.queueId === undefined && input.startedAt === undefined ? -1 : state.messages.findIndex((m) =>
+        m.kind === "user" && (
+          (input.queueId !== undefined && m.metadata?.queueEntryId === input.queueId)
+          || (input.startedAt !== undefined && m.metadata?.startedAt === input.startedAt)));
+      if (dup >= 0) {
+        const existing = state.messages[dup] as UserMsg;
+        if (!existing.optimistic && !input.images?.length) return state;
+        const messages = state.messages.slice();
+        const confirmed: UserMsg = { ...existing };
+        delete confirmed.optimistic;
+        if (input.images?.length) confirmed.images = input.images;
+        messages[dup] = confirmed;
+        return { ...state, messages };
+      }
+      let s = commitPendingSegment(state);
+      const startedAt = input.startedAt ?? Date.now();
+      const metadata: MessageMetadata = {
+        startedAt, endedAt: startedAt, model: s.pending?.metadata.model ?? s.model ?? "", tokens: 0,
+        ...(input.queueId ? { queueEntryId: input.queueId } : {}),
+        ...(input.automation ? { automation: input.automation } : {}),
+      };
+      const user: UserMsg = { kind: "user", key: nextKey(s.messages, identityBase("user", startedAt, undefined)), text: input.text, metadata };
+      if (input.images?.length) user.images = input.images;
+      if (input.automation) user.automation = input.automation;
+      const messages = [...s.messages, user];
+      let pending = s.pending;
+      if (pending) {
+        pending = { ...pending, key: nextKey(messages, identityBase("assistant", pending.metadata.startedAt, undefined)) };
+        if (!input.automation) pending = { ...pending, metadata: { ...pending.metadata, workTimerStartedAt: startedAt } };
+      }
+      s = { ...s, messages, pending };
+      return s;
+    }
+
+    case "system_message": {
+      const terminal = input.color === "error" || input.text.startsWith("✗");
+      const notice: SystemMsg = { kind: "system", key: `n:${input.streamSeq ?? ""}:${hash(input.text)}`, text: input.text, local: true };
+      if (input.color) notice.color = input.color;
+      if (state.messages.some((m) => m.key === notice.key) || state.tail.some((m) => m.key === notice.key)) return state;
+      if (state.pending && hasVisibleBlocks(state.pending.blocks) && !terminal) {
+        return { ...state, tail: [...state.tail, notice] };
+      }
+      const s = commitPendingSegment(state);
+      return { ...s, messages: [...s.messages, notice] };
+    }
+
+    case "stream_retry": {
+      const retry = { attempt: input.attempt, maxAttempts: input.maxAttempts, message: input.errorMessage, at: Date.now() + input.delaySec * 1000, ...(input.resetAt ? { resetAt: input.resetAt } : {}) };
+      const p = state.pending;
+      if (!p) return { ...state, retry };
+      // An unfinished provider block is not a completed round: keep only completed tool rounds.
+      let lastTool = -1;
+      p.blocks.forEach((b, i) => { if (b.type === "tool_call" || b.type === "tool_result") lastTool = i; });
+      const truncated = { ...state, pending: { ...p, blocks: p.blocks.slice(0, lastTool + 1) } };
+      return { ...commitPendingSegment(truncated), retry };
+    }
+
+    case "context_compaction_status": {
+      let s: TranscriptState = { ...state, compactionStartedAt: input.active ? (input.startedAt ?? Date.now()) : null };
+      if (input.completedAt !== undefined) {
+        const exists = s.messages.some((m) => m.kind === "system" && m.metadata?.kind === CONTEXT_COMPACTION_FINISHED_KIND && m.metadata?.startedAt === input.completedAt);
+        if (!exists) {
+          s = commitPendingSegment(s);
+          const locked = s.messages.map((m) => m.kind === "user" && m.contextCheckpoint?.editable ? { ...m, contextCheckpoint: { ...m.contextCheckpoint, editable: false } } : m);
+          const divider: SystemMsg = {
+            kind: "system", key: `s:${input.completedAt}`, text: "--- Compaction finished ---", local: true,
+            metadata: { startedAt: input.completedAt, endedAt: input.completedAt, model: "", tokens: 0, system: true, kind: CONTEXT_COMPACTION_FINISHED_KIND },
+          };
+          s = { ...s, messages: [...locked, divider] };
+        }
+      }
+      return s;
+    }
+
+    case "connection_wait_status":
+      return { ...state, connectionWait: input.active ? { startedAt: input.startedAt ?? Date.now(), ...(input.label ? { label: input.label } : {}) } : null };
+
+    case "goal_updated":
+      return { ...state, goal: input.goal };
+
+    case "conversation_unwound": {
+      let userIndex = state.window.startUserIndex;
+      let cut = -1;
+      for (let i = 0; i < state.messages.length; i++) {
+        const m = state.messages[i]!;
+        if (m.kind !== "user" || m.idx === undefined) continue;
+        if (userIndex === input.userMessageIndex) { cut = i; break; }
+        userIndex += 1;
+      }
+      const kept = (cut >= 0 ? state.messages.slice(0, cut) : state.messages).filter((m) => m.kind === "instructions" || m.idx === undefined ? m.kind === "instructions" : m.idx < input.historyTotalEntries);
+      const total = input.historyTotalEntries;
+      return {
+        ...state,
+        messages: kept,
+        pending: null,
+        tail: [],
+        contextTokens: input.contextTokens,
+        window: { ...state.window, total, startIndex: Math.min(state.window.startIndex, total) },
+        needsReload: kept.every((m) => m.kind === "instructions") && total > 0,
+      };
+    }
+
+    case "system_instructions_updated": {
+      const rest = state.messages.filter((m) => m.kind !== "instructions");
+      return { ...state, messages: input.text ? [{ kind: "instructions", key: "instructions", text: input.text }, ...rest] : rest };
+    }
+
+    // ── local actions ───────────────────────────────────────────────
+    case "local_send": {
+      let s = state;
+      if (s.pending) s = commitPendingSegment(s);
+      const metadata: MessageMetadata = { startedAt: input.startedAt, endedAt: input.startedAt, model: input.model ?? s.model ?? "", tokens: 0 };
+      const user: UserMsg = { kind: "user", key: nextKey(s.messages, identityBase("user", input.startedAt, undefined)), text: input.text, metadata, optimistic: true };
+      if (input.images?.length) user.images = input.images;
+      const messages = [...s.messages, user];
+      const pending: PendingAI = {
+        key: nextKey(messages, identityBase("assistant", input.startedAt, undefined)),
+        blocks: [],
+        metadata: { startedAt: input.startedAt, endedAt: null, model: input.model ?? s.model ?? "", tokens: 0 },
+        blockOffset: 0,
+        committed: [],
+        hydrated: true,
+      };
+      return { ...s, messages, pending, retry: null };
+    }
+    case "local_send_failed": {
+      const messages = state.messages.filter((m) => !(m.kind === "user" && m.optimistic && m.metadata?.startedAt === input.startedAt));
+      const pending = state.pending && state.pending.metadata.startedAt === input.startedAt && !hasVisibleBlocks(state.pending.blocks) ? null : state.pending;
+      return { ...state, messages, pending };
+    }
+    case "local_send_accepted": {
+      const i = state.messages.findIndex((m) => m.kind === "user" && m.optimistic && m.metadata?.startedAt === input.startedAt);
+      if (i < 0) return state;
+      const messages = state.messages.slice();
+      const { optimistic: _o, ...rest } = messages[i] as UserMsg;
+      messages[i] = rest as UserMsg;
+      return { ...state, messages };
+    }
+    case "hydrate_cache":
+      return state.loaded ? state : { ...input.state, fromCache: true, loaded: false };
+    case "reset":
+      return emptyTranscript(state.convId);
+    default:
+      return state;
+  }
+}
+
+// ── helpers ─────────────────────────────────────────────────────────
+
+function withPending(state: TranscriptState, f: (p: PendingAI) => PendingAI): TranscriptState {
+  return state.pending ? { ...state, pending: f(state.pending) } : state;
+}
+
+function finishStream(state: TranscriptState): TranscriptState {
+  return {
+    ...state,
+    messages: state.tail.length ? [...state.messages, ...state.tail] : state.messages,
+    tail: [],
+    pending: null,
+    retry: null,
+    compactionStartedAt: null,
+    connectionWait: null,
+  };
+}
+
+/** Move the visible live segment into `messages` as its own message; the turn continues empty. */
+function commitPendingSegment(state: TranscriptState): TranscriptState {
+  const p = state.pending;
+  if (!p || !hasVisibleBlocks(p.blocks)) return state;
+  const seg: AssistantMsg = { kind: "assistant", key: p.key, blocks: p.blocks, metadata: { ...p.metadata } };
+  const messages = [...state.messages, seg];
+  return {
+    ...state,
+    messages,
+    pending: { ...p, key: nextKey(messages, identityBase("assistant", p.metadata.startedAt, undefined)), blocks: [], committed: [...p.committed, ...p.blocks] },
+  };
+}
+
+function pendingFromPayload(payload: AIMessagePayload, messages: readonly Msg[], previous: PendingAI | null): PendingAI {
+  const startedAt = payload.metadata?.startedAt ?? previous?.metadata.startedAt ?? Date.now();
+  const base = identityBase("assistant", startedAt, undefined);
+  const keep = previous && previous.metadata.startedAt === startedAt ? previous.key : nextKey(messages, base);
+  return {
+    key: keep,
+    blocks: payload.blocks,
+    metadata: payload.metadata ?? { startedAt, endedAt: null, model: previous?.metadata.model ?? "", tokens: 0 },
+    blockOffset: Math.max(0, payload.blockOffset ?? 0),
+    committed: [],
+    hydrated: true,
+  };
+}
+
+/** Keep an unconfirmed optimistic user echo that the canonical window does not contain yet. */
+function restoreOptimistic(prev: readonly Msg[], next: Msg[]): Msg[] {
+  const optimistic = prev.filter((m): m is UserMsg => m.kind === "user" && !!m.optimistic);
+  if (!optimistic.length) return next;
+  const have = new Set(next.filter((m) => m.kind === "user").map((m) => m.metadata?.startedAt));
+  const missing = optimistic.filter((m) => !have.has(m.metadata?.startedAt));
+  return missing.length ? [...next, ...missing] : next;
+}
+
+/** Drop older duplicates of user turns (same queue entry or clock); the newest copy wins. */
+function dedupeUsers(msgs: Msg[]): Msg[] {
+  const seen = new Set<string>();
+  const out: Msg[] = [];
+  let dropped = false;
+  for (let i = msgs.length - 1; i >= 0; i--) {
+    const m = msgs[i]!;
+    if (m.kind === "user" && m.metadata) {
+      const id = m.metadata.queueEntryId ? `q:${m.metadata.queueEntryId}` : `t:${m.metadata.startedAt}`;
+      if (seen.has(id)) { dropped = true; continue; }
+      seen.add(id);
+    }
+    out.push(m);
+  }
+  return dropped ? out.reverse() : msgs;
+}
+
+/** Reuse previous message objects that are structurally identical (keeps UI identity + skips renders). */
+function reuseIdentical(prev: readonly Msg[], next: Msg[]): Msg[] {
+  if (!prev.length) return next;
+  const byKey = new Map(prev.map((m) => [m.key, m]));
+  return next.map((m) => {
+    const old = byKey.get(m.key);
+    if (!old || !sameMsg(old, m)) return m;
+    if (old.idx === m.idx && (old.kind !== "assistant" || old.blockStart === (m as AssistantMsg).blockStart)) return old;
+    // Same content, new position (local → canonical): keep inner references so views skip work.
+    const moved = { ...old } as Msg;
+    if (m.idx === undefined) delete moved.idx; else moved.idx = m.idx;
+    if (moved.kind === "assistant") {
+      const bs = (m as AssistantMsg).blockStart;
+      if (bs === undefined) delete moved.blockStart; else moved.blockStart = bs;
+    }
+    if (moved.kind === "user" && m.kind === "user") {
+      moved.metadata = m.metadata;
+      if (m.unwindFingerprint) moved.unwindFingerprint = m.unwindFingerprint;
+      if (m.contextCheckpoint) moved.contextCheckpoint = m.contextCheckpoint;
+    }
+    return moved;
+  });
+}
+
+function sameMsg(a: Msg, b: Msg): boolean {
+  if (a.kind !== b.kind) return false;
+  switch (a.kind) {
+    case "assistant": {
+      const bb = b as AssistantMsg;
+      return a.metadata?.endedAt === bb.metadata?.endedAt && a.metadata?.tokens === bb.metadata?.tokens && blocksSame(a.blocks, bb.blocks);
+    }
+    case "user": {
+      const bu = b as UserMsg;
+      return a.text === bu.text && !!a.optimistic === !!bu.optimistic && (a.images?.length ?? 0) === (bu.images?.length ?? 0)
+        && (a.contextCheckpoint?.editable ?? true) === (bu.contextCheckpoint?.editable ?? true);
+    }
+    case "system":
+      return a.text === (b as SystemMsg).text && a.color === (b as SystemMsg).color;
+    case "instructions":
+      return a.text === (b as typeof a).text;
+  }
+}
+
+function blocksSame(a: readonly Block[], b: readonly Block[]): boolean {
+  if (a === b) return true;
+  if (a.length !== b.length) return false;
+  for (let i = 0; i < a.length; i++) {
+    const x = a[i]!, y = b[i]!;
+    if (x.type !== y.type) return false;
+    if (x.type === "text" || x.type === "thinking") { if (x.text !== (y as typeof x).text) return false; }
+    else if (x.type === "tool_call") { if (x.toolCallId !== (y as typeof x).toolCallId || x.summary !== (y as typeof x).summary) return false; }
+    else if (x.type === "tool_result") {
+      const yr = y as typeof x;
+      if (x.toolCallId !== yr.toolCallId || x.output !== yr.output || x.isError !== yr.isError || (x.images?.length ?? 0) !== (yr.images?.length ?? 0)) return false;
+    }
+  }
+  return true;
+}
+
+function finalize(prev: TranscriptState, messages: Msg[]): Msg[] {
+  return reuseIdentical(prev.messages, assignKeys(dedupeUsers(messages)));
+}
+
+function windowFrom(ev: { historyStartIndex?: number; historyStartBlockIndex?: number; historyStartUserIndex?: number; historyTotalEntries?: number; hasOlderHistory?: boolean }, entries: DisplayEntry[]) {
+  const nonInstr = entries.filter((e) => e.type !== "system_instructions").length;
+  return {
+    startIndex: ev.historyStartIndex ?? 0,
+    startBlockIndex: ev.historyStartBlockIndex ?? 0,
+    startUserIndex: ev.historyStartUserIndex ?? 0,
+    total: ev.historyTotalEntries ?? (ev.historyStartIndex ?? 0) + nonInstr,
+    hasOlder: ev.hasOlderHistory ?? false,
+  };
+}
+
+function onLoaded(state: TranscriptState, ev: ConversationLoadedEvent): TranscriptState {
+  const window = windowFrom(ev, ev.entries);
+  const { instructions, msgs } = entriesToMsgs(ev.entries, window.startIndex, window.startBlockIndex);
+  let messages: Msg[] = instructions ? [instructions, ...msgs] : msgs;
+  messages = restoreOptimistic(state.messages, messages);
+  let pending: PendingAI | null = null;
+  if (ev.pendingAI) {
+    const fresh = pendingFromPayload(ev.pendingAI, messages, state.pending);
+    // A local tail that is already ahead of the snapshot keeps its text.
+    if (state.loaded && state.pending && state.pending.metadata.startedAt === fresh.metadata.startedAt && isStrictExtension(fresh.blocks, state.pending.blocks)) {
+      pending = { ...state.pending, blockOffset: fresh.blockOffset };
+    } else pending = fresh;
+  } else if (state.pending && state.messages.some((m) => m.kind === "user" && m.optimistic && m.metadata?.startedAt === state.pending!.metadata.startedAt)) {
+    // Our own send is still in flight; the daemon has not started the turn yet.
+    pending = state.pending;
+  }
+  return {
+    ...state,
+    loaded: true,
+    fromCache: false,
+    needsReload: false,
+    messages: finalize(state, messages),
+    pending,
+    tail: pending ? state.tail : [],
+    window,
+    provider: ev.provider,
+    model: ev.model,
+    effort: ev.effort,
+    fastMode: ev.fastMode,
+    contextTokens: ev.contextTokens,
+    goal: ev.goal ?? null,
+    toolOutputsIncluded: ev.toolOutputsIncluded,
+    retry: pending ? state.retry : null,
+    compactionStartedAt: pending ? state.compactionStartedAt : null,
+    connectionWait: pending ? state.connectionWait : null,
+  };
+}
+
+/** Whether a page response continues exactly where the loaded window starts. */
+export function pageMatches(state: TranscriptState, ev: ConversationHistoryLoadedEvent): boolean {
+  return ev.historyEndIndex === state.window.startIndex && (ev.historyEndBlockIndex ?? 0) === state.window.startBlockIndex;
+}
+
+function onHistoryPage(state: TranscriptState, ev: ConversationHistoryLoadedEvent): TranscriptState {
+  if (!state.loaded || !pageMatches(state, ev)) return state;
+  const { msgs: older } = entriesToMsgs(ev.entries, ev.historyStartIndex, ev.historyStartBlockIndex ?? 0);
+  const instr = state.messages.filter((m) => m.kind === "instructions");
+  let rest = state.messages.filter((m) => m.kind !== "instructions");
+  if ((ev.historyEndBlockIndex ?? 0) > 0 && older.length) {
+    // The page ends inside the entry our window starts in: join head + tail into one message.
+    const head = older.pop()! as AssistantMsg;
+    const first = rest[0];
+    if (first && first.kind === "assistant" && first.idx === ev.historyEndIndex) {
+      const joined: AssistantMsg = { ...first, blocks: [...head.blocks, ...first.blocks] };
+      if (head.blockStart) joined.blockStart = head.blockStart; else delete joined.blockStart;
+      rest = [joined, ...rest.slice(1)];
+    } else older.push(head);
+  }
+  return {
+    ...state,
+    messages: finalize(state, [...instr, ...older, ...rest]),
+    window: {
+      startIndex: ev.historyStartIndex,
+      startBlockIndex: ev.historyStartBlockIndex ?? 0,
+      startUserIndex: ev.historyStartUserIndex,
+      total: ev.historyTotalEntries,
+      hasOlder: ev.hasOlderHistory,
+    },
+  };
+}
+
+function onHistoryUpdated(state: TranscriptState, ev: HistoryUpdatedEvent): TranscriptState {
+  const evWindow = windowFrom(ev, ev.entries);
+  const { instructions, msgs } = entriesToMsgs(ev.entries, evWindow.startIndex, evWindow.startBlockIndex);
+  let window = evWindow;
+  let body = msgs;
+  const keepPrefix = state.loaded && !ev.resetHistoryWindow && state.window.startIndex < evWindow.startIndex;
+  if (keepPrefix) {
+    const prefix = state.messages.filter((m) => m.kind !== "instructions" && m.idx !== undefined && m.idx < evWindow.startIndex);
+    if (evWindow.startBlockIndex > 0 && body[0]?.kind === "assistant") {
+      const local = state.messages.find((m): m is AssistantMsg => m.kind === "assistant" && m.idx === evWindow.startIndex);
+      if (local) {
+        const head = local.blocks.slice(0, Math.max(0, evWindow.startBlockIndex - (local.blockStart ?? 0)));
+        const first = body[0] as AssistantMsg;
+        const joined: AssistantMsg = { ...first, blocks: [...head, ...first.blocks] };
+        if (local.blockStart) joined.blockStart = local.blockStart; else delete joined.blockStart;
+        body = [joined, ...body.slice(1)];
+      }
+    }
+    body = [...prefix, ...body];
+    window = { ...state.window, total: evWindow.total };
+  }
+  const instr = instructions ?? (state.messages.find((m) => m.kind === "instructions") ?? null);
+  let messages: Msg[] = instr ? [instr, ...body] : body;
+  messages = restoreOptimistic(state.messages, messages);
+  let pending = state.pending;
+  if ("pendingAI" in ev && ev.pendingAI !== undefined) {
+    pending = ev.pendingAI ? pendingFromPayload(ev.pendingAI, messages, state.pending) : null;
+  }
+  return {
+    ...state,
+    loaded: true,
+    fromCache: false,
+    messages: finalize(state, messages),
+    pending,
+    tail: pending ? state.tail : [],
+    window,
+    contextTokens: ev.contextTokens,
+    toolOutputsIncluded: ev.toolOutputsIncluded,
+  };
+}
+
+function hash(text: string): string {
+  let h = 2166136261;
+  for (let i = 0; i < text.length; i++) h = Math.imul(h ^ text.charCodeAt(i), 16777619);
+  return (h >>> 0).toString(36);
+}

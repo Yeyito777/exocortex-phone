@@ -1,0 +1,52 @@
+/**
+ * User settings (persisted under `settings`). Add a field here with a default,
+ * then expose it in a settings section (src/ui/settings/sections.tsx).
+ */
+import { effect, signal } from "@preact/signals";
+import { DEFAULT_THEME, isThemeName, type ThemeName } from "../theme/themes";
+import type { Persist } from "./persist";
+
+export interface Settings {
+  theme: ThemeName;
+  /** Expand thinking blocks by default. */
+  expandThinking: boolean;
+  /** Expand tool calls by default. */
+  expandTools: boolean;
+  haptics: boolean;
+  /** Post a notification when a chat finishes while not on screen. */
+  notifyOnComplete: boolean;
+}
+
+export const DEFAULT_SETTINGS: Settings = {
+  theme: DEFAULT_THEME,
+  expandThinking: false,
+  expandTools: false,
+  haptics: true,
+  notifyOnComplete: true,
+};
+
+export class SettingsStore {
+  readonly value = signal<Settings>(DEFAULT_SETTINGS);
+
+  constructor(private readonly persist: Persist) {}
+
+  hydrate(raw: unknown): void {
+    if (!raw || typeof raw !== "object") return;
+    const r = raw as Partial<Settings>;
+    this.value.value = {
+      ...DEFAULT_SETTINGS,
+      ...r,
+      theme: isThemeName(r.theme) ? r.theme : DEFAULT_SETTINGS.theme,
+    };
+  }
+
+  update(patch: Partial<Settings>): void {
+    this.value.value = { ...this.value.value, ...patch };
+    this.persist.schedule("settings", 100, () => this.value.value);
+  }
+
+  /** Run `f` now and whenever settings change. */
+  watch(f: (s: Settings) => void): () => void {
+    return effect(() => f(this.value.value));
+  }
+}

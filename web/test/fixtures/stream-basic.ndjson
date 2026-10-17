@@ -1,0 +1,72 @@
+{"type":"__local_send","convId":"1792265928289-9c1f0a","text":"Reply with a two-item markdown list about whales, then one sentence with inline math $e^{i\\pi}+1=0$. Keep it short.","startedAt":1792265928289}
+{"type":"conversation_created","reqId":"script-3-1792265928289","convId":"1792265928289-9c1f0a","provider":"anthropic","model":"claude-haiku-5-5","effort":"low","fastMode":false,"goal":null}
+{"type":"conversation_updated","summary":{"id":"1792265928289-9c1f0a","provider":"anthropic","model":"claude-haiku-5-5","effort":"low","fastMode":false,"createdAt":1792265928436,"updatedAt":1792265928436,"messageCount":1,"title":"pending","goal":null,"marked":false,"pinned":false,"muted":false,"sortOrder":-1,"folderId":"folder-1792265927964-96ktkb","streaming":false,"providerWaiting":false,"unread":false,"subagentCount":0,"backgroundTaskCount":0,"tasks":[],"integrations":[]}}
+{"type":"conversation_updated","summary":{"id":"1792265928289-9c1f0a","provider":"anthropic","model":"claude-haiku-5-5","effort":"low","fastMode":false,"createdAt":1792265928436,"updatedAt":1792265928441,"messageCount":1,"title":"pending","goal":null,"marked":false,"pinned":false,"muted":false,"sortOrder":-1,"folderId":"folder-1792265927964-96ktkb","streaming":true,"providerWaiting":false,"unread":false,"subagentCount":0,"backgroundTaskCount":0,"tasks":[],"integrations":[]}}
+{"type":"streaming_started","convId":"1792265928289-9c1f0a","provider":"anthropic","model":"claude-haiku-5-5","streamSeq":1,"snapshotKind":"start","startedAt":1792265928289,"workTimerStartedAt":1792265928289,"generationThroughput":{"provider":"anthropic","model":"claude-haiku-5-5","rates":[]}}
+{"type":"btw_snapshot","convId":"1792265928289-9c1f0a","btw":null}
+{"type":"ack","convId":"1792265928289-9c1f0a"}
+{"type":"conversation_updated","summary":{"id":"1792265928289-9c1f0a","provider":"anthropic","model":"claude-haiku-5-5","effort":"low","fastMode":false,"createdAt":1792265928436,"updatedAt":1792265928441,"messageCount":1,"title":"whale facts list","goal":null,"marked":false,"pinned":false,"muted":false,"sortOrder":-1,"folderId":"folder-1792265927964-96ktkb","streaming":true,"providerWaiting":false,"unread":false,"subagentCount":0,"backgroundTaskCount":0,"tasks":[],"integrations":[]}}
+{"type":"block_start","convId":"1792265928289-9c1f0a","streamSeq":2,"blockType":"thinking"}
+{"type":"thinking_chunk","convId":"1792265928289-9c1f0a","streamSeq":3,"text":"This"}
+{"type":"thinking_chunk","convId":"1792265928289-9c1f0a","streamSeq":4,"text":" is a simple request"}
+{"type":"thinking_chunk","convId":"1792265928289-9c1f0a","streamSeq":5,"text":":"}
+{"type":"thinking_chunk","convId":"1792265928289-9c1f0a","streamSeq":6,"text":" a two"}
+{"type":"thinking_chunk","convId":"1792265928289-9c1f0a","streamSeq":7,"text":"-item"}
+{"type":"thinking_chunk","convId":"1792265928289-9c1f0a","streamSeq":8,"text":" markdown list"}
+{"type":"thinking_chunk","convId":"1792265928289-9c1f0a","streamSeq":9,"text":" about"}
+{"type":"thinking_chunk","convId":"1792265928289-9c1f0a","streamSeq":10,"text":" wh"}
+{"type":"thinking_chunk","convId":"1792265928289-9c1f0a","streamSeq":11,"text":"ales follow"}
+{"type":"thinking_chunk","convId":"1792265928289-9c1f0a","streamSeq":12,"text":"ed by one"}
+{"type":"thinking_chunk","convId":"1792265928289-9c1f0a","streamSeq":13,"text":" sentence with in"}
+{"type":"thinking_chunk","convId":"1792265928289-9c1f0a","streamSeq":14,"text":"line math. No t"}
+{"type":"thinking_chunk","convId":"1792265928289-9c1f0a","streamSeq":15,"text":"ools needed."}
+{"type":"thinking_chunk","convId":"1792265928289-9c1f0a","streamSeq":16,"text":"\n\n"}
+{"type":"block_start","convId":"1792265928289-9c1f0a","streamSeq":17,"blockType":"text"}
+{"type":"text_chunk","convId":"1792265928289-9c1f0a","streamSeq":18,"text":"-"}
+{"type":"text_chunk","convId":"1792265928289-9c1f0a","streamSeq":19,"text":" **Size"}
+{"type":"text_chunk","convId":"1792265928289-9c1f0a","streamSeq":20,"text":":** Bl"}
+{"type":"text_chunk","convId":"1792265928289-9c1f0a","streamSeq":21,"text":"ue whales are the largest anim"}
+{"type":"text_chunk","convId":"1792265928289-9c1f0a","streamSeq":22,"text":"als known to have"}
+{"type":"text_chunk","convId":"1792265928289-9c1f0a","streamSeq":23,"text":" l"}
+{"type":"text_chunk","convId":"1792265928289-9c1f0a","streamSeq":24,"text":"ived, reaching about 30"}
+{"type":"text_chunk","convId":"1792265928289-9c1f0a","streamSeq":25,"text":" m"}
+{"type":"text_chunk","convId":"1792265928289-9c1f0a","streamSeq":26,"text":" ("}
+{"type":"text_chunk","convId":"1792265928289-9c1f0a","streamSeq":27,"text":"100"}
+{"type":"text_chunk","convId":"1792265928289-9c1f0a","streamSeq":28,"text":" ft) and "}
+{"type":"text_chunk","convId":"1792265928289-9c1f0a","streamSeq":29,"text":"190 t"}
+{"type":"text_chunk","convId":"1792265928289-9c1f0a","streamSeq":30,"text":"onnes.\n- **"}
+{"type":"text_chunk","convId":"1792265928289-9c1f0a","streamSeq":31,"text":"Communication:** Hum"}
+{"type":"text_chunk","convId":"1792265928289-9c1f0a","streamSeq":32,"text":"pback whales s"}
+{"type":"text_chunk","convId":"1792265928289-9c1f0a","streamSeq":33,"text":"ing compl"}
+{"type":"text_chunk","convId":"1792265928289-9c1f0a","streamSeq":34,"text":"ex,"}
+{"type":"text_chunk","convId":"1792265928289-9c1f0a","streamSeq":35,"text":" struct"}
+{"type":"text_chunk","convId":"1792265928289-9c1f0a","streamSeq":36,"text":"ured songs that can"}
+{"type":"text_chunk","convId":"1792265928289-9c1f0a","streamSeq":37,"text":" car"}
+{"type":"text_chunk","convId":"1792265928289-9c1f0a","streamSeq":38,"text":"ry across"}
+{"type":"text_chunk","convId":"1792265928289-9c1f0a","streamSeq":39,"text":" many k"}
+{"type":"text_chunk","convId":"1792265928289-9c1f0a","streamSeq":40,"text":"ilometres"}
+{"type":"text_chunk","convId":"1792265928289-9c1f0a","streamSeq":41,"text":" of"}
+{"type":"text_chunk","convId":"1792265928289-9c1f0a","streamSeq":42,"text":" ocean.\n\nEuler"}
+{"type":"text_chunk","convId":"1792265928289-9c1f0a","streamSeq":43,"text":"'s identity,"}
+{"type":"text_chunk","convId":"1792265928289-9c1f0a","streamSeq":44,"text":" $e^{i\\pi"}
+{"type":"text_chunk","convId":"1792265928289-9c1f0a","streamSeq":45,"text":"}+1=0$, is"}
+{"type":"text_chunk","convId":"1792265928289-9c1f0a","streamSeq":46,"text":" a fav"}
+{"type":"text_chunk","convId":"1792265928289-9c1f0a","streamSeq":47,"text":"ourite wh"}
+{"type":"text_chunk","convId":"1792265928289-9c1f0a","streamSeq":48,"text":"ale-free"}
+{"type":"text_chunk","convId":"1792265928289-9c1f0a","streamSeq":49,"text":" example"}
+{"type":"text_chunk","convId":"1792265928289-9c1f0a","streamSeq":50,"text":" of how el"}
+{"type":"text_chunk","convId":"1792265928289-9c1f0a","streamSeq":51,"text":"eg"}
+{"type":"text_chunk","convId":"1792265928289-9c1f0a","streamSeq":52,"text":"ant"}
+{"type":"text_chunk","convId":"1792265928289-9c1f0a","streamSeq":53,"text":"ly math"}
+{"type":"text_chunk","convId":"1792265928289-9c1f0a","streamSeq":54,"text":" can"}
+{"type":"text_chunk","convId":"1792265928289-9c1f0a","streamSeq":55,"text":" connect five f"}
+{"type":"text_chunk","convId":"1792265928289-9c1f0a","streamSeq":56,"text":"undamental constants."}
+{"type":"tokens_update","convId":"1792265928289-9c1f0a","streamSeq":57,"tokens":181,"generationThroughput":{"provider":"anthropic","model":"claude-haiku-5-5","rates":[79.1479783624729]}}
+{"type":"context_update","convId":"1792265928289-9c1f0a","streamSeq":58,"contextTokens":28316}
+{"type":"context_update","convId":"1792265928289-9c1f0a","streamSeq":59,"contextTokens":28497}
+{"type":"message_complete","convId":"1792265928289-9c1f0a","streamSeq":60,"blocks":[{"type":"thinking","text":"This is a simple request: a two-item markdown list about whales followed by one sentence with inline math. No tools needed.\n\n"},{"type":"text","text":"- **Size:** Blue whales are the largest animals known to have lived, reaching about 30 m (100 ft) and 190 tonnes.\n- **Communication:** Humpback whales sing complex, structured songs that can carry across many kilometres of ocean.\n\nEuler's identity, $e^{i\\pi}+1=0$, is a favourite whale-free example of how elegantly math can connect five fundamental constants."}],"endedAt":1792265931708,"tokens":181,"generationThroughput":{"provider":"anthropic","model":"claude-haiku-5-5","rates":[79.1479783624729]}}
+{"type":"conversation_updated","summary":{"id":"1792265928289-9c1f0a","provider":"anthropic","model":"claude-haiku-5-5","effort":"low","fastMode":false,"createdAt":1792265928436,"updatedAt":1792265931714,"messageCount":2,"title":"whale facts list","goal":null,"marked":false,"pinned":false,"muted":false,"sortOrder":-1,"folderId":"folder-1792265927964-96ktkb","streaming":true,"providerWaiting":false,"unread":false,"subagentCount":0,"backgroundTaskCount":0,"tasks":[],"integrations":[]}}
+{"type":"streaming_stopped","convId":"1792265928289-9c1f0a","streamSeq":61}
+{"type":"conversation_updated","summary":{"id":"1792265928289-9c1f0a","provider":"anthropic","model":"claude-haiku-5-5","effort":"low","fastMode":false,"createdAt":1792265928436,"updatedAt":1792265931714,"messageCount":2,"title":"whale facts list","goal":null,"marked":false,"pinned":false,"muted":false,"sortOrder":-1,"folderId":"folder-1792265927964-96ktkb","streaming":false,"providerWaiting":false,"unread":false,"subagentCount":0,"backgroundTaskCount":0,"tasks":[],"integrations":[]}}
+{"type":"conversation_loaded","reqId":"script-4-1792265933169","convId":"1792265928289-9c1f0a","provider":"anthropic","model":"claude-haiku-5-5","effort":"low","fastMode":false,"entries":[{"type":"user","text":"Reply with a two-item markdown list about whales, then one sentence with inline math $e^{i\\pi}+1=0$. Keep it short.","metadata":{"startedAt":1792265928289,"endedAt":1792265928289,"model":"claude-haiku-5-5","tokens":0},"unwindFingerprint":"f8a4214189d6199bc449f75d","contextCheckpoint":{"editable":true,"contextTokens":null}},{"type":"ai","blocks":[{"type":"thinking","text":"This is a simple request: a two-item markdown list about whales followed by one sentence with inline math. No tools needed.\n\n"},{"type":"text","text":"- **Size:** Blue whales are the largest animals known to have lived, reaching about 30 m (100 ft) and 190 tonnes.\n- **Communication:** Humpback whales sing complex, structured songs that can carry across many kilometres of ocean.\n\nEuler's identity, $e^{i\\pi}+1=0$, is a favourite whale-free example of how elegantly math can connect five fundamental constants."}],"metadata":{"startedAt":1792265928289,"workTimerStartedAt":1792265928289,"endedAt":1792265931708,"model":"claude-haiku-5-5","tokens":181,"generationThroughput":{"provider":"anthropic","model":"claude-haiku-5-5","rates":[79.1479783624729]}}}],"contextTokens":28497,"toolOutputsIncluded":false,"goal":null,"btw":null}
+{"type":"conversation_loaded","reqId":"script-4-1792265933169","convId":"1792265928289-9c1f0a","provider":"anthropic","model":"claude-haiku-5-5","effort":"low","fastMode":false,"entries":[{"type":"user","text":"Reply with a two-item markdown list about whales, then one sentence with inline math $e^{i\\pi}+1=0$. Keep it short.","metadata":{"startedAt":1792265928289,"endedAt":1792265928289,"model":"claude-haiku-5-5","tokens":0},"unwindFingerprint":"f8a4214189d6199bc449f75d","contextCheckpoint":{"editable":true,"contextTokens":null}},{"type":"ai","blocks":[{"type":"thinking","text":"This is a simple request: a two-item markdown list about whales followed by one sentence with inline math. No tools needed.\n\n"},{"type":"text","text":"- **Size:** Blue whales are the largest animals known to have lived, reaching about 30 m (100 ft) and 190 tonnes.\n- **Communication:** Humpback whales sing complex, structured songs that can carry across many kilometres of ocean.\n\nEuler's identity, $e^{i\\pi}+1=0$, is a favourite whale-free example of how elegantly math can connect five fundamental constants."}],"metadata":{"startedAt":1792265928289,"workTimerStartedAt":1792265928289,"endedAt":1792265931708,"model":"claude-haiku-5-5","tokens":181,"generationThroughput":{"provider":"anthropic","model":"claude-haiku-5-5","rates":[79.1479783624729]}}}],"contextTokens":28497,"toolOutputsIncluded":false,"goal":null,"btw":null}

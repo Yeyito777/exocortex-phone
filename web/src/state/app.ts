@@ -1,0 +1,528 @@
+/**
+ * App root: owns the bridge, daemon client and every store, routes daemon
+ * events into stores (`handleEvent`) and exposes user actions. UI components
+ * receive the App through context (src/ui/context.ts) and never talk to the
+ * bridge or daemon directly except through these actions.
+ */
+import { batch, effect, signal } from "@preact/signals";
+import type { Bridge, Hello, SSHState } from "../bridge/types";
+import { DaemonClient, DaemonError, type ConnectedContext } from "../daemon/client";
+import type {
+  ConversationCreatedEvent,
+  ConversationLoadedEvent,
+  ConversationSummary,
+  Event,
+  ImageAttachment,
+  QueueTiming,
+  ToolOutputsLoadedEvent,
+} from "../daemon/types";
+import { DaemonInfoStore, type DaemonInfoSnapshot } from "./daemon-info";
+import { DraftStore, newDraftId } from "./drafts";
+import { ImageStore } from "./images";
+import { Persist } from "./persist";
+import { SettingsStore } from "./settings";
+import { SidebarStore } from "./sidebar";
+import { TRANSCRIPT_EVENTS } from "./transcript/reducer";
+import { Transcripts } from "./transcripts";
+import { UiStore, type Page, type UiSnapshot } from "./ui";
+import { UpdatesStore } from "./updates";
+import { applyTheme } from "../theme/apply";
+import { findCommand } from "../commands/registry";
+
+const OLDER_PAGE_TURNS = 15;
+const INITIAL_BACKFILL_TURNS = 10;
+
+interface SidebarCache {
+  v: 1;
+  savedAt: number;
+  conversations: ConversationSummary[];
+  folders: import("../daemon/types").FolderSummary[];
+}
+
+export class App {
+  readonly persist: Persist;
+  readonly client: DaemonClient;
+  readonly sidebar = new SidebarStore();
+  readonly daemon = new DaemonInfoStore();
+  readonly settings: SettingsStore;
+  readonly drafts: DraftStore;
+  readonly ui: UiStore;
+  readonly transcripts: Transcripts;
+  readonly images: ImageStore;
+  readonly updates: UpdatesStore;
+  readonly ssh = signal<SSHState | null>(null);
+  readonly appState = signal<"active" | "inactive" | "background">("active");
+  readonly identity = signal<{ publicKey: string; fingerprint: string } | null>(null);
+  /** Last time the user typed into a composer (ms). */
+  lastTypedAt = 0;
+  private readonly disposers: (() => void)[] = [];
+
+  constructor(readonly bridge: Bridge) {
+    this.persist = new Persist(bridge);
+    this.client = new DaemonClient(bridge, {
+      log: (level, message, data) => bridge.send("shell.log", { level, message, ...(data !== undefined ? { data } : {}) }),
+    });
+    this.settings = new SettingsStore(this.persist);
+    this.drafts = new DraftStore(this.persist);
+    this.ui = new UiStore(this.persist, () => [...this.sidebar.expanded.value]);
+    this.transcripts = new Transcripts(this.persist);
+    this.images = new ImageStore(this.client);
+    this.updates = new UpdatesStore(bridge, {
+      isIdle: () => this.isIdle(),
+      isSafe: () => !this.ui.touching.value && !this.ui.sheetOpen.value && Date.now() - this.lastTypedAt > 2500,
+      flush: () => this.flush(),
+    });
+  }
+
+  get hello(): Hello {
+    return this.bridge.hello;
+  }
+
+  // ── boot ──────────────────────────────────────────────────────────
+
+  /** Cold start: hydrate everything from storage (fast), before first render. */
+  async hydrate(): Promise<void> {
+    const keys = ["settings", "ui", "cache/sidebar", "cache/daemon", "cache/convIndex"];
+    const v = await this.persist.getManyJSON(keys);
+    batch(() => {
+      this.settings.hydrate(v.settings);
+      const ui = v.ui as Partial<UiSnapshot> | undefined;
+      this.ui.hydrate(ui ?? null);
+      if (ui?.expanded) this.sidebar.expanded.value = new Set(ui.expanded);
+      const sc = v["cache/sidebar"] as SidebarCache | undefined;
+      if (sc?.v === 1 && Array.isArray(sc.conversations)) this.sidebar.replaceAll(sc.conversations, sc.folders, true);
+      const dc = v["cache/daemon"] as DaemonInfoSnapshot | undefined;
+      if (dc?.providers) this.daemon.hydrate(dc);
+    });
+    applyTheme(this.settings.value.value.theme, this.bridge);
+    await this.transcripts.loadCacheIndex();
+    const open = this.ui.openConvId.value;
+    if (open) await this.transcripts.hydrateFromCache([open]);
+  }
+
+  /** Start network + background work (after first render). */
+  start(): void {
+    this.disposers.push(
+      this.client.onEvents((events) => batch(() => { for (const e of events) this.handleEvent(e); })),
+      this.client.onConnected((ctx) => this.onConnected(ctx)),
+      this.bridge.on("ssh.state", (s) => { const { type: _t, ...st } = s; this.ssh.value = st; }),
+      this.bridge.on("app.state", (e) => this.onAppState(e.state)),
+      this.bridge.on("keyboard", (e) => { const { type: _t, ...k } = e; this.ui.keyboard.value = k; }),
+      this.bridge.on("notifications.tapped", (e) => this.onNotificationTap(e.tap.data, e.tap.threadId)),
+      this.bridge.on("url.open", (e) => this.openURL(e.url)),
+      this.bridge.on("memory.warning", () => this.bridge.send("shell.log", { level: "warn", message: "memory warning" })),
+      this.settings.watch((s) => applyTheme(s.theme, this.bridge)),
+      // The open chat's local live turn lights its sidebar row before the daemon summary does.
+      effect(() => {
+        const id = this.ui.openConvId.value;
+        const streaming = id ? this.transcripts.peek(id)?.streaming.value ?? false : false;
+        this.sidebar.localStreaming.value = streaming ? id : null;
+      }),
+      // Persist the sidebar snapshot shortly after it changes.
+      effect(() => {
+        void this.sidebar.conversations.value;
+        void this.sidebar.folders.value;
+        if (!this.sidebar.loaded.value) return;
+        this.persist.schedule("cache/sidebar", 3000, () => ({
+          v: 1,
+          savedAt: Date.now(),
+          conversations: [...this.sidebar.conversations.value.values()],
+          folders: [...this.sidebar.folders.value.values()],
+        } satisfies SidebarCache));
+      }),
+      effect(() => {
+        void this.sidebar.expanded.value;
+        this.ui.save();
+      }),
+    );
+    void this.bridge.call("ssh.status").then((s) => { this.ssh.value = s; }, () => {});
+    void this.bridge.call("identity.get").then((id) => { this.identity.value = id; }, () => {});
+    void this.drafts.load();
+    this.client.start();
+    this.updates.start();
+    const tap = this.hello.launch.notificationTap;
+    if (tap) this.onNotificationTap(tap.data, tap.threadId);
+    if (this.hello.launch.url) this.openURL(this.hello.launch.url);
+    // Warm the rest of the transcript cache in the background.
+    setTimeout(() => void this.transcripts.loadCacheIndex().then((ids) => this.transcripts.hydrateFromCache(ids.filter((id) => !this.transcripts.peek(id)))), 1500);
+  }
+
+  /** Every (re)connection, before the bootstrap ping: catch up the open chat first. */
+  private onConnected(ctx: ConnectedContext): void {
+    const id = this.ui.openConvId.value;
+    if (id && !id.startsWith("pending:")) this.requestLoad(id, ctx);
+  }
+
+  private onAppState(state: "active" | "inactive" | "background"): void {
+    this.appState.value = state;
+    if (state === "background") void this.flush();
+    if (state === "active") {
+      const id = this.ui.openConvId.value;
+      if (id && this.ui.page.value === "chat") this.bridge.send("notifications.remove", { threadId: id });
+    }
+  }
+
+  /** Persist everything scheduled (drafts, ui, caches). */
+  async flush(): Promise<void> {
+    this.ui.save(0);
+    const open = this.ui.openConvId.value;
+    if (open) this.transcripts.saveSoon(open);
+    await this.persist.flush();
+  }
+
+  isIdle(): boolean {
+    if (this.ui.touching.value || this.ui.sheetOpen.value || this.ui.composerFocused.value) return false;
+    const draftId = this.currentDraftId();
+    if (this.drafts.get(draftId).trim()) return false;
+    return Date.now() - this.lastTypedAt > 3000;
+  }
+
+  // ── event routing ─────────────────────────────────────────────────
+
+  handleEvent(e: Event): void {
+    const convId = (e as { convId?: string }).convId;
+    switch (e.type) {
+      case "conversation_loaded": {
+        const store = this.transcripts.peek(e.convId);
+        if (!store) return;
+        if (store.loadReqId && e.reqId && e.reqId !== store.loadReqId) return;
+        store.dispatch(e);
+        store.loading.value = false;
+        store.loadError.value = null;
+        this.afterLoaded(store.convId, e);
+        this.transcripts.saveSoon(e.convId);
+        break;
+      }
+      case "conversation_history_loaded": {
+        const store = this.transcripts.peek(e.convId);
+        if (!store || (store.historyReqId && e.reqId !== store.historyReqId)) return;
+        store.dispatch(e);
+        store.loadingOlder.value = false;
+        store.historyReqId = null;
+        break;
+      }
+      case "conversation_updated": {
+        const prev = this.sidebar.conversations.value.get(e.summary.id);
+        this.sidebar.apply(e);
+        if (prev?.streaming && !e.summary.streaming) this.onConversationFinished(e.summary);
+        const store = this.transcripts.peek(e.summary.id);
+        if (store && !store.current.pending && e.summary.streaming === false) {
+          // nothing: the transcript reconciles via message_complete/history_updated
+        }
+        break;
+      }
+      case "conversation_deleted":
+        this.sidebar.apply(e);
+        this.transcripts.forget(e.convId);
+        if (this.ui.openConvId.value === e.convId) this.ui.openConvId.value = null;
+        break;
+      case "queue_notice":
+        if (!convId || convId === this.ui.openConvId.value) this.ui.toast(e.message, e.level === "error" ? "error" : "warning");
+        break;
+      case "error":
+        if (!e.reqId && (!convId || convId === this.ui.openConvId.value)) this.ui.toast(e.message, "error");
+        break;
+      default:
+        if (this.sidebar.apply(e)) {
+          if (e.type === "conversation_unwound") this.transcripts.route(e);
+          break;
+        }
+        if (this.daemon.apply(e)) {
+          if (e.type === "tools_available") this.persist.schedule("cache/daemon", 2000, () => this.daemon.snapshot());
+          break;
+        }
+        if (TRANSCRIPT_EVENTS.has(e.type) && convId) {
+          const store = this.transcripts.route(e);
+          if (store && (e.type === "message_complete" || e.type === "streaming_stopped" || e.type === "history_updated")) {
+            this.transcripts.saveSoon(convId);
+          }
+          if (store?.current.needsReload) this.requestLoad(convId);
+        }
+    }
+  }
+
+  private afterLoaded(convId: string, e: ConversationLoadedEvent): void {
+    const store = this.transcripts.peek(convId);
+    if (!store) return;
+    // Pre-buffer one more page so the first upward scroll never waits.
+    const visible = store.current.messages.length;
+    if (e.hasOlderHistory && visible < 24) this.loadOlder(convId, "initial-backfill");
+  }
+
+  private onConversationFinished(summary: ConversationSummary): void {
+    const s = this.settings.value.value;
+    if (!s.notifyOnComplete || summary.notificationsMuted) return;
+    const onScreen = this.appState.value === "active" && this.ui.page.value === "chat" && this.ui.openConvId.value === summary.id;
+    if (onScreen) return;
+    if (this.appState.value === "active") return; // in-app: the sidebar dot is enough
+    this.bridge.send("notifications.post", {
+      id: `done-${summary.id}-${summary.updatedAt}`,
+      title: summary.title || "Exocortex",
+      body: "Response finished",
+      threadId: summary.id,
+      data: { convId: summary.id },
+    });
+  }
+
+  private onNotificationTap(data: unknown, threadId?: string): void {
+    const convId = (data as { convId?: string } | undefined)?.convId ?? threadId;
+    if (convId) this.openConversation(convId);
+  }
+
+  openURL(url: string): void {
+    const m = /^exocortex:\/\/conversation\/([A-Za-z0-9._-]+)/.exec(url);
+    if (m) this.openConversation(m[1]!);
+  }
+
+  // ── navigation ────────────────────────────────────────────────────
+
+  setPage(page: Page): void {
+    if (this.ui.page.value === page) return;
+    this.ui.page.value = page;
+    this.ui.save();
+    if (page === "chat") {
+      const id = this.ui.openConvId.value;
+      if (id) this.bridge.send("notifications.remove", { threadId: id });
+    }
+  }
+
+  /** Open a conversation (or `null` for a new chat in `folderId`) and show the chat page. */
+  openConversation(convId: string | null, opts: { folderId?: string | null; page?: boolean } = {}): void {
+    const prev = this.ui.openConvId.value;
+    batch(() => {
+      if (convId === null) {
+        this.ui.newChatFolderId.value = opts.folderId ?? null;
+        this.ui.newChatRevision.value += 1;
+      }
+      this.ui.openConvId.value = convId;
+      if (opts.page !== false) this.ui.page.value = "chat";
+    });
+    this.ui.save();
+    if (prev && prev !== convId) this.client.send({ type: "unsubscribe", convId: prev });
+    if (!convId) return;
+    this.bridge.send("notifications.remove", { threadId: convId });
+    const store = this.transcripts.get(convId);
+    if (!store.current.loaded && !store.current.fromCache) void this.transcripts.hydrateFromCache([convId]);
+    if (prev !== convId || !store.current.loaded) this.requestLoad(convId);
+  }
+
+  /** load_conversation (implicitly subscribes). Stale answers are ignored by reqId. */
+  requestLoad(convId: string, ctx?: ConnectedContext): void {
+    const store = this.transcripts.get(convId);
+    const reqId = this.client.newReqId("load");
+    store.loadReqId = reqId;
+    store.historyReqId = null;
+    store.loadingOlder.value = false;
+    store.loading.value = true;
+    const rows = Math.max(20, Math.round((globalThis.innerHeight || 844) / 22));
+    const cols = Math.max(30, Math.round((globalThis.innerWidth || 390) / 8.6));
+    const cmd = { type: "load_conversation" as const, reqId, convId, requestedAt: Date.now(), turns: 10, viewport: { rows, cols } };
+    const req = ctx ? ctx.request(cmd, { accept: (e) => e.type === "conversation_loaded" }) : this.client.request(cmd, { accept: (e) => e.type === "conversation_loaded" });
+    req.catch((err: unknown) => {
+      if (store.loadReqId !== reqId) return;
+      store.loading.value = false;
+      store.loadError.value = err instanceof DaemonError ? err.message : "The conversation did not respond. Retry to resync; your draft is safe.";
+    });
+  }
+
+  loadOlder(convId: string, source: "viewport" | "initial-backfill" = "viewport"): void {
+    const store = this.transcripts.peek(convId);
+    if (!store) return;
+    const s = store.current;
+    if (!s.loaded || !s.window.hasOlder || store.loadingOlder.value || store.loading.value) return;
+    if (s.window.startIndex <= 0 && s.window.startBlockIndex <= 0) return;
+    const reqId = this.client.newReqId("hist");
+    store.historyReqId = reqId;
+    store.loadingOlder.value = true;
+    store.olderError.value = null;
+    this.client.request({
+      type: "load_conversation_history", reqId, convId, requestSource: source,
+      beforeEntryIndex: s.window.startIndex,
+      ...(s.window.startBlockIndex > 0 ? { beforeBlockIndex: s.window.startBlockIndex } : {}),
+      turns: source === "initial-backfill" ? INITIAL_BACKFILL_TURNS : OLDER_PAGE_TURNS,
+    }, { accept: (e) => e.type === "conversation_history_loaded" }).catch((err: unknown) => {
+      if (store.historyReqId !== reqId) return;
+      store.historyReqId = null;
+      store.loadingOlder.value = false;
+      store.olderError.value = err instanceof Error ? err.message : "Earlier history timed out.";
+    });
+  }
+
+  loadToolOutputs(convId: string, toolCallIds: string[]): void {
+    const store = this.transcripts.peek(convId);
+    if (!store) return;
+    const ids = toolCallIds.filter((id) => !store.toolOutputs.value.has(id) && !store.toolOutputsLoading.value.has(id));
+    if (!ids.length) return;
+    store.toolOutputsLoading.value = new Set([...store.toolOutputsLoading.value, ...ids]);
+    this.client.request<ToolOutputsLoadedEvent>({ type: "load_tool_outputs", convId, toolCallIds: ids }, { accept: (e) => e.type === "tool_outputs_loaded" })
+      .then((e) => store.applyToolOutputs(e, ids))
+      .catch(() => {
+        const loading = new Set(store.toolOutputsLoading.value);
+        const errors = new Map(store.toolOutputErrors.value);
+        for (const id of ids) { loading.delete(id); errors.set(id, "Tool result timed out. Tap to retry."); }
+        batch(() => { store.toolOutputsLoading.value = loading; store.toolOutputErrors.value = errors; });
+      });
+  }
+
+  // ── composing ─────────────────────────────────────────────────────
+
+  currentDraftId(): string {
+    return this.ui.openConvId.value ?? newDraftId(this.ui.newChatFolderId.value);
+  }
+
+  /** True when the open chat has a running turn (sends then queue). */
+  isStreaming(convId: string | null): boolean {
+    if (!convId) return false;
+    const store = this.transcripts.peek(convId);
+    return !!store?.current.pending || !!this.sidebar.conversations.value.get(convId)?.streaming;
+  }
+
+  /**
+   * Submit the composer text for the open chat: a slash command, a new
+   * conversation, a direct send, or (while a turn runs) a queued message.
+   */
+  async submit(text: string, opts: { timing?: QueueTiming; images?: ImageAttachment[] } = {}): Promise<boolean> {
+    const trimmed = text.trim();
+    if (!trimmed && !opts.images?.length) return false;
+    const command = findCommand(trimmed);
+    if (command) {
+      const draftId = this.currentDraftId();
+      this.drafts.clear(draftId);
+      try {
+        await command.command.run(this, command.args);
+      } catch (err) {
+        this.drafts.set(draftId, text);
+        this.ui.toast(err instanceof Error ? err.message : String(err), "error");
+        return false;
+      }
+      return true;
+    }
+    const convId = this.ui.openConvId.value;
+    if (!convId) return this.newConversation(text, this.ui.newChatFolderId.value, opts.images);
+    if (this.isStreaming(convId)) return this.queueMessage(convId, text, opts.timing ?? "message-end", opts.images);
+    return this.sendMessage(convId, text, opts.images);
+  }
+
+  async sendMessage(convId: string, text: string, images?: ImageAttachment[]): Promise<boolean> {
+    const store = this.transcripts.get(convId);
+    const startedAt = Date.now();
+    const summary = this.sidebar.conversations.value.get(convId);
+    store.dispatch({ type: "local_send", text, startedAt, ...(summary?.model ? { model: summary.model } : {}), ...(images ? { images } : {}) });
+    this.drafts.clear(convId);
+    this.haptic("light");
+    try {
+      await this.client.request({ type: "send_message", convId, text, startedAt, ...(images?.length ? { images } : {}) }, { accept: (e) => e.type === "ack" });
+      store.dispatch({ type: "local_send_accepted", startedAt });
+      return true;
+    } catch (err) {
+      // Never leave a message looking sent after telling the user it failed.
+      store.dispatch({ type: "local_send_failed", startedAt });
+      if (!this.drafts.get(convId)) this.drafts.set(convId, text);
+      this.ui.toast(`Not sent: ${err instanceof Error ? err.message : String(err)}`, "error");
+      return false;
+    }
+  }
+
+  async queueMessage(convId: string, text: string, timing: QueueTiming, images?: ImageAttachment[]): Promise<boolean> {
+    const queueId = crypto.randomUUID().toLowerCase();
+    const optimistic = { id: queueId, convId, text, timing, source: "daemon" as const, createdAt: Date.now(), ...(images?.length ? { images } : {}) };
+    this.sidebar.addOptimisticQueue(optimistic);
+    this.drafts.clear(convId);
+    this.haptic("light");
+    try {
+      await this.client.request({ type: "queue_message", queueId, convId, text, timing, ...(images?.length ? { images } : {}) }, { accept: (e) => e.type === "ack" });
+      return true;
+    } catch (err) {
+      this.sidebar.removeQueued(queueId);
+      if (!this.drafts.get(convId)) this.drafts.set(convId, text);
+      this.ui.toast(`Not queued: ${err instanceof Error ? err.message : String(err)}`, "error");
+      return false;
+    }
+  }
+
+  unqueue(queueId: string): void {
+    this.sidebar.removeQueued(queueId);
+    this.client.request({ type: "unqueue_message", queueId }).catch((err: unknown) => this.ui.toast(String(err instanceof Error ? err.message : err), "error"));
+  }
+
+  async newConversation(text: string, folderId: string | null, images?: ImageAttachment[]): Promise<boolean> {
+    const convId = `${Date.now()}-${Math.random().toString(16).slice(2, 8)}`;
+    const startedAt = Date.now();
+    const draftId = newDraftId(folderId);
+    const defaults = this.daemon.defaults.value?.defaults;
+    const now = Date.now();
+    let minOrder = 0;
+    for (const c of this.sidebar.conversations.value.values()) if (!c.pinned && (c.folderId ?? null) === folderId && c.sortOrder < minOrder) minOrder = c.sortOrder;
+    const placeholder: ConversationSummary = {
+      id: convId, provider: defaults?.provider ?? "anthropic", model: defaults?.model ?? "", effort: defaults?.effort ?? "high", fastMode: defaults?.fastMode ?? false,
+      createdAt: now, updatedAt: now, messageCount: 1, title: "", marked: false, pinned: false, streaming: true, unread: false,
+      sortOrder: minOrder - 1, folderId,
+    };
+    batch(() => {
+      this.sidebar.upsert(placeholder);
+      this.ui.openConvId.value = convId;
+    });
+    const store = this.transcripts.get(convId);
+    store.dispatch({ type: "local_send", text, startedAt, ...(defaults?.model ? { model: defaults.model } : {}), ...(images ? { images } : {}) });
+    store.loading.value = false;
+    this.drafts.clear(draftId);
+    this.ui.save();
+    this.haptic("light");
+    try {
+      const created = await this.client.request<ConversationCreatedEvent>({
+        type: "new_conversation", convId, title: "pending", folderId,
+        initialMessage: { text, startedAt, ...(images?.length ? { images } : {}) },
+      }, { accept: (e) => e.type === "conversation_created" });
+      store.dispatch({ type: "local_send_accepted", startedAt });
+      this.sidebar.patch(convId, { provider: created.provider, model: created.model, effort: created.effort, fastMode: created.fastMode });
+      if (this.ui.openConvId.value !== convId) this.client.send({ type: "unsubscribe", convId });
+      return true;
+    } catch (err) {
+      batch(() => {
+        this.sidebar.remove(convId);
+        this.transcripts.forget(convId);
+        if (this.ui.openConvId.value === convId) {
+          this.ui.openConvId.value = null;
+          this.ui.newChatFolderId.value = folderId;
+        }
+      });
+      if (!this.drafts.get(draftId)) this.drafts.set(draftId, text);
+      this.ui.toast(`Could not start the chat: ${err instanceof Error ? err.message : String(err)}`, "error");
+      return false;
+    }
+  }
+
+  async abort(convId: string): Promise<void> {
+    const pending = this.transcripts.peek(convId)?.current.pending;
+    this.haptic("medium");
+    try {
+      await this.client.request({ type: "abort", convId, ...(pending ? { expectedStartedAt: pending.metadata.startedAt } : {}), reason: "user" }, { timeoutMs: 12_000, accept: (e) => e.type === "ack" });
+    } catch (err) {
+      this.ui.toast(`Stop failed: ${err instanceof Error ? err.message : String(err)}`, "error");
+    }
+  }
+
+  // ── shell helpers ─────────────────────────────────────────────────
+
+  haptic(style: "light" | "medium" | "heavy" | "soft" | "rigid" | "selection", intensity?: number): void {
+    if (!this.settings.value.value.haptics) return;
+    if (style === "selection") this.bridge.send("haptics.selection");
+    else this.bridge.send("haptics.impact", { style, ...(intensity !== undefined ? { intensity } : {}) });
+  }
+
+  copy(text: string): void {
+    this.bridge.send("clipboard.writeText", { text });
+    this.haptic("light");
+    this.ui.toast("Copied");
+  }
+
+  openExternal(url: string): void {
+    void this.bridge.call("shell.openURL", { url }).catch(() => window.open(url, "_blank", "noopener"));
+  }
+
+  dispose(): void {
+    for (const d of this.disposers.splice(0)) d();
+    this.client.stop();
+    this.updates.stop();
+  }
+}

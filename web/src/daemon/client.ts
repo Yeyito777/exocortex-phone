@@ -1,0 +1,431 @@
+/**
+ * Daemon connection over a bridge SSH channel (NDJSON, one JSON object per line).
+ *
+ * Owns: channel lifecycle, reconnect with backoff, the connection handshake,
+ * reqId correlation with timeouts, and a liveness probe. It knows nothing about
+ * app state: `onConnected` hooks let the app send its own catch-up commands
+ * (subscribe/load the open chat) before the bootstrap `ping`, and every event is
+ * delivered to `onEvents` listeners in wire order, one call per bridge batch.
+ */
+import { signal, type ReadonlySignal } from "@preact/signals";
+import type { Bridge, SSHState } from "../bridge/types";
+import type { ClientCapability, Command, Event } from "./types";
+
+export const DAEMON_PORT = 46281;
+
+/** Capabilities this client implements (see ClientCapability in the protocol). */
+export const CLIENT_CAPABILITIES: ClientCapability[] = [
+  "targeted-unwind",
+  "sidebar-reorder-delta",
+  "sidebar-state-patch",
+  "history-block-pagination",
+];
+
+export type DaemonStatus = "offline" | "connecting" | "handshaking" | "ready";
+
+export class DaemonError extends Error {
+  constructor(message: string, readonly event?: Event) {
+    super(message);
+    this.name = "DaemonError";
+  }
+}
+export class ConnectionLostError extends Error {
+  constructor(message = "Connection to the daemon was lost.") {
+    super(message);
+    this.name = "ConnectionLostError";
+  }
+}
+export class RequestTimeoutError extends Error {
+  constructor(readonly command: string, timeoutMs: number) {
+    super(`${command} timed out after ${Math.round(timeoutMs / 1000)}s`);
+    this.name = "RequestTimeoutError";
+  }
+}
+
+export interface RequestOptions {
+  timeoutMs?: number;
+  /** Resolve only on a matching event with this reqId (others with the reqId are ignored). */
+  accept?: (event: Event) => boolean;
+  /** Wait for the handshake if not ready yet (default true). Handshake hooks pass false. */
+  waitForReady?: boolean;
+}
+
+export interface DaemonClientOptions {
+  port?: number;
+  requestTimeoutMs?: number;
+  handshakeTimeoutMs?: number;
+  /** Probe the daemon when no traffic arrived for this long while active. */
+  idleProbeMs?: number;
+  probeTimeoutMs?: number;
+  backoffMs?: readonly number[];
+  log?: (level: "debug" | "info" | "warn" | "error", message: string, data?: unknown) => void;
+}
+
+interface Pending {
+  type: string;
+  generation: number;
+  resolve(e: Event): void;
+  reject(err: Error): void;
+  accept?: (e: Event) => boolean;
+  timer: ReturnType<typeof setTimeout>;
+}
+
+export interface ConnectedContext {
+  /** Write a command during the handshake (before `ready`). */
+  send(cmd: Command): void;
+  request(cmd: Command, options?: RequestOptions): Promise<Event>;
+  /** True for the first connection of this client instance. */
+  first: boolean;
+}
+
+export class DaemonClient {
+  readonly status: ReadonlySignal<DaemonStatus>;
+  readonly ssh: ReadonlySignal<SSHState | null>;
+  /** Last error that caused a disconnect or failed connect (human readable). */
+  readonly lastError: ReadonlySignal<string | null>;
+  /** Round-trip of the last probe/bootstrap ping, ms. */
+  readonly latencyMs: ReadonlySignal<number | null>;
+  /** Increments on every successful handshake. */
+  readonly connections: ReadonlySignal<number>;
+
+  private readonly statusS = signal<DaemonStatus>("offline");
+  private readonly sshS = signal<SSHState | null>(null);
+  private readonly errorS = signal<string | null>(null);
+  private readonly latencyS = signal<number | null>(null);
+  private readonly connectionsS = signal(0);
+
+  private readonly port: number;
+  private readonly opts: Required<Omit<DaemonClientOptions, "port" | "log">>;
+  private readonly log: NonNullable<DaemonClientOptions["log"]>;
+  private channelId: string | null = null;
+  private generation = 0;
+  private connecting = false;
+  private stopped = true;
+  private attempt = 0;
+  private retryTimer: ReturnType<typeof setTimeout> | null = null;
+  private probeTimer: ReturnType<typeof setInterval> | null = null;
+  private lastInboundAt = 0;
+  private appActive = true;
+  private backgroundedAt = 0;
+  private writeChain: Promise<unknown> = Promise.resolve();
+  private reqSeq = 0;
+  private readonly pending = new Map<string, Pending>();
+  private readonly eventListeners = new Set<(events: Event[]) => void>();
+  private readonly connectedHooks = new Set<(ctx: ConnectedContext) => void | Promise<void>>();
+  private readonly readyWaiters = new Set<() => void>();
+  private readonly unsubs: (() => void)[] = [];
+
+  constructor(private readonly bridge: Bridge, options: DaemonClientOptions = {}) {
+    this.port = options.port ?? DAEMON_PORT;
+    this.opts = {
+      requestTimeoutMs: options.requestTimeoutMs ?? 20_000,
+      handshakeTimeoutMs: options.handshakeTimeoutMs ?? 20_000,
+      idleProbeMs: options.idleProbeMs ?? 25_000,
+      probeTimeoutMs: options.probeTimeoutMs ?? 8_000,
+      backoffMs: options.backoffMs ?? [250, 500, 1000, 2000, 4000, 8000],
+    };
+    this.log = options.log ?? (() => {});
+    this.status = this.statusS;
+    this.ssh = this.sshS;
+    this.lastError = this.errorS;
+    this.latencyMs = this.latencyS;
+    this.connections = this.connectionsS;
+  }
+
+  // ── lifecycle ─────────────────────────────────────────────────────
+
+  start(): void {
+    if (!this.stopped) return;
+    this.stopped = false;
+    this.unsubs.push(
+      this.bridge.on("ssh.state", (s) => {
+        const { type: _t, ...state } = s;
+        this.sshS.value = state;
+        if (state.state === "connected" && !this.channelId) this.connectSoon(0);
+      }),
+      this.bridge.on("channel.lines", (e) => {
+        if (e.channelId === this.channelId) this.receive(e.lines);
+      }),
+      this.bridge.on("channel.closed", (e) => {
+        if (e.channelId === this.channelId) this.handleClosed(e.error ?? "The daemon channel closed.");
+      }),
+      this.bridge.on("app.state", (e) => this.setAppState(e.state)),
+    );
+    this.probeTimer = setInterval(() => this.idleProbe(), Math.max(1000, Math.floor(this.opts.idleProbeMs / 2)));
+    void this.bridge.call("ssh.status").then((s) => { this.sshS.value = s; }, () => {});
+    this.connectSoon(0);
+  }
+
+  stop(): void {
+    this.stopped = true;
+    for (const u of this.unsubs.splice(0)) u();
+    if (this.retryTimer) clearTimeout(this.retryTimer);
+    if (this.probeTimer) clearInterval(this.probeTimer);
+    this.retryTimer = this.probeTimer = null;
+    const id = this.channelId;
+    this.handleClosed("stopped", false);
+    if (id) this.bridge.send("channel.close", { channelId: id });
+  }
+
+  /** Drop the current channel (if any) and connect again now. */
+  reconnect(reason = "reconnect requested"): void {
+    const id = this.channelId;
+    if (id) {
+      this.handleClosed(reason);
+      this.bridge.send("channel.close", { channelId: id });
+    }
+    this.attempt = 0;
+    this.connectSoon(0);
+  }
+
+  onEvents(listener: (events: Event[]) => void): () => void {
+    this.eventListeners.add(listener);
+    return () => this.eventListeners.delete(listener);
+  }
+
+  /** Runs on every (re)connection after client_capabilities, before the bootstrap ping. */
+  onConnected(hook: (ctx: ConnectedContext) => void | Promise<void>): () => void {
+    this.connectedHooks.add(hook);
+    return () => this.connectedHooks.delete(hook);
+  }
+
+  setAppState(state: "active" | "inactive" | "background"): void {
+    const wasActive = this.appActive;
+    this.appActive = state === "active";
+    if (state === "background") this.backgroundedAt = Date.now();
+    if (this.appActive && !wasActive) {
+      if (this.statusS.value === "ready" && this.backgroundedAt && Date.now() - this.backgroundedAt > 3000) {
+        // A warm session keeps its stream; only a failed probe warrants a new channel.
+        void this.probe(4000);
+      } else if (!this.channelId) {
+        this.attempt = 0;
+        this.connectSoon(0);
+      }
+    }
+  }
+
+  // ── commands ──────────────────────────────────────────────────────
+
+  /** Fire-and-forget. Returns false when there is no channel (nothing was sent). */
+  send(cmd: Command): boolean {
+    if (!this.channelId || this.statusS.value === "connecting") return false;
+    this.write(cmd);
+    return true;
+  }
+
+  newReqId(prefix = "w"): string {
+    this.reqSeq += 1;
+    return `${prefix}-${this.reqSeq.toString(36)}-${Math.random().toString(36).slice(2, 8)}`;
+  }
+
+  /** Send a command and resolve with the first event carrying its reqId (`error` rejects). */
+  async request<E extends Event = Event>(cmd: Command, options: RequestOptions = {}): Promise<E> {
+    const timeoutMs = options.timeoutMs ?? this.opts.requestTimeoutMs;
+    const started = Date.now();
+    if (options.waitForReady !== false && this.statusS.value !== "ready") {
+      await this.waitForReady(timeoutMs);
+    }
+    const remaining = Math.max(1, timeoutMs - (Date.now() - started));
+    const reqId = (cmd as { reqId?: string }).reqId ?? this.newReqId(cmd.type.replace(/_/g, "").slice(0, 8));
+    const withId = { ...cmd, reqId } as Command;
+    return new Promise<E>((resolve, reject) => {
+      if (!this.channelId) return reject(new ConnectionLostError("Not connected to the daemon."));
+      const timer = setTimeout(() => {
+        this.pending.delete(reqId);
+        reject(new RequestTimeoutError(cmd.type, timeoutMs));
+      }, remaining);
+      this.pending.set(reqId, { type: cmd.type, generation: this.generation, resolve: resolve as (e: Event) => void, reject, accept: options.accept, timer });
+      this.write(withId);
+    });
+  }
+
+  waitForReady(timeoutMs: number): Promise<void> {
+    if (this.statusS.value === "ready") return Promise.resolve();
+    return new Promise((resolve, reject) => {
+      const done = () => { clearTimeout(timer); this.readyWaiters.delete(done); resolve(); };
+      const timer = setTimeout(() => {
+        this.readyWaiters.delete(done);
+        reject(new ConnectionLostError("Not connected to the daemon."));
+      }, timeoutMs);
+      this.readyWaiters.add(done);
+    });
+  }
+
+  // ── internals ─────────────────────────────────────────────────────
+
+  private connectSoon(delayMs: number): void {
+    if (this.stopped || this.channelId || this.connecting) return;
+    if (this.retryTimer) clearTimeout(this.retryTimer);
+    this.retryTimer = setTimeout(() => {
+      this.retryTimer = null;
+      void this.connect();
+    }, delayMs);
+  }
+
+  private async connect(): Promise<void> {
+    if (this.stopped || this.channelId || this.connecting) return;
+    this.connecting = true;
+    this.statusS.value = "connecting";
+    let channelId: string;
+    try {
+      const ssh = this.sshS.value ?? (await this.bridge.call("ssh.status"));
+      if (ssh.state !== "connected") {
+        // The shell reconnects SSH by itself; we resume on its ssh.state event.
+        this.connecting = false;
+        this.statusS.value = "offline";
+        if (ssh.state === "idle" || ssh.state === "failed") void this.bridge.call("ssh.connect").catch(() => {});
+        return;
+      }
+      ({ channelId } = await this.bridge.call("channel.open", { port: this.port, framing: "lines" }));
+    } catch (err) {
+      this.connecting = false;
+      this.statusS.value = "offline";
+      this.errorS.value = errorText(err);
+      this.scheduleRetry();
+      return;
+    }
+    if (this.stopped) {
+      this.connecting = false;
+      this.bridge.send("channel.close", { channelId });
+      return;
+    }
+    this.channelId = channelId;
+    this.generation += 1;
+    this.connecting = false;
+    this.lastInboundAt = Date.now();
+    this.statusS.value = "handshaking";
+    const generation = this.generation;
+    const first = this.connectionsS.value === 0;
+    try {
+      this.write({ type: "client_capabilities", capabilities: CLIENT_CAPABILITIES });
+      const ctx: ConnectedContext = {
+        send: (cmd) => { if (this.generation === generation) this.write(cmd); },
+        request: (cmd, options) => this.request(cmd, { ...options, waitForReady: false }),
+        first,
+      };
+      for (const hook of this.connectedHooks) {
+        try { await hook(ctx); } catch (err) { this.log("warn", "connect hook failed", errorText(err)); }
+      }
+      const t0 = Date.now();
+      await this.request({ type: "ping" }, { timeoutMs: this.opts.handshakeTimeoutMs, waitForReady: false, accept: (e) => e.type === "pong" });
+      if (this.generation !== generation) return;
+      this.latencyS.value = Date.now() - t0;
+      this.attempt = 0;
+      this.errorS.value = null;
+      this.statusS.value = "ready";
+      this.connectionsS.value += 1;
+      for (const w of [...this.readyWaiters]) w();
+    } catch (err) {
+      if (this.generation !== generation) return;
+      this.log("warn", "daemon handshake failed", errorText(err));
+      this.errorS.value = err instanceof RequestTimeoutError ? "SSH opened, but the daemon did not answer its readiness probe." : errorText(err);
+      const id = this.channelId;
+      this.handleClosed(this.errorS.value);
+      if (id) this.bridge.send("channel.close", { channelId: id });
+    }
+  }
+
+  private scheduleRetry(): void {
+    const steps = this.opts.backoffMs;
+    const base = steps[Math.min(this.attempt, steps.length - 1)] ?? 1000;
+    this.attempt += 1;
+    this.connectSoon(base * (0.8 + Math.random() * 0.4));
+  }
+
+  private handleClosed(error: string, retry = true): void {
+    if (!this.channelId && this.statusS.value === "offline") return;
+    this.channelId = null;
+    this.generation += 1;
+    this.statusS.value = "offline";
+    if (error && error !== "stopped") this.errorS.value = error;
+    this.writeChain = Promise.resolve();
+    for (const [id, p] of this.pending) {
+      clearTimeout(p.timer);
+      p.reject(new ConnectionLostError());
+      this.pending.delete(id);
+    }
+    if (retry && !this.stopped) this.scheduleRetry();
+  }
+
+  private write(cmd: Command): void {
+    const channelId = this.channelId;
+    if (!channelId) return;
+    const data = JSON.stringify(cmd) + "\n";
+    this.writeChain = this.writeChain.then(
+      () => this.channelId === channelId ? this.bridge.call("channel.write", { channelId, data }) : null,
+    ).catch((err) => {
+      if (this.channelId !== channelId) return;
+      this.log("warn", "channel write failed", errorText(err));
+      this.handleClosed(errorText(err));
+      this.bridge.send("channel.close", { channelId });
+    });
+  }
+
+  private receive(lines: string[]): void {
+    this.lastInboundAt = Date.now();
+    const events: Event[] = [];
+    for (const line of lines) {
+      if (!line || line === "\r") continue;
+      try {
+        const parsed = JSON.parse(line);
+        if (parsed && typeof parsed.type === "string") events.push(parsed as Event);
+      } catch {
+        this.log("warn", "unparseable daemon line", line.slice(0, 200));
+      }
+    }
+    if (!events.length) return;
+    // State first, then request continuations: awaiting code sees the applied event.
+    for (const l of this.eventListeners) {
+      try { l(events); } catch (err) { this.log("error", "event listener threw", errorText(err)); }
+    }
+    for (const e of events) {
+      const reqId = (e as { reqId?: string }).reqId;
+      if (!reqId) continue;
+      const p = this.pending.get(reqId);
+      if (!p) continue;
+      if (e.type === "error") {
+        clearTimeout(p.timer);
+        this.pending.delete(reqId);
+        p.reject(new DaemonError(e.message, e));
+        continue;
+      }
+      if (p.accept && !p.accept(e)) continue;
+      clearTimeout(p.timer);
+      this.pending.delete(reqId);
+      p.resolve(e);
+    }
+  }
+
+  private idleProbe(): void {
+    if (this.statusS.value !== "ready" || !this.appActive) return;
+    if (Date.now() - this.lastInboundAt < this.opts.idleProbeMs) return;
+    void this.probe(this.opts.probeTimeoutMs);
+  }
+
+  private probing = false;
+  /** Cheap ping; a timeout means the channel is dead even if SSH did not notice. */
+  async probe(timeoutMs = this.opts.probeTimeoutMs): Promise<boolean> {
+    if (this.probing || !this.channelId) return false;
+    this.probing = true;
+    const generation = this.generation;
+    const t0 = Date.now();
+    try {
+      await this.request({ type: "ping", updateStatusOnly: true }, { timeoutMs, waitForReady: false, accept: (e) => e.type === "pong" });
+      this.latencyS.value = Date.now() - t0;
+      return true;
+    } catch (err) {
+      if (this.generation === generation && !(err instanceof ConnectionLostError)) {
+        this.log("warn", "daemon liveness probe failed; reconnecting", errorText(err));
+        this.reconnect("The daemon stopped answering.");
+      }
+      return false;
+    } finally {
+      this.probing = false;
+    }
+  }
+}
+
+function errorText(err: unknown): string {
+  if (err instanceof Error) return err.message;
+  return typeof err === "string" ? err : String(err);
+}

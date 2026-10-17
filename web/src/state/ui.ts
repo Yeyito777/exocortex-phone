@@ -1,0 +1,85 @@
+/**
+ * Navigation + view state that must survive a reload (hot update): current
+ * page, open chat, per-chat scroll anchors, expanded folders. Persisted under `ui`.
+ */
+import { signal } from "@preact/signals";
+import type { Persist } from "./persist";
+
+export type Page = "settings" | "sidebar" | "chat";
+export const PAGES: readonly Page[] = ["settings", "sidebar", "chat"];
+
+/** Where the reader was: following the tail, or a message key + pixel offset from the viewport top. */
+export type ScrollAnchor = { bottom: true } | { bottom?: false; key: string; offset: number };
+
+export interface UiSnapshot {
+  page: Page;
+  openConvId: string | null;
+  /** Folder of the unsent new chat (when openConvId is null). */
+  newChatFolderId: string | null;
+  anchors: Record<string, ScrollAnchor>;
+  expanded: string[];
+  savedAt: number;
+}
+
+export interface Toast {
+  id: number;
+  text: string;
+  level: "info" | "warning" | "error";
+}
+
+export class UiStore {
+  readonly page = signal<Page>("sidebar");
+  readonly openConvId = signal<string | null>(null);
+  readonly newChatFolderId = signal<string | null>(null);
+  /** Bumps whenever the user starts a fresh new-chat draft (composer remount/focus). */
+  readonly newChatRevision = signal(0);
+  readonly anchors = new Map<string, ScrollAnchor>();
+  readonly toasts = signal<readonly Toast[]>([]);
+  /** Touches currently down anywhere (used to defer reloads / layout jumps). */
+  readonly touching = signal(false);
+  readonly composerFocused = signal(false);
+  readonly keyboard = signal({ visible: false, height: 0, duration: 0.25, curve: "ease" });
+  readonly sheetOpen = signal(false);
+  private toastSeq = 0;
+
+  constructor(private readonly persist: Persist, private readonly expanded: () => string[]) {}
+
+  hydrate(s: Partial<UiSnapshot> | null): void {
+    if (!s) return;
+    if (s.page === "settings" || s.page === "sidebar" || s.page === "chat") this.page.value = s.page;
+    this.openConvId.value = typeof s.openConvId === "string" ? s.openConvId : null;
+    this.newChatFolderId.value = typeof s.newChatFolderId === "string" ? s.newChatFolderId : null;
+    for (const [k, v] of Object.entries(s.anchors ?? {})) this.anchors.set(k, v);
+  }
+
+  snapshot(): UiSnapshot {
+    const anchors: Record<string, ScrollAnchor> = {};
+    // Keep the 20 most recent anchors (Map preserves insertion order; setAnchor re-inserts).
+    const entries = [...this.anchors.entries()].slice(-20);
+    for (const [k, v] of entries) anchors[k] = v;
+    return {
+      page: this.page.value,
+      openConvId: this.openConvId.value,
+      newChatFolderId: this.newChatFolderId.value,
+      anchors,
+      expanded: this.expanded(),
+      savedAt: Date.now(),
+    };
+  }
+
+  save(delayMs = 300): void {
+    this.persist.schedule("ui", delayMs, () => this.snapshot());
+  }
+
+  setAnchor(convId: string, anchor: ScrollAnchor): void {
+    this.anchors.delete(convId);
+    this.anchors.set(convId, anchor);
+    this.save(600);
+  }
+
+  toast(text: string, level: Toast["level"] = "info", ms = 3500): void {
+    const t: Toast = { id: ++this.toastSeq, text, level };
+    this.toasts.value = [...this.toasts.value.slice(-2), t];
+    setTimeout(() => { this.toasts.value = this.toasts.value.filter((x) => x.id !== t.id); }, ms);
+  }
+}

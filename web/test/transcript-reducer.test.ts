@@ -1,0 +1,249 @@
+import { describe, expect, test } from "bun:test";
+import type { Block, ConversationLoadedEvent, DisplayEntry, Event } from "../src/daemon/types";
+import { emptyTranscript, subtractCommitted, type AssistantMsg, type TranscriptState } from "../src/state/transcript/model";
+import { reduceTranscript, type TranscriptInput } from "../src/state/transcript/reducer";
+import { loadFixture } from "./helpers";
+
+const C = "conv-1";
+
+function run(state: TranscriptState, inputs: TranscriptInput[]): TranscriptState {
+  return inputs.reduce(reduceTranscript, state);
+}
+
+function loaded(entries: DisplayEntry[], extra: Partial<ConversationLoadedEvent> = {}): ConversationLoadedEvent {
+  return {
+    type: "conversation_loaded", convId: C, provider: "anthropic", model: "m", effort: "low", fastMode: false,
+    entries, contextTokens: 10, toolOutputsIncluded: false, historyStartIndex: 0, historyTotalEntries: entries.filter((e) => e.type !== "system_instructions").length,
+    hasOlderHistory: false, ...extra,
+  };
+}
+
+const md = (startedAt: number, endedAt: number | null = startedAt + 1) => ({ startedAt, endedAt, model: "m", tokens: 1 });
+const user = (t: number, text = `u${t}`): DisplayEntry => ({ type: "user", text, metadata: md(t, t) });
+const ai = (t: number, blocks: Block[]): DisplayEntry => ({ type: "ai", blocks, metadata: md(t) });
+const text = (s: string): Block => ({ type: "text", text: s });
+
+describe("fixture replay: stream-basic (real daemon traffic)", () => {
+  test("live stream assembles the same blocks as the canonical history, with stable keys", () => {
+    const lines = loadFixture("stream-basic");
+    const send = lines.find((l) => l.type === "__local_send") as { convId: string; text: string; startedAt: number };
+    let s = emptyTranscript(send.convId);
+    s = reduceTranscript(s, { type: "local_send", text: send.text, startedAt: send.startedAt, model: "claude-haiku-5-5" });
+    const userKey = s.messages[0]!.key;
+    const liveKey = s.pending!.key;
+    let sawText = false;
+    for (const l of lines) {
+      if (l.type === "__local_send" || l.type === "conversation_loaded" || l.type === "history_updated") continue;
+      s = reduceTranscript(s, l as Event);
+      if (s.pending?.blocks.some((b) => b.type === "text" && b.text.length > 0)) sawText = true;
+    }
+    expect(sawText).toBe(true);
+    expect(s.pending).toBeNull();
+    const assistant = s.messages.find((m) => m.kind === "assistant") as AssistantMsg;
+    expect(assistant.key).toBe(liveKey);
+    const complete = lines.find((l) => l.type === "message_complete") as Extract<Event, { type: "message_complete" }>;
+    expect(assistant.blocks).toEqual(complete.blocks);
+
+    // Canonical refresh keeps the identity of both messages (no remount).
+    const hu = lines.find((l) => l.type === "history_updated") as Event | undefined;
+    const before = s.messages;
+    if (hu) s = reduceTranscript(s, hu);
+    const cl0 = lines.find((l) => l.type === "conversation_loaded") as Event;
+    s = reduceTranscript(s, cl0);
+    expect(s.messages.map((m) => m.key)).toEqual([userKey, liveKey]);
+    expect(s.messages[0]).not.toHaveProperty("optimistic");
+    // Structurally identical canonical messages are reused (no re-render).
+    expect((s.messages[1] as AssistantMsg).blocks).toBe((before[1] as AssistantMsg).blocks);
+    expect(s.messages[1]!.idx).toBe(1);
+    const cl = lines.find((l) => l.type === "conversation_loaded") as Event;
+    s = reduceTranscript(s, cl);
+    expect(s.messages.map((m) => m.key)).toEqual(before.map((m) => m.key));
+  });
+
+  test("block_start keeps adjacent same-type blocks separate (thinking → text)", () => {
+    const lines = loadFixture("stream-basic");
+    const send = lines.find((l) => l.type === "__local_send") as { convId: string; text: string; startedAt: number };
+    let s = reduceTranscript(emptyTranscript(send.convId), { type: "local_send", text: send.text, startedAt: send.startedAt });
+    for (const l of lines) {
+      if (l.type === "message_complete") break;
+      if (l.type === "__local_send") continue;
+      s = reduceTranscript(s, l as Event);
+    }
+    expect(s.pending!.blocks.map((b) => b.type)).toEqual(["thinking", "text"]);
+  });
+});
+
+describe("fixture replay: stream-tool", () => {
+  test("tool call + result stream into the live tail and complete", () => {
+    const lines = loadFixture("stream-tool");
+    const send = lines.find((l) => l.type === "__local_send") as { convId: string; text: string; startedAt: number };
+    let s = reduceTranscript(emptyTranscript(send.convId), { type: "local_send", text: send.text, startedAt: send.startedAt });
+    let sawTool = false;
+    for (const l of lines) {
+      if (l.type === "__local_send") continue;
+      s = reduceTranscript(s, l as Event);
+      if (s.pending?.blocks.some((b) => b.type === "tool_result")) sawTool = true;
+    }
+    expect(sawTool).toBe(true);
+    expect(s.pending).toBeNull();
+    const a = s.messages.find((m) => m.kind === "assistant") as AssistantMsg;
+    expect(a.blocks.map((b) => b.type)).toContain("tool_call");
+  });
+});
+
+describe("history windows", () => {
+  test("older page prepends and joins a split AI entry", () => {
+    let s = reduceTranscript(emptyTranscript(C), loaded([ai(5, [text("b2"), text("b3")]), user(6), ai(6, [text("x")])], {
+      historyStartIndex: 4, historyStartBlockIndex: 2, historyStartUserIndex: 2, historyTotalEntries: 7, hasOlderHistory: true,
+    }));
+    expect((s.messages[0] as AssistantMsg).blockStart).toBe(2);
+    const firstObj = s.messages[1];
+    s = reduceTranscript(s, {
+      type: "conversation_history_loaded", convId: C, entries: [user(4), ai(5, [text("b0"), text("b1")])],
+      historyStartIndex: 3, historyStartUserIndex: 1, historyEndIndex: 4, historyEndBlockIndex: 2, historyTotalEntries: 7, hasOlderHistory: true,
+    });
+    expect(s.messages.map((m) => m.kind)).toEqual(["user", "assistant", "user", "assistant"]);
+    expect((s.messages[1] as AssistantMsg).blocks.map((b) => (b as { text: string }).text)).toEqual(["b0", "b1", "b2", "b3"]);
+    expect((s.messages[1] as AssistantMsg).blockStart).toBeUndefined();
+    expect(s.window).toMatchObject({ startIndex: 3, startBlockIndex: 0, startUserIndex: 1, hasOlder: true });
+    // Untouched messages keep their object identity.
+    expect(s.messages[2]).toBe(firstObj);
+  });
+
+  test("stale page (cursor mismatch) is ignored", () => {
+    const s0 = reduceTranscript(emptyTranscript(C), loaded([user(6)], { historyStartIndex: 6, historyTotalEntries: 7, hasOlderHistory: true }));
+    const s1 = reduceTranscript(s0, {
+      type: "conversation_history_loaded", convId: C, entries: [user(1)],
+      historyStartIndex: 0, historyStartUserIndex: 0, historyEndIndex: 3, historyTotalEntries: 7, hasOlderHistory: false,
+    });
+    expect(s1).toBe(s0);
+  });
+
+  test("history_updated keeps a loaded older prefix unless resetHistoryWindow", () => {
+    let s = reduceTranscript(emptyTranscript(C), loaded([user(1), ai(1, [text("a")]), user(2), ai(2, [text("b")])], { historyStartIndex: 0, historyTotalEntries: 4 }));
+    const upd = (reset: boolean): Event => ({
+      type: "history_updated", convId: C, entries: [user(2), ai(2, [text("b!")])], historyStartIndex: 2, historyStartUserIndex: 1,
+      historyTotalEntries: 4, hasOlderHistory: true, contextTokens: 5, toolOutputsIncluded: false, pendingAI: null, resetHistoryWindow: reset,
+    });
+    const kept = reduceTranscript(s, upd(false));
+    expect(kept.messages.length).toBe(4);
+    expect((kept.messages[3] as AssistantMsg).blocks).toEqual([text("b!")]);
+    expect(kept.messages[0]).toBe(s.messages[0]);
+    const reset = reduceTranscript(s, upd(true));
+    expect(reset.messages.length).toBe(2);
+    expect(reset.window.startIndex).toBe(2);
+  });
+});
+
+describe("streaming reconciliation", () => {
+  const start = (extra: object = {}): Event => ({ type: "streaming_started", convId: C, provider: "anthropic", model: "m", startedAt: 100, snapshotKind: "start", ...extra } as Event);
+
+  test("late joiner adopts streaming_started snapshot; heartbeat never rewinds live text", () => {
+    let s = reduceTranscript(emptyTranscript(C), start({ snapshotKind: "catchup", blocks: [text("Hello")], blockOffset: 0 }));
+    expect(s.pending!.blocks).toEqual([text("Hello")]);
+    s = reduceTranscript(s, { type: "text_chunk", convId: C, text: " world" });
+    s = reduceTranscript(s, start({ snapshotKind: "heartbeat", blocks: [text("Hello")] }));
+    expect(s.pending!.blocks).toEqual([text("Hello world")]);
+    s = reduceTranscript(s, start({ snapshotKind: "heartbeat", blocks: [text("Hello world, more")] }));
+    expect(s.pending!.blocks).toEqual([text("Hello world, more")]);
+  });
+
+  test("streaming_sync replaces only the trailing text/thinking run", () => {
+    let s = reduceTranscript(emptyTranscript(C), start());
+    s = run(s, [
+      { type: "text_chunk", convId: C, text: "a" },
+      { type: "tool_call", convId: C, toolCallId: "t1", toolName: "bash", input: {}, summary: "ls" },
+      { type: "tool_result", convId: C, toolCallId: "t1", toolName: "bash", output: "x", isError: false },
+      { type: "text_chunk", convId: C, text: "garbled" },
+      { type: "streaming_sync", convId: C, blocks: [text("clean")] },
+    ]);
+    expect(s.pending!.blocks.map((b) => b.type)).toEqual(["text", "tool_call", "tool_result", "text"]);
+    expect(s.pending!.blocks[3]).toEqual(text("clean"));
+  });
+
+  test("injected user turn commits the live segment; completion does not duplicate it", () => {
+    let s = reduceTranscript(emptyTranscript(C), loaded([user(100)]));
+    s = run(s, [start(), { type: "text_chunk", convId: C, text: "part one" }, { type: "user_message", convId: C, text: "steer", startedAt: 150 }]);
+    expect(s.messages.map((m) => m.kind)).toEqual(["user", "assistant", "user"]);
+    expect(s.pending!.blocks).toEqual([]);
+    s = run(s, [
+      { type: "text_chunk", convId: C, text: "part two" },
+      { type: "message_complete", convId: C, blocks: [text("part one"), text("part two")], endedAt: 200, tokens: 9 },
+    ]);
+    const texts = s.messages.filter((m): m is AssistantMsg => m.kind === "assistant").map((m) => m.blocks);
+    expect(texts).toEqual([[text("part one")], [text("part two")]]);
+    expect(new Set(s.messages.map((m) => m.key)).size).toBe(s.messages.length);
+  });
+
+  test("streaming_stopped with persistedBlocks replaces the local tail; without keeps it", () => {
+    let s = run(emptyTranscript(C), [start(), { type: "text_chunk", convId: C, text: "partial" }]);
+    const kept = reduceTranscript(s, { type: "streaming_stopped", convId: C });
+    expect((kept.messages[0] as AssistantMsg).blocks).toEqual([text("partial")]);
+    const replaced = reduceTranscript(s, { type: "streaming_stopped", convId: C, persistedBlocks: [text("saved")] });
+    expect((replaced.messages[0] as AssistantMsg).blocks).toEqual([text("saved")]);
+    expect(replaced.pending).toBeNull();
+  });
+
+  test("stream_retry drops the unfinished round but keeps completed tool rounds", () => {
+    const s = run(emptyTranscript(C), [
+      start(),
+      { type: "tool_call", convId: C, toolCallId: "t1", toolName: "bash", input: {}, summary: "ls" },
+      { type: "tool_result", convId: C, toolCallId: "t1", toolName: "bash", output: "x", isError: false },
+      { type: "text_chunk", convId: C, text: "half a sent" },
+      { type: "stream_retry", convId: C, attempt: 1, maxAttempts: 3, errorMessage: "overloaded", delaySec: 2 },
+    ]);
+    expect((s.messages[0] as AssistantMsg).blocks.map((b) => b.type)).toEqual(["tool_call", "tool_result"]);
+    expect(s.retry?.attempt).toBe(1);
+    expect(s.pending!.committed.length).toBe(2);
+  });
+
+  test("history_updated pendingAI: null ends the stream, object rehydrates, absent keeps local", () => {
+    const s = run(emptyTranscript(C), [start(), { type: "text_chunk", convId: C, text: "live" }]);
+    const base = { type: "history_updated" as const, convId: C, entries: [] as DisplayEntry[], contextTokens: null, toolOutputsIncluded: false };
+    expect(reduceTranscript(s, { ...base, pendingAI: null }).pending).toBeNull();
+    expect(reduceTranscript(s, { ...base }).pending!.blocks).toEqual([text("live")]);
+    const re = reduceTranscript(s, { ...base, pendingAI: { blocks: [text("live!")], metadata: md(100, null), blockOffset: 2 } });
+    expect(re.pending!.blocks).toEqual([text("live!")]);
+    expect(re.pending!.blockOffset).toBe(2);
+    expect(re.pending!.key).toBe(s.pending!.key);
+  });
+
+  test("blockOffset slices canonical completion", () => {
+    const s = run(emptyTranscript(C), [
+      start({ snapshotKind: "catchup", blocks: [text("tail")], blockOffset: 2 }),
+      { type: "message_complete", convId: C, blocks: [text("h1"), text("h2"), text("tail!")], endedAt: 5, tokens: 1 },
+    ]);
+    expect((s.messages[0] as AssistantMsg).blocks).toEqual([text("tail!")]);
+  });
+
+  test("failed send rolls back the optimistic echo; conversation_loaded keeps an in-flight one", () => {
+    let s = reduceTranscript(emptyTranscript(C), { type: "local_send", text: "hi", startedAt: 7 });
+    expect(s.messages[0]).toMatchObject({ kind: "user", optimistic: true });
+    const reloaded = reduceTranscript(s, loaded([user(1)]));
+    expect(reloaded.messages.map((m) => m.kind === "user" && m.text)).toEqual(["u1", "hi"]);
+    expect(reloaded.pending).not.toBeNull();
+    s = reduceTranscript(s, { type: "local_send_failed", startedAt: 7 });
+    expect(s.messages).toEqual([]);
+    expect(s.pending).toBeNull();
+  });
+
+  test("user_message echo of our own send is deduplicated", () => {
+    let s = reduceTranscript(emptyTranscript(C), { type: "local_send", text: "hi", startedAt: 7 });
+    s = reduceTranscript(s, { type: "user_message", convId: C, text: "hi", startedAt: 7 });
+    expect(s.messages.length).toBe(1);
+    expect(s.messages[0]).not.toHaveProperty("optimistic");
+  });
+
+  test("compaction divider is added once and locks checkpoints", () => {
+    let s = reduceTranscript(emptyTranscript(C), loaded([{ type: "user", text: "x", metadata: md(1, 1), contextCheckpoint: { contextTokens: 1, editable: true } }]));
+    const ev: Event = { type: "context_compaction_status", convId: C, active: false, completedAt: 50 };
+    s = reduceTranscript(reduceTranscript(s, ev), ev);
+    expect(s.messages.filter((m) => m.kind === "system").length).toBe(1);
+    expect(s.messages[0]).toMatchObject({ contextCheckpoint: { editable: false } });
+  });
+});
+
+test("subtractCommitted removes committed prefixes and falls back on mismatch", () => {
+  expect(subtractCommitted([text("hello world"), text("x")], [text("hello ")])).toEqual([text("world"), text("x")]);
+  expect(subtractCommitted([text("abc")], [text("zzz")])).toEqual([text("abc")]);
+});
