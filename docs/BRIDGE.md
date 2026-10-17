@@ -175,7 +175,7 @@ them**, so a failed transcription never loses audio.
 | method | params | result |
 |---|---|---|
 | `audio.permission` | `{ request? }` | `{ status: "undetermined"\|"denied"\|"granted" }` |
-| `audio.start` | — | `{ recordingId }` — AAC/m4a mono, keeps screen awake while recording |
+| `audio.start` | — | `{ recordingId }` — 16 kHz mono 16-bit PCM WAV (`audio/wav`, the format the daemon's `transcribe_audio` is proven with; it uploads as `audio.wav`), keeps screen awake while recording. Always pass `Recording.mimeType` along rather than assuming a format. |
 | `audio.stop` | — | `Recording` |
 | `audio.cancel` | — | `null` — discards the current recording |
 | `audio.list` | — | `{ recordings: Recording[] }` — preserved recordings |
@@ -184,8 +184,9 @@ them**, so a failed transcription never loses audio.
 | `audio.play` / `audio.stopPlayback` | `{ recordingId }` / — | `null` (preview playback) |
 
 `Recording = { recordingId, mimeType, durationMs, sizeBytes, createdAt }`.
-Events: `{ type: "audio.level", level }` (0…1, ~20 Hz while recording),
-`{ type: "audio.interrupted", recordingId }` (recording stopped by the system; it
+Events: `{ type: "audio.level", level, recordingId, elapsedMs }` (0…1, ~20 Hz while recording),
+`{ type: "audio.interrupted", recordingId, reason }` (recording stopped by the system —
+`reason` is `interruption`, `background`, `stopped` or `limit` (30 min); it
 is preserved), `{ type: "audio.playbackEnded", recordingId }`.
 
 ### media (photos, camera, documents)
