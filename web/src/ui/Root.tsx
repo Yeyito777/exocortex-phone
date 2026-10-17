@@ -4,6 +4,7 @@ import { Sidebar } from "./sidebar/Sidebar";
 import { ChatScreen } from "./chat/ChatScreen";
 import { SettingsPage } from "./settings/Settings";
 import { OverlayHost } from "./overlay/overlay";
+import { Snackbar } from "./sidebar/Snackbar";
 import { IconDownload } from "./icons";
 import "./root.css";
 
@@ -15,6 +16,7 @@ export function Root() {
       </Pager>
       <UpdateChip />
       <Toasts />
+      <Snackbar />
       <OverlayHost />
     </>
   );

@@ -423,14 +423,15 @@ export class SidebarActions {
     });
   }
 
+  /** Generous deadline: the reply can queue behind a multi-MB sidebar snapshot on a slow link. */
   async loadFolderInstructions(folderId: string): Promise<string> {
-    const e = await this.request({ type: "load_folder_instructions", folderId }, { accept: (x) => x.type === "folder_instructions_loaded" });
+    const e = await this.request({ type: "load_folder_instructions", folderId }, { accept: (x) => x.type === "folder_instructions_loaded", timeoutMs: 30_000 });
     return e.type === "folder_instructions_loaded" ? e.text : "";
   }
 
   /** Empty text clears this folder's own document (inherited ones remain). */
   async setFolderInstructions(folderId: string, text: string): Promise<string> {
-    const e = await this.request({ type: "set_folder_instructions", folderId, text }, { accept: (x) => x.type === "folder_instructions_updated" });
+    const e = await this.request({ type: "set_folder_instructions", folderId, text }, { accept: (x) => x.type === "folder_instructions_updated", timeoutMs: 30_000 });
     return e.type === "folder_instructions_updated" ? e.text : text.trim();
   }
 
