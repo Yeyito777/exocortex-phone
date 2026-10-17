@@ -1,0 +1,41 @@
+# Exocortex phone hot-update server (docs/UPDATES.md). systemd *user* unit.
+#
+# Install on whale (from the whale working copy):
+#   ln -sf ~/Workspace/active-development/exocortex-phone/server/exocortex-phone-updates.service \
+#     ~/.config/systemd/user/exocortex-phone-updates.service
+#   systemctl --user daemon-reload && systemctl --user enable --now exocortex-phone-updates
+
+[Unit]
+Description=Exocortex phone hot-update server (127.0.0.1:46283)
+After=network.target
+
+[Service]
+Type=simple
+WorkingDirectory=%h/Workspace/active-development/exocortex-phone/server
+ExecStart=/home/yeyito/.local/bun/bin/bun src/main.ts
+Environment=EXO_PHONE_UPDATES_HOST=127.0.0.1
+Environment=EXO_PHONE_UPDATES_PORT=46283
+# Home is read-only here; don't let bun try to write its transpiler cache.
+Environment=BUN_RUNTIME_TRANSPILER_CACHE_PATH=0
+Restart=always
+RestartSec=2
+
+# Hardening that still lets the server write its state dir.
+NoNewPrivileges=yes
+PrivateTmp=yes
+ProtectSystem=strict
+ProtectHome=read-only
+# The state dir must exist before start (the deploy step creates it).
+ReadWritePaths=%h/.local/share/exocortex-phone
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectControlGroups=yes
+RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX
+RestrictNamespaces=yes
+RestrictRealtime=yes
+LockPersonality=yes
+SystemCallArchitectures=native
+UMask=0077
+
+[Install]
+WantedBy=default.target
