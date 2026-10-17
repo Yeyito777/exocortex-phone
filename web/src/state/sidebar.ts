@@ -2,29 +2,31 @@
  * Sidebar: normalised conversations + folders, the folder tree, activity
  * (streaming / waiting / unread, aggregated up folders exactly like the TUI
  * sidebar) and the flat row list the virtualised sidebar renders.
+ *
+ * Two layers: the authoritative maps (`authConversations` / `authFolders`, what
+ * the daemon last said, plus rows of chats being created) and the displayed
+ * maps (`conversations` / `folders`) = authoritative + unsettled optimistic
+ * edits (`pending`, see sidebar-pending.ts). Views read the displayed maps; the
+ * on-device cache stores the authoritative ones.
  */
 import { batch, computed, signal, type ReadonlySignal } from "@preact/signals";
-import type { ConversationSummary, Event, FolderSummary, QueuedMessageInfo } from "../daemon/types";
+import type { ConversationSummary, Event, FolderSummary, QueuedMessageInfo, SidebarItemRef } from "../daemon/types";
+import {
+  addToFolderActivity,
+  compareSidebarOrder,
+  conversationActivity,
+  convKey,
+  emptyFolderActivity,
+  folderKey,
+  searchTitle,
+  type ConvActivity,
+  type FolderActivity,
+  type ItemKey,
+} from "./sidebar-model";
+import { PendingEdits } from "./sidebar-pending";
 
-export type ActivityKind = "streaming" | "warning" | "unread";
-
-export interface ConvActivity {
-  kind: ActivityKind | null;
-  /** ◆ subagents (+ Agent/Workflow background tasks). */
-  agents: number;
-  /** $ other background commands. */
-  commands: number;
-  /** ◷ scheduled Chrono work (not sleeps/waits). */
-  chrono: number;
-  queued: number;
-}
-
-export interface FolderActivity {
-  count: number;
-  streaming: number;
-  warning: boolean;
-  unread: number;
-}
+export { conversationActivity } from "./sidebar-model";
+export type { ActivityKind, ConvActivity, FolderActivity } from "./sidebar-model";
 
 export type SidebarItem =
   | { type: "folder"; id: string; folder: FolderSummary }
@@ -32,40 +34,17 @@ export type SidebarItem =
 
 export type SidebarRow =
   | { kind: "header"; key: string; label: string; count?: number }
-  | { kind: "divider"; key: string }
+  | { kind: "divider"; key: string; depth: number }
   | { kind: "folder"; key: string; folder: FolderSummary; depth: number; open: boolean }
   | { kind: "conv"; key: string; conv: ConversationSummary; depth: number };
 
-const AGENT_TOOLS = new Set(["Agent", "Workflow"]);
-
-/** Activity of one conversation (tui/src/sidebar/activityindicator.ts semantics). */
-export function conversationActivity(conv: ConversationSummary, queued: readonly QueuedMessageInfo[], localStreaming: boolean): ConvActivity {
-  const tasks = conv.tasks ?? [];
-  const sleeping = tasks.some((t) => t.kind === "chrono" && (t.chronoMode === "sleep" || t.chronoMode === "wait"));
-  const inlineSleep = sleeping && conv.streaming;
-  const longSleep = inlineSleep || (!conv.streaming && sleeping);
-  const streamingNow = (conv.streaming || localStreaming) && !inlineSleep && !conv.providerWaiting;
-  const globalIdle = queued.some((q) => q.source === "global-idle");
-  const modelWork = conv.streaming || localStreaming || longSleep;
-  let kind: ActivityKind | null = null;
-  if (streamingNow) kind = "streaming";
-  else if (longSleep || globalIdle || conv.providerWaiting) kind = "warning";
-  else if (!conv.notificationsMuted && conv.unread && !modelWork) kind = "unread";
-  const agentTasks = tasks.filter((t) => t.kind === "background" && t.toolName && AGENT_TOOLS.has(t.toolName)).length;
-  const bg = conv.backgroundTaskCount ?? 0;
-  const agentBg = Math.min(agentTasks, bg);
-  return {
-    kind,
-    agents: (conv.subagentCount ?? 0) + agentBg,
-    commands: Math.max(0, bg - agentBg),
-    chrono: tasks.filter((t) => t.kind === "chrono" && t.chronoMode !== "sleep" && t.chronoMode !== "wait").length,
-    queued: queued.length,
-  };
+function itemPinned(i: SidebarItem): boolean {
+  return i.type === "folder" ? i.folder.pinned : i.conv.pinned;
 }
 
 function compareItems(a: SidebarItem, b: SidebarItem): number {
-  const pa = a.type === "folder" ? a.folder.pinned : a.conv.pinned;
-  const pb = b.type === "folder" ? b.folder.pinned : b.conv.pinned;
+  const pa = itemPinned(a);
+  const pb = itemPinned(b);
   if (pa !== pb) return pa ? -1 : 1;
   const oa = a.type === "folder" ? a.folder.sortOrder : a.conv.sortOrder;
   const ob = b.type === "folder" ? b.folder.sortOrder : b.conv.sortOrder;
@@ -74,9 +53,19 @@ function compareItems(a: SidebarItem, b: SidebarItem): number {
   return a.id < b.id ? -1 : a.id > b.id ? 1 : 0;
 }
 
+/** Search hits are capped (the list is virtualised, but sorting thousands per keystroke is wasted work). */
+const SEARCH_LIMIT = 500;
+
 export class SidebarStore {
+  /** What the daemon last said (plus optimistic new-chat rows). */
+  readonly authConversations = signal<ReadonlyMap<string, ConversationSummary>>(new Map());
+  readonly authFolders = signal<ReadonlyMap<string, FolderSummary>>(new Map());
+  /** Displayed: authoritative + unsettled optimistic edits. */
   readonly conversations = signal<ReadonlyMap<string, ConversationSummary>>(new Map());
   readonly folders = signal<ReadonlyMap<string, FolderSummary>>(new Map());
+  readonly pending = new PendingEdits();
+  /** Bumps on structural (non-live) sidebar changes: placement, titles, flags, membership. */
+  readonly structureRev = signal(0);
   /** An authoritative list arrived from the daemon this session. */
   readonly loaded = signal(false);
   readonly fromCache = signal(false);
@@ -85,6 +74,9 @@ export class SidebarStore {
   /** Global daemon queue (queue_updated), shared with the chat view. */
   readonly queue = signal<readonly QueuedMessageInfo[]>([]);
   private readonly optimisticQueue = new Set<string>();
+  /** New chats shown before the daemon created them; they survive lists that predate them. */
+  private readonly optimisticConvs = new Set<string>();
+  private ttlTimer: ReturnType<typeof setTimeout> | null = null;
 
   /** Show a queued message before the daemon confirms it. */
   addOptimisticQueue(entry: QueuedMessageInfo): void {
@@ -97,6 +89,14 @@ export class SidebarStore {
     this.queue.value = this.queue.value.filter((q) => q.id !== queueId);
   }
 
+  /** Drop optimistic queue shadows of a conversation that disappeared (PAR-080). */
+  removeQueuedFor(convId: string): void {
+    const drop = this.queue.peek().filter((q) => q.convId === convId && this.optimisticQueue.has(q.id));
+    if (!drop.length) return;
+    for (const q of drop) this.optimisticQueue.delete(q.id);
+    this.queue.value = this.queue.peek().filter((q) => !drop.includes(q));
+  }
+
   /** Conversation with a local live turn the daemon summary may not reflect yet. */
   readonly localStreaming = signal<string | null>(null);
 
@@ -104,8 +104,11 @@ export class SidebarStore {
   readonly children: ReadonlySignal<ReadonlyMap<string | null, SidebarItem[]>>;
   readonly activity: ReadonlySignal<ReadonlyMap<string, ConvActivity>>;
   readonly folderActivity: ReadonlySignal<ReadonlyMap<string, FolderActivity>>;
+  /** Folders muted by themselves or an ancestor. */
   readonly mutedFolders: ReadonlySignal<ReadonlySet<string>>;
   readonly rows: ReadonlySignal<SidebarRow[]>;
+  /** Number of matches of the active search (null when not searching). */
+  readonly searchCount: ReadonlySignal<number | null>;
   /** Number of streaming conversations / unread (for badges, status). */
   readonly totals: ReadonlySignal<{ streaming: number; unread: number }>;
 
@@ -123,14 +126,14 @@ export class SidebarStore {
     this.children = computed(() => {
       const byParent = new Map<string | null, SidebarItem[]>();
       const folders = this.folders.value;
-      const push = (parent: string | null, item: SidebarItem) => {
+      const push = (parent: string | null | undefined, item: SidebarItem) => {
         const key = parent && folders.has(parent) ? parent : null;
         const list = byParent.get(key);
         if (list) list.push(item);
         else byParent.set(key, [item]);
       };
       for (const f of folders.values()) push(f.parentId, { type: "folder", id: f.id, folder: f });
-      for (const c of this.conversations.value.values()) push(c.folderId ?? null, { type: "conversation", id: c.id, conv: c });
+      for (const c of this.conversations.value.values()) push(c.folderId, { type: "conversation", id: c.id, conv: c });
       for (const list of byParent.values()) list.sort(compareItems);
       return byParent;
     });
@@ -152,28 +155,28 @@ export class SidebarStore {
       const out = new Map<string, ConvActivity>();
       const q = this.queueByConv.value;
       const local = this.localStreaming.value;
-      for (const c of this.conversations.value.values()) out.set(c.id, conversationActivity(c, q.get(c.id) ?? [], c.id === local));
+      const muted = this.mutedFolders.value;
+      for (const c of this.conversations.value.values()) {
+        out.set(c.id, conversationActivity(c, q.get(c.id) ?? [], c.id === local, !!c.folderId && muted.has(c.folderId)));
+      }
       return out;
     });
 
     this.folderActivity = computed(() => {
       const folders = this.folders.value;
-      const act = this.activity.value;
+      const q = this.queueByConv.value;
+      const local = this.localStreaming.value;
       const out = new Map<string, FolderActivity>();
-      for (const id of folders.keys()) out.set(id, { count: 0, streaming: 0, warning: false, unread: 0 });
+      for (const id of folders.keys()) out.set(id, emptyFolderActivity());
       for (const c of this.conversations.value.values()) {
-        const a = act.get(c.id);
         let fid = c.folderId ?? null;
-        let guard = 0;
-        while (fid && guard++ < 64) {
+        const seen = new Set<string>();
+        while (fid && !seen.has(fid)) {
+          seen.add(fid);
           const agg = out.get(fid);
-          const f = folders.get(fid);
-          if (!agg || !f) break;
-          agg.count += 1;
-          if (a?.kind === "streaming" || (a && c.providerWaiting && c.streaming)) agg.streaming += 1;
-          if (a?.kind === "warning" && !c.providerWaiting) agg.warning = true;
-          if (a?.kind === "unread") agg.unread += 1;
-          fid = f.parentId;
+          if (!agg) break;
+          addToFolderActivity(agg, c, q.get(c.id) ?? [], c.id === local);
+          fid = folders.get(fid)?.parentId ?? null;
         }
       }
       return out;
@@ -188,64 +191,114 @@ export class SidebarStore {
       return { streaming, unread };
     });
 
-    this.rows = computed(() => (this.search.value.trim() ? this.searchRows(this.search.value.trim()) : this.treeRows()));
+    const searchHits = computed(() => {
+      const query = this.search.value.trim();
+      return query ? this.searchItems(query) : null;
+    });
+    this.searchCount = computed(() => searchHits.value?.length ?? null);
+    this.rows = computed(() => {
+      const hits = searchHits.value;
+      if (!hits) return this.treeRows();
+      const rows: SidebarRow[] = [{ kind: "header", key: "h:search", label: "Search results", count: hits.length }];
+      for (const i of hits.slice(0, SEARCH_LIMIT)) {
+        rows.push(i.type === "folder"
+          ? { kind: "folder", key: `f:${i.id}`, folder: i.folder, depth: 0, open: false }
+          : { kind: "conv", key: `c:${i.id}`, conv: i.conv, depth: 0 });
+      }
+      return rows;
+    });
   }
 
   private treeRows(): SidebarRow[] {
     const rows: SidebarRow[] = [];
     const children = this.children.value;
     const expanded = this.expanded.value;
+    const listed = new Set<string>();
     const walk = (parent: string | null, depth: number) => {
       const items = children.get(parent) ?? [];
-      const pinned = items.filter((i) => (i.type === "folder" ? i.folder.pinned : i.conv.pinned));
-      const rest = items.length - pinned.length;
-      if (depth === 0 && pinned.length) rows.push({ kind: "header", key: "h:pinned", label: "Pinned" });
-      let dividerDone = !pinned.length;
-      for (const item of items) {
-        const isPinned = item.type === "folder" ? item.folder.pinned : item.conv.pinned;
-        if (!isPinned && !dividerDone) {
-          dividerDone = true;
-          if (rest) rows.push({ kind: "divider", key: `d:${parent ?? "root"}` });
-        }
+      let pinned = 0;
+      for (const i of items) if (itemPinned(i)) pinned++;
+      if (depth === 0 && pinned) rows.push({ kind: "header", key: "h:pinned", label: "Pinned" });
+      items.forEach((item, idx) => {
+        if (pinned && idx === pinned && pinned < items.length) rows.push({ kind: "divider", key: `d:${parent ?? "root"}`, depth });
         if (item.type === "folder") {
           const open = expanded.has(item.id);
           rows.push({ kind: "folder", key: `f:${item.id}`, folder: item.folder, depth, open });
-          if (open) walk(item.id, depth + 1);
+          if (open && !listed.has(item.id)) {
+            listed.add(item.id);
+            walk(item.id, depth + 1);
+          }
         } else {
           rows.push({ kind: "conv", key: `c:${item.id}`, conv: item.conv, depth });
         }
-      }
+      });
     };
     walk(null, 0);
     return rows;
   }
 
-  private searchRows(query: string): SidebarRow[] {
+  /** Flat search results across all folders: titles (marks stripped) and folder names, pinned first. */
+  private searchItems(query: string): SidebarItem[] {
     const q = query.toLowerCase();
-    const matches: ConversationSummary[] = [];
-    for (const c of this.conversations.value.values()) {
-      if ((c.title || "").toLowerCase().includes(q)) matches.push(c);
-    }
-    matches.sort((a, b) => b.updatedAt - a.updatedAt);
-    const rows: SidebarRow[] = [{ kind: "header", key: "h:search", label: "Search results", count: matches.length }];
-    for (const c of matches.slice(0, 300)) rows.push({ kind: "conv", key: `c:${c.id}`, conv: c, depth: 0 });
-    return rows;
+    const out: SidebarItem[] = [];
+    for (const f of this.folders.value.values()) if ((f.name || "Folder").toLowerCase().includes(q)) out.push({ type: "folder", id: f.id, folder: f });
+    for (const c of this.conversations.value.values()) if (searchTitle(c).toLowerCase().includes(q)) out.push({ type: "conversation", id: c.id, conv: c });
+    return out.sort(compareItems);
   }
 
-  // ── mutations ─────────────────────────────────────────────────────
+  // ── authoritative ingest ──────────────────────────────────────────
+
+  /** Re-derive the displayed maps (authoritative + unsettled edits). */
+  private publish(structural = true): void {
+    const shown = this.pending.overlay(this.authConversations.peek(), this.authFolders.peek());
+    batch(() => {
+      if (shown.conversations !== this.conversations.peek()) this.conversations.value = shown.conversations;
+      if (shown.folders !== this.folders.peek()) this.folders.value = shown.folders;
+      if (structural) this.structureRev.value += 1;
+    });
+    this.scheduleTtl();
+  }
+
+  /** Re-check pending edits when their TTL passes (an unanswered edit must not stick). */
+  private scheduleTtl(): void {
+    if (this.ttlTimer || !this.pending.size) return;
+    this.ttlTimer = setTimeout(() => {
+      this.ttlTimer = null;
+      if (this.pending.prune()) this.publish();
+      else this.scheduleTtl();
+    }, 1000);
+  }
+
+  private setAuth(convs: ReadonlyMap<string, ConversationSummary> | null, folders: ReadonlyMap<string, FolderSummary> | null, e?: Event): void {
+    batch(() => {
+      if (convs) this.authConversations.value = convs;
+      if (folders) this.authFolders.value = folders;
+    });
+    if (this.pending.size) {
+      if (e) this.pending.observeEvent(e);
+      this.pending.observeState(this.authConversations.peek(), this.authFolders.peek());
+    }
+  }
 
   replaceAll(conversations: ConversationSummary[], folders: FolderSummary[] | undefined, fromCache = false): void {
     // Keep identities of unchanged rows so a re-sent multi-megabyte list re-renders nothing.
-    const prevC = this.conversations.value;
-    const prevF = this.folders.value;
-    let same = prevC.size === conversations.length;
+    const prevC = this.authConversations.peek();
+    const prevF = this.authFolders.peek();
+    let same = true;
     const nextC = new Map<string, ConversationSummary>();
     for (const c of conversations) {
       const old = prevC.get(c.id);
       const keep = old && shallowEqual(old, c) ? old : c;
       if (keep !== old) same = false;
       nextC.set(c.id, keep);
+      this.optimisticConvs.delete(c.id);
     }
+    // A list that predates a creation must not drop its optimistic row.
+    for (const id of this.optimisticConvs) {
+      const row = prevC.get(id);
+      if (row && !nextC.has(id)) nextC.set(id, row);
+    }
+    if (nextC.size !== prevC.size) same = false;
     let nextF: Map<string, FolderSummary> | null = null;
     if (folders) {
       let sameF = prevF.size === folders.length;
@@ -259,39 +312,74 @@ export class SidebarStore {
       if (sameF) nextF = null;
     }
     batch(() => {
-      if (!same) this.conversations.value = nextC;
-      if (nextF) this.folders.value = nextF;
+      this.setAuth(same ? null : nextC, nextF);
       if (!fromCache) this.loaded.value = true;
       this.fromCache.value = fromCache;
+      this.publish(!same || !!nextF);
     });
   }
 
-  upsert(summary: ConversationSummary): void {
-    const prev = this.conversations.value.get(summary.id);
-    if (prev && shallowEqual(prev, summary)) return;
-    const next = new Map(this.conversations.value);
+  upsert(summary: ConversationSummary, e?: Event): void {
+    this.optimisticConvs.delete(summary.id);
+    const prev = this.authConversations.peek().get(summary.id);
+    if (prev && shallowEqual(prev, summary)) {
+      if (e && this.pending.size) { this.pending.observeEvent(e); this.publish(false); }
+      return;
+    }
+    const next = new Map(this.authConversations.peek());
     next.set(summary.id, summary);
-    this.conversations.value = next;
+    this.setAuth(next, null, e);
+    this.publish(!prev || isStructuralChange(prev, summary));
+  }
+
+  /** A chat being created: shown at once, kept until the daemon lists it or the creation fails. */
+  addOptimistic(summary: ConversationSummary): void {
+    this.upsert(summary);
+    this.optimisticConvs.add(summary.id);
+  }
+
+  isOptimistic(convId: string): boolean {
+    return this.optimisticConvs.has(convId);
   }
 
   patch(convId: string, patch: Partial<ConversationSummary>): void {
-    const prev = this.conversations.value.get(convId);
+    const prev = this.authConversations.peek().get(convId);
     if (!prev) return;
+    const keepOptimistic = this.optimisticConvs.has(convId);
     this.upsert({ ...prev, ...patch });
+    if (keepOptimistic) this.optimisticConvs.add(convId);
   }
 
   remove(convId: string): void {
-    if (!this.conversations.value.has(convId)) return;
-    const next = new Map(this.conversations.value);
+    this.optimisticConvs.delete(convId);
+    if (!this.authConversations.peek().has(convId)) return;
+    const next = new Map(this.authConversations.peek());
     next.delete(convId);
-    this.conversations.value = next;
+    this.setAuth(next, null);
+    this.publish();
+  }
+
+  /** Re-project after edits were added or dropped (sidebar-actions). */
+  refreshPending(): void {
+    if (this.pending.size) this.pending.observeState(this.authConversations.peek(), this.authFolders.peek());
+    this.publish();
   }
 
   toggleFolder(id: string, open?: boolean): void {
     const next = new Set(this.expanded.value);
     const want = open ?? !next.has(id);
+    if (want === next.has(id)) return;
     if (want) next.add(id);
     else next.delete(id);
+    this.expanded.value = next;
+  }
+
+  /** Expand every folder above an item so its row is in the tree. */
+  revealItem(item: SidebarItemRef): void {
+    const ids = item.type === "conversation" ? this.ancestors(item.id) : this.folderAncestors(item.id);
+    if (!ids.length || ids.every((id) => this.expanded.peek().has(id))) return;
+    const next = new Set(this.expanded.peek());
+    for (const id of ids) next.add(id);
     this.expanded.value = next;
   }
 
@@ -304,57 +392,59 @@ export class SidebarStore {
         return true;
       case "conversation_updated":
       case "conversation_restored":
-        this.upsert(e.summary);
-        return true;
       case "conversation_unwound":
-        this.upsert(e.summary);
+        this.upsert(e.summary, e);
         return true;
       case "conversation_deleted":
-        this.remove(e.convId);
+        this.optimisticConvs.delete(e.convId);
+        if (this.authConversations.peek().has(e.convId)) {
+          const next = new Map(this.authConversations.peek());
+          next.delete(e.convId);
+          this.setAuth(next, null, e);
+        } else if (this.pending.size) this.pending.observeEvent(e);
+        this.publish();
         return true;
       case "conversation_marked":
-        this.patch(e.convId, { marked: e.marked });
+        this.patchAuth(convKey(e.convId), { marked: e.marked }, e);
         return true;
       case "conversation_pinned":
-        this.patch(e.convId, { pinned: e.pinned });
+        this.patchAuth(convKey(e.convId), { pinned: e.pinned }, e);
         return true;
       case "sidebar_items_reordered": {
-        batch(() => {
-          let convs: Map<string, ConversationSummary> | null = null;
-          let folders: Map<string, FolderSummary> | null = null;
-          for (const u of e.updates) {
-            if (u.item.type === "conversation") {
-              const c = (convs ?? this.conversations.value).get(u.item.id);
-              if (!c) continue;
-              convs ??= new Map(this.conversations.value);
-              convs.set(c.id, { ...c, sortOrder: u.sortOrder });
-            } else {
-              const f = (folders ?? this.folders.value).get(u.item.id);
-              if (!f) continue;
-              folders ??= new Map(this.folders.value);
-              folders.set(f.id, { ...f, sortOrder: u.sortOrder });
-            }
+        let convs: Map<string, ConversationSummary> | null = null;
+        let folders: Map<string, FolderSummary> | null = null;
+        for (const u of e.updates) {
+          if (u.item.type === "conversation") {
+            const c = (convs ?? this.authConversations.peek()).get(u.item.id);
+            if (!c || c.sortOrder === u.sortOrder) continue;
+            convs ??= new Map(this.authConversations.peek());
+            convs.set(c.id, { ...c, sortOrder: u.sortOrder });
+          } else {
+            const f = (folders ?? this.authFolders.peek()).get(u.item.id);
+            if (!f || f.sortOrder === u.sortOrder) continue;
+            folders ??= new Map(this.authFolders.peek());
+            folders.set(f.id, { ...f, sortOrder: u.sortOrder });
           }
-          if (convs) this.conversations.value = convs;
-          if (folders) this.folders.value = folders;
-        });
+        }
+        this.setAuth(convs, folders, e);
+        this.publish();
         return true;
       }
       case "sidebar_state_patched": {
-        batch(() => {
-          if (e.conversations?.length || e.removedConversationIds?.length) {
-            const next = new Map(this.conversations.value);
-            for (const id of e.removedConversationIds ?? []) next.delete(id);
-            for (const c of e.conversations ?? []) next.set(c.id, c);
-            this.conversations.value = next;
-          }
-          if (e.folders?.length || e.removedFolderIds?.length) {
-            const next = new Map(this.folders.value);
-            for (const id of e.removedFolderIds ?? []) next.delete(id);
-            for (const f of e.folders ?? []) next.set(f.id, f);
-            this.folders.value = next;
-          }
-        });
+        let convs: Map<string, ConversationSummary> | null = null;
+        let folders: Map<string, FolderSummary> | null = null;
+        if (e.conversations?.length || e.removedConversationIds?.length) {
+          convs = new Map(this.authConversations.peek());
+          for (const id of e.removedConversationIds ?? []) { convs.delete(id); this.optimisticConvs.delete(id); }
+          for (const c of e.conversations ?? []) { convs.set(c.id, c); this.optimisticConvs.delete(c.id); }
+        }
+        if (e.folders?.length || e.removedFolderIds?.length) {
+          folders = new Map(this.authFolders.peek());
+          for (const id of e.removedFolderIds ?? []) folders.delete(id);
+          for (const f of e.folders ?? []) folders.set(f.id, f);
+        }
+        this.setAuth(convs, folders, e);
+        this.publish();
         return true;
       }
       case "queue_updated": {
@@ -371,17 +461,61 @@ export class SidebarStore {
     }
   }
 
+  private patchAuth(key: ItemKey, fields: Partial<ConversationSummary>, e: Event): void {
+    const id = key.slice(2);
+    const prev = this.authConversations.peek().get(id);
+    if (!prev) return;
+    const next = new Map(this.authConversations.peek());
+    next.set(id, { ...prev, ...fields });
+    this.setAuth(next, null, e);
+    this.publish();
+  }
+
+  // ── queries ───────────────────────────────────────────────────────
+
   /** Ancestor folder ids (nearest first) of a conversation. */
   ancestors(convId: string): string[] {
+    return this.folderAncestors(this.conversations.value.get(convId)?.folderId ?? null, true);
+  }
+
+  /** Folder ids above `folderId` (nearest first); with `inclusive`, `folderId` itself first. */
+  folderAncestors(folderId: string | null, inclusive = false): string[] {
     const out: string[] = [];
-    let fid = this.conversations.value.get(convId)?.folderId ?? null;
-    let guard = 0;
-    while (fid && guard++ < 64) {
+    const folders = this.folders.peek();
+    let fid = inclusive ? folderId : folderId ? folders.get(folderId)?.parentId ?? null : null;
+    const seen = new Set<string>();
+    while (fid && !seen.has(fid) && folders.has(fid)) {
+      seen.add(fid);
       out.push(fid);
-      fid = this.folders.value.get(fid)?.parentId ?? null;
+      fid = folders.get(fid)?.parentId ?? null;
     }
     return out;
   }
+
+  /** "Parent / Child" path of a folder (for pickers and confirmations). */
+  folderPath(folderId: string | null): string {
+    if (!folderId) return "Top level";
+    return this.folderAncestors(folderId, true).reverse().map((id) => this.folders.peek().get(id)?.name || "Folder").join(" / ");
+  }
+
+  itemExists(key: ItemKey): boolean {
+    return key.startsWith("c:") ? this.conversations.peek().has(key.slice(2)) : this.folders.peek().has(key.slice(2));
+  }
+
+  /** Authoritative snapshot for the on-device cache (pre-optimistic; no unconfirmed rows). */
+  cacheSnapshot(): { conversations: ConversationSummary[]; folders: FolderSummary[] } {
+    const conversations: ConversationSummary[] = [];
+    for (const c of this.authConversations.peek().values()) if (!this.optimisticConvs.has(c.id)) conversations.push(c);
+    return { conversations, folders: [...this.authFolders.peek().values()] };
+  }
+}
+
+export { convKey, folderKey, compareSidebarOrder };
+
+/** Fields whose change is worth a prompt cache save (not live streaming state). */
+function isStructuralChange(a: ConversationSummary, b: ConversationSummary): boolean {
+  return a.title !== b.title || a.pinned !== b.pinned || a.marked !== b.marked || a.muted !== b.muted
+    || a.sortOrder !== b.sortOrder || (a.folderId ?? null) !== (b.folderId ?? null) || a.messageCount !== b.messageCount;
 }
 
 function shallowEqual(a: object, b: object): boolean {

@@ -1,0 +1,246 @@
+/** SidebarActions on FakeBridge + scripted daemon: optimistic, verified sidebar mutations (PAR-073/074/079). */
+import { afterEach, describe, expect, test } from "bun:test";
+import { FakeBridge } from "../src/bridge/fake";
+import type { Event, FolderSummary } from "../src/daemon/types";
+import { App } from "../src/state/app";
+import { NOT_APPLIED } from "../src/state/sidebar-actions";
+import { FakeDaemon, summary } from "./fake-daemon";
+import { tick, until } from "./helpers";
+
+let app: App | null = null;
+afterEach(() => { app?.dispose(); app = null; });
+
+const folder = (id: string, extra: Partial<FolderSummary> = {}): FolderSummary => ({ id, name: id, parentId: null, createdAt: 1, updatedAt: 1, pinned: false, sortOrder: 0, ...extra });
+
+async function ready(convs = [summary("a", { sortOrder: 0 }), summary("b", { sortOrder: 1 }), summary("c", { sortOrder: 2, folderId: "f" })], folders = [folder("f", { sortOrder: 5 })]) {
+  const bridge = new FakeBridge();
+  await bridge.start();
+  const daemon = new FakeDaemon(bridge);
+  app = new App(bridge);
+  await app.hydrate();
+  daemon.on("ping", (cmd, d) => {
+    d.reply(cmd, { type: "pong" });
+    if (!(cmd as { updateStatusOnly?: boolean }).updateStatusOnly) d.push({ type: "conversations_list", conversations: convs, folders }, { type: "queue_updated", messages: [] });
+  });
+  daemon.on("list_conversations", (cmd, d) => d.reply(cmd, { type: "conversations_list", conversations: convs, folders }));
+  app.start();
+  await until(() => app!.client.status.value === "ready" && app!.sidebar.loaded.value);
+  return { app, daemon, bridge };
+}
+
+const lastToast = (a: App) => a.ui.toasts.value.at(-1)?.text ?? "";
+
+describe("verified mutations", () => {
+  test("pin applies at once and resolves on the daemon's patch; the barrier ping shares the reqId", async () => {
+    const { app, daemon } = await ready();
+    daemon.on("pin_conversation", (cmd, d) => d.push({ type: "sidebar_state_patched", conversations: [summary("b", { pinned: true, sortOrder: 0 })] }));
+    const p = app.sidebarActions.pinConversation("b", true);
+    expect(app.sidebar.conversations.value.get("b")?.pinned).toBe(true);
+    expect(app.sidebar.rows.value[0]?.key).toBe("h:pinned");
+    expect(await p).toBe(true);
+    const pin = daemon.received.find((c) => c.type === "pin_conversation")!;
+    const barrier = daemon.received.find((c) => c.type === "ping" && c.reqId === pin.reqId);
+    expect(barrier).toMatchObject({ updateStatusOnly: true });
+    expect(app.sidebar.pending.size).toBe(0);
+  });
+
+  test("a silently ignored command rolls back, refreshes and says so", async () => {
+    const { app, daemon } = await ready();
+    const ok = await app.sidebarActions.markConversation("a", true); // the fake daemon ignores it (only the barrier pong)
+    expect(ok).toBe(false);
+    expect(app.sidebar.conversations.value.get("a")?.marked).toBe(false);
+    expect(lastToast(app)).toBe(NOT_APPLIED);
+    await until(() => daemon.types().includes("list_conversations"));
+  });
+
+  test("a refused move is rolled back with the daemon's correlated list", async () => {
+    const { app, daemon } = await ready();
+    daemon.on("move_sidebar_items", (cmd, d) => d.reply(cmd, { type: "conversations_list", conversations: [summary("a"), summary("b", { sortOrder: 1 }), summary("c", { sortOrder: 2, folderId: "f" })], folders: [folder("f", { sortOrder: 5 })] }));
+    const p = app.sidebarActions.moveItems(["c:a"], "f");
+    expect(app.sidebar.conversations.value.get("a")?.folderId).toBe("f");
+    expect(await p).toBe(false);
+    expect(app.sidebar.conversations.value.get("a")?.folderId ?? null).toBe(null);
+    expect(lastToast(app)).toBe("Could not move “chat a”; the sidebar was restored.");
+  });
+
+  test("an accepted move keeps its place across unrelated lists until the echo", async () => {
+    const { app, daemon } = await ready();
+    let reqId = "";
+    daemon.on("move_sidebar_items", (cmd) => { reqId = cmd.reqId!; });
+    daemon.on("ping", () => {}); // hold the barrier: this daemon answers later
+    const p = app.sidebarActions.moveItems(["c:a"], "f");
+    await until(() => !!reqId);
+    // A stale list (predating the move) must not flicker the row back.
+    daemon.push({ type: "conversations_list", conversations: [summary("a"), summary("b", { sortOrder: 1 }), summary("c", { sortOrder: 2, folderId: "f" })], folders: [folder("f", { sortOrder: 5 })] });
+    await tick(5);
+    expect(app.sidebar.conversations.value.get("a")?.folderId).toBe("f");
+    daemon.push({ type: "sidebar_state_patched", conversations: [summary("a", { folderId: "f", sortOrder: 1 })] });
+    daemon.push({ type: "pong", reqId });
+    expect(await p).toBe(true);
+    expect(app.sidebar.conversations.value.get("a")).toMatchObject({ folderId: "f", sortOrder: 1 });
+  });
+
+  test("a daemon error rejects the edit and shows the message", async () => {
+    const { app, daemon } = await ready();
+    daemon.on("rename_conversation", (cmd, d) => d.reply(cmd, { type: "error", convId: "a", message: "Conversation a not found" } as Event));
+    expect(await app.sidebarActions.renameConversation("a", "New name")).toBe(false);
+    expect(app.sidebar.conversations.value.get("a")?.title).toBe("chat a");
+    expect(lastToast(app)).toBe("Could not rename: Conversation a not found");
+  });
+
+  test("rename resolves on its ack and settles on conversation_updated", async () => {
+    const { app, daemon } = await ready();
+    daemon.on("rename_conversation", (cmd, d) => {
+      d.reply(cmd, { type: "ack", convId: "a" });
+      d.push({ type: "conversation_updated", summary: summary("a", { title: (cmd as { title: string }).title }) });
+    });
+    expect(await app.sidebarActions.renameConversation("a", "🔥 Hot")).toBe(true);
+    await until(() => app.sidebar.pending.size === 0);
+    expect(app.sidebar.conversations.value.get("a")?.title).toBe("🔥 Hot");
+  });
+});
+
+describe("delete, undo, redo", () => {
+  test("delete removes the row at once, shows Undo; Undo restores and reveals it", async () => {
+    const { app, daemon } = await ready();
+    daemon.on("delete_conversation", (cmd, d) => d.push({ type: "conversation_deleted", convId: (cmd as { convId: string }).convId }));
+    daemon.on("undo_delete", (cmd, d) => {
+      d.reply(cmd, { type: "conversation_restored", summary: summary("b", { sortOrder: 1 }) });
+      d.push({ type: "sidebar_state_patched", conversations: [summary("b", { sortOrder: 1 })] });
+    });
+    const p = app.sidebarActions.deleteConversations(["b"]);
+    expect(app.sidebar.conversations.value.has("b")).toBe(false);
+    expect(await p).toBe(true);
+    const snack = app.sidebarActions.snackbar.value!;
+    expect(snack.text).toBe("Moved to trash");
+    expect(snack.action?.label).toBe("Undo");
+    snack.action!.run();
+    await until(() => app.sidebar.conversations.value.has("b"));
+    await until(() => app.sidebarActions.snackbar.value?.action?.label === "Redo");
+    expect(app.sidebarActions.reveal.value?.key).toBe("c:b");
+  });
+
+  test("bulk delete sends one delete_conversations; Nothing to undo is reported", async () => {
+    const { app, daemon } = await ready();
+    daemon.on("delete_conversations", (cmd, d) => { for (const id of (cmd as { convIds: string[] }).convIds) d.push({ type: "conversation_deleted", convId: id }); });
+    daemon.on("undo_delete", (cmd, d) => d.reply(cmd, { type: "error", message: "Nothing to undo" } as Event));
+    expect(await app.sidebarActions.deleteConversations(["a", "b"])).toBe(true);
+    expect(daemon.received.filter((c) => c.type === "delete_conversations")).toHaveLength(1);
+    expect(app.sidebarActions.snackbar.value?.text).toBe("Moved 2 chats to trash");
+    expect(await app.sidebarActions.undoDelete()).toBe(false);
+    expect(lastToast(app)).toBe("Could not undo: Nothing to undo");
+  });
+
+  test("recursive folder delete hides the folder and its chats; unwrap keeps the chats", async () => {
+    const { app, daemon } = await ready();
+    daemon.on("delete_folder", (cmd, d) => {
+      const c = cmd as { folderId: string; mode: string };
+      if (c.mode === "recursive") d.push({ type: "conversation_deleted", convId: "c" });
+      d.push({ type: "sidebar_state_patched", removedFolderIds: [c.folderId], ...(c.mode === "unwrap" ? { conversations: [summary("c", { folderId: null, sortOrder: 2 })] } : {}) });
+    });
+    const p = app.sidebarActions.deleteFolder("f", "recursive");
+    expect(app.sidebar.folders.value.has("f")).toBe(false);
+    expect(app.sidebar.conversations.value.has("c")).toBe(false);
+    expect(await p).toBe(true);
+    expect(app.sidebarActions.snackbar.value?.action?.label).toBe("Undo");
+  });
+});
+
+describe("folders", () => {
+  test("create_folder resolves with the new folder's id after its ack + patch", async () => {
+    const { app, daemon } = await ready();
+    daemon.on("create_folder", (cmd, d) => {
+      d.reply(cmd, { type: "ack" });
+      d.push({ type: "sidebar_state_patched", folders: [folder("new1", { name: (cmd as { name: string }).name, parentId: "f" })] });
+    });
+    const id = await app.sidebarActions.createFolder("  Research ", "f");
+    expect(id).toBe("new1");
+    expect(daemon.received.find((c) => c.type === "create_folder")).toMatchObject({ name: "Research", parentId: "f", items: [] });
+    expect(app.sidebar.expanded.value.has("f")).toBe(true);
+  });
+
+  test("an empty folder name is refused locally; a daemon error rejects", async () => {
+    const { app, daemon } = await ready();
+    await expect(app.sidebarActions.createFolder("   ")).rejects.toThrow("Folder name cannot be empty");
+    daemon.on("create_folder", (cmd, d) => d.reply(cmd, { type: "error", message: "Folder name cannot be empty" } as Event));
+    await expect(app.sidebarActions.createFolder("x")).rejects.toThrow("Folder name cannot be empty");
+  });
+
+  test("folder instructions load and save", async () => {
+    const { app, daemon } = await ready();
+    daemon.on("load_folder_instructions", (cmd, d) => d.reply(cmd, { type: "folder_instructions_loaded", folderId: "f", text: "Be brief." }));
+    daemon.on("set_folder_instructions", (cmd, d) => d.reply(cmd, { type: "folder_instructions_updated", folderId: "f", text: (cmd as { text: string }).text.trim() }));
+    expect(await app.sidebarActions.loadFolderInstructions("f")).toBe("Be brief.");
+    expect(await app.sidebarActions.setFolderInstructions("f", " Be kind. ")).toBe("Be kind.");
+  });
+
+  test("multi-select pin: all pinned → unpin all, else pin all, one pin_sidebar_items", async () => {
+    const { app, daemon } = await ready();
+    daemon.on("pin_sidebar_items", (cmd, d) => {
+      const pins = (cmd as { pins: { item: { type: string; id: string }; pinned: boolean }[] }).pins;
+      d.push({
+        type: "sidebar_state_patched",
+        conversations: pins.filter((p) => p.item.type === "conversation").map((p, i) => summary(p.item.id, { pinned: p.pinned, sortOrder: i, ...(p.item.id === "c" ? { folderId: "f" } : {}) })),
+        folders: pins.filter((p) => p.item.type === "folder").map((p) => folder(p.item.id, { pinned: p.pinned })),
+      });
+    });
+    expect(await app.sidebarActions.pinItems(["c:a", "f:f"])).toBe(true);
+    const cmd = daemon.received.find((c) => c.type === "pin_sidebar_items") as unknown as { pins: { pinned: boolean }[] };
+    expect(cmd.pins.every((p) => p.pinned)).toBe(true);
+    expect(app.sidebar.folders.value.get("f")?.pinned).toBe(true);
+  });
+});
+
+describe("sidebar-wide", () => {
+  test("the open conversation disappearing from the daemon deselects it (PAR-080)", async () => {
+    const { app, daemon } = await ready();
+    daemon.on("load_conversation", () => {});
+    app.openConversation("b");
+    daemon.push({ type: "sidebar_state_patched", removedConversationIds: ["b"] });
+    await until(() => app.ui.openConvId.value === null);
+  });
+
+  test("a cold-start selection that no longer exists is dropped after the first list (PAR-045)", async () => {
+    const bridge = new FakeBridge();
+    bridge.storage.set("ui", JSON.stringify({ page: "chat", openConvId: "gone", anchors: {}, expanded: [] }));
+    await bridge.start();
+    const daemon = new FakeDaemon(bridge);
+    app = new App(bridge);
+    await app.hydrate();
+    daemon.on("load_conversation", () => {});
+    daemon.on("ping", (cmd, d) => { d.reply(cmd, { type: "pong" }); d.push({ type: "conversations_list", conversations: [summary("a")], folders: [] }); });
+    expect(app.ui.openConvId.value).toBe("gone");
+    app.start();
+    await until(() => app!.sidebar.loaded.value);
+    await until(() => app!.ui.openConvId.value === null);
+  });
+
+  test("deep link to an unknown id refreshes first, then explains (PAR-011)", async () => {
+    const { app, daemon } = await ready();
+    app.openURL("exocortex://conversation/nope");
+    await until(() => lastToast(app) === "This conversation is not available on the connected daemon.");
+    expect(daemon.types()).toContain("list_conversations");
+    expect(app.ui.openConvId.value).toBe(null);
+  });
+
+  test("sending bumps an unpinned chat to the top of its folder at once (PAR-076)", async () => {
+    const { app, daemon } = await ready();
+    daemon.on("load_conversation", () => {});
+    daemon.on("send_message", () => {});
+    app.openConversation("b");
+    void app.sendMessage("b", "hi");
+    expect(app.sidebar.conversations.value.get("b")!.sortOrder).toBeLessThan(0);
+    const rootConvs = app.sidebar.rows.value.filter((r) => r.kind === "conv").map((r) => r.key);
+    expect(rootConvs[0]).toBe("c:b");
+    await app.client.stop?.();
+  });
+
+  test("next attention wraps around in sidebar order (PAR-084)", async () => {
+    const { app } = await ready([summary("a", { sortOrder: 0, unread: true }), summary("b", { sortOrder: 1 }), summary("c", { sortOrder: 2, streaming: true })], []);
+    expect(app.sidebarActions.nextAttention()).toBe("a");
+    app.ui.openConvId.value = "a";
+    expect(app.sidebarActions.nextAttention()).toBe("c");
+    app.ui.openConvId.value = "c";
+    expect(app.sidebarActions.nextAttention()).toBe("a");
+  });
+});
