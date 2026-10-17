@@ -77,7 +77,7 @@ function GoalView({ convId, close }: { convId: string; close(): void }) {
         <div class="ops-section-title"><span class="eyebrow">{goal ? "Replace with a new goal" : "Set a goal"}</span></div>
         <textarea class="ops-input ops-textarea" rows={3} placeholder="Objective" value={objective} onInput={(e) => setObjective((e.target as HTMLTextAreaElement).value)} />
         <div class="goal-form-row">
-          <input class="ops-input" placeholder="Max time (optional, e.g. 2h30m)" value={maxTime} autocapitalize="off" autocorrect="off" onInput={(e) => setMaxTime((e.target as HTMLInputElement).value)} />
+          <input class="ops-input" placeholder="Max time, e.g. 2h30m" aria-label="Max active time (optional)" value={maxTime} autocapitalize="off" autocorrect="off" onInput={(e) => setMaxTime((e.target as HTMLInputElement).value)} />
           <button class="ops-primary" disabled={!!busy || !objective.trim()} onClick={submit}>{busy === "set" ? "Setting…" : "Set goal"}</button>
         </div>
         {error && <div class="meta error-text ops-error">{error}</div>}

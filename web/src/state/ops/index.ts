@@ -114,7 +114,8 @@ export class Ops {
         if (e.message) {
           this.goalMessage.value = { convId: e.convId, text: e.message, at: Date.now() };
           // The TUI shows it as a muted notice in that chat.
-          if (e.convId === this.app.ui.openConvId.peek() && this.app.appState.peek() === "active") this.app.ui.toast(e.message, "info", 4500);
+          // (Open goal/activity sheets show it inline instead.)
+          if (e.convId === this.app.ui.openConvId.peek() && this.app.appState.peek() === "active" && !this.app.ui.sheetOpen.peek()) this.app.ui.toast(e.message, "info", 4500);
         }
         return false;
       case "chrono_result":
