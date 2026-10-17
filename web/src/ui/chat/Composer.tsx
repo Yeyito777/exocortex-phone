@@ -116,10 +116,19 @@ export function Composer({ draftId, convId }: { draftId: string; convId: string 
   const focusEditor = () => editor.current?.focus();
   const slotProps: ComposerSlotProps = { draftId, convId, focusEditor };
 
+  const prewarm = () => {
+    const g = app.generation.resolve(convId, draftId);
+    app.prewarm.observe({
+      convId, draftId, provider: g.provider, model: g.model, effort: g.effort, fastMode: g.fastMode,
+      eligible: app.client.status.peek() === "ready" && !app.isStreaming(convId),
+    });
+  };
+
   const onText = (v: string) => {
     app.lastTypedAt = Date.now();
     app.drafts.set(draftId, v);
     if (app.composer.error(draftId)) app.composer.setError(draftId, null);
+    if (v.trim()) prewarm();
   };
 
   const onState = (s: EditorState) => {

@@ -320,3 +320,26 @@ describe("vision check (PAR-193)", () => {
     expect(sent(daemon, "send_message")).toEqual([]);
   });
 });
+
+describe("OpenAI prewarm (PAR-195)", () => {
+  test("once per 30 s per conversation/model/effort/speed; a draft's reserved id is used on create", async () => {
+    const { Prewarmer } = await import("../src/state/prewarm");
+    const calls: [string, boolean][] = [];
+    let now = 0;
+    const p = new Prewarmer((id, draft) => calls.push([id, draft]), () => now, () => "draft-id-1");
+    const ctx = { convId: "c1", draftId: "c1", provider: "openai", model: "gpt-6-sol", effort: "low", fastMode: false, eligible: true };
+    p.observe(ctx);
+    p.observe(ctx);
+    now = 10_000;
+    p.observe({ ...ctx, effort: "medium" });
+    now = 45_000;
+    p.observe({ ...ctx, effort: "medium" });
+    p.observe({ ...ctx, provider: "anthropic" });
+    p.observe({ ...ctx, eligible: false, effort: "xhigh" });
+    expect(calls).toEqual([["c1", false], ["c1", false], ["c1", false]]);
+    p.observe({ ...ctx, convId: null, draftId: "new" });
+    expect(calls.at(-1)).toEqual(["draft-id-1", true]);
+    expect(p.takeDraftId("new")).toBe("draft-id-1");
+    expect(p.takeDraftId("new")).toBeNull();
+  });
+});

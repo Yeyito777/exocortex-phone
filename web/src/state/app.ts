@@ -34,6 +34,7 @@ import { submitPrompt, type SubmitOptions } from "../commands/submit";
 import { ComposerStore } from "./composer";
 import { GenerationStore } from "./generation";
 import { PathCompletionStore } from "./paths";
+import { Prewarmer } from "./prewarm";
 
 const OLDER_PAGE_TURNS = 15;
 const INITIAL_BACKFILL_TURNS = 10;
@@ -68,6 +69,8 @@ export class App {
   readonly composer = new ComposerStore();
   /** Remote path completion cache (list_path_directory). */
   readonly paths: PathCompletionStore;
+  /** OpenAI transport prewarm while composing (PAR-195). */
+  readonly prewarm = new Prewarmer((convId, draft) => { this.client.send({ type: "prewarm_conversation", convId, ...(draft ? { draft: true } : {}) }); });
   readonly ssh = signal<SSHState | null>(null);
   readonly appState = signal<"active" | "inactive" | "background">("active");
   readonly identity = signal<{ publicKey: string; fingerprint: string } | null>(null);
@@ -476,9 +479,10 @@ export class App {
   }
 
   async newConversation(text: string, folderId: string | null, images?: ImageAttachment[], send: SendOrigin = {}): Promise<boolean> {
-    const convId = newConversationId();
     const startedAt = Date.now();
     const draftId = send.draftId ?? newDraftId(folderId);
+    // A prewarmed draft already reserved its conversation id.
+    const convId = this.prewarm.takeDraftId(draftId) ?? newConversationId();
     // Only explicit overrides go on the wire; the daemon applies its own defaults (PAR-277).
     const pick = this.ui.newChatModel.value;
     const overrides = { ...this.generation.wireOverrides(draftId), ...(pick ? { provider: pick.provider, model: pick.model, ...(pick.effort ? { effort: pick.effort } : {}) } : {}) };
