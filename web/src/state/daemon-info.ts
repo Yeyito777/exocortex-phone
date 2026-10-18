@@ -9,6 +9,7 @@ import type {
   ToolDisplayInfo,
   TokenStatsSnapshot,
 } from "../daemon/types";
+import { formatModelDisplayName } from "../daemon/protocol/model-display";
 
 export interface DaemonInfoSnapshot {
   tools: ToolDisplayInfo[];
@@ -93,20 +94,6 @@ export class DaemonInfoStore {
 
   modelLabel(provider: string | undefined, model: string | undefined): string {
     if (!model) return "Daemon default";
-    return this.modelLabels.value.get(`${provider}/${model}`) ?? formatModelName(model);
+    return this.modelLabels.value.get(`${provider}/${model}`) ?? formatModelDisplayName(model);
   }
-}
-
-/** Compact display name for a model id (Claude ids → "Opus 5.5", DeepSeek → "DeepSeek V4 Pro"). */
-export function formatModelName(model: string): string {
-  const claude = /^claude-([a-z]+)-(\d+)(?:-(\d+))?/.exec(model);
-  if (claude) return `${cap(claude[1]!)} ${claude[2]}${claude[3] ? `.${claude[3]}` : ""}`;
-  const ds = /^deepseek-(.+)$/.exec(model);
-  if (ds) return `DeepSeek ${ds[1]!.split("-").map((p) => (/^v\d/.test(p) ? p.toUpperCase() : cap(p))).join(" ")}`;
-  if (/^gpt-/.test(model)) return model.replace(/^gpt-/, "GPT-").replace(/-([a-z])/g, (_m, c: string) => ` ${c.toUpperCase()}`);
-  return cap(model);
-}
-
-function cap(s: string): string {
-  return s ? s[0]!.toUpperCase() + s.slice(1) : s;
 }

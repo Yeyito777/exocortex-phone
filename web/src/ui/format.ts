@@ -26,26 +26,11 @@ export function formatRelative(ts: number, now = Date.now()): string {
   return new Date(ts).toLocaleDateString(undefined, { month: "short", day: "numeric" });
 }
 
-export function formatCount(n: number): string {
-  return n.toLocaleString("en-US");
-}
-
 export function formatTokens(n: number | null | undefined): string {
   if (n == null) return "—";
   if (n >= 1_000_000) return `${(n / 1_000_000).toFixed(n >= 10_000_000 ? 0 : 1)}M`;
   if (n >= 1000) return `${(n / 1000).toFixed(n >= 100_000 ? 0 : 1)}k`;
   return String(n);
-}
-
-/** EWMA of the last ten positive throughput samples (newest weight 1, α = 2/11). */
-export function tokensPerSecond(rates: readonly number[] | undefined): number | null {
-  if (!rates?.length) return null;
-  const positive = rates.filter((r) => r > 0).slice(-10);
-  if (!positive.length) return 0;
-  const alpha = 2 / 11;
-  let avg = positive[0]!;
-  for (let i = 1; i < positive.length; i++) avg = alpha * positive[i]! + (1 - alpha) * avg;
-  return avg;
 }
 
 export function badgeCount(n: number): string {

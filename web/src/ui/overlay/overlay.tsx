@@ -36,8 +36,6 @@ interface OverlayEntry {
 const stack = signal<readonly OverlayEntry[]>([]);
 let seq = 0;
 
-export const overlayOpen = () => stack.value.length > 0;
-
 export function openSheet(render: OverlayEntry["render"], opts: { title?: string; onClose?: () => void; tall?: boolean; canClose?: () => boolean } = {}): () => void {
   const entry: OverlayEntry = { id: ++seq, render, ...opts };
   stack.value = [...stack.value, entry];

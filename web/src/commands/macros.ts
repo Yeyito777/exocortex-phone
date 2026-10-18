@@ -72,10 +72,6 @@ export function macroCatalog(env: MacroEnvironment | null | undefined): MacroCat
   return catalog;
 }
 
-export function isMacroName(name: string): boolean {
-  return MACRO_TEMPLATE.items.some((i) => i.name === name);
-}
-
 const MACRO_RE = /(?<=^|\s)(\/[\w-]+(?:[ \t]+[\w-]+)*)/gm;
 
 /** Expand macros anywhere in `text` (TUI `expandMacros`). URLs and paths are untouched. */

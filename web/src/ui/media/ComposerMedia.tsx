@@ -30,12 +30,6 @@ export function formatClock(ms: number): string {
   return `${Math.floor(s / 60)}:${String(s % 60).padStart(2, "0")}`;
 }
 
-/** Whether the voice UI owns the editor row for this draft. */
-export function useVoiceActive(draftId: string): boolean {
-  const app = useApp();
-  return app.voice.phaseFor(draftId) !== "idle";
-}
-
 // ── "+" menu ────────────────────────────────────────────────────────
 
 export function AttachButton({ draftId }: { draftId: string }) {
