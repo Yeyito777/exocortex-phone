@@ -15,7 +15,7 @@ import { closeMenu, drag, menu } from "./interaction";
 import { MenuHost } from "./MenuHost";
 import { openSidebarMenu, rectOf } from "./menus";
 import { Row, rowHeight } from "./rows";
-import { confirmDeleteMany, openMovePicker, openNewFolder } from "./sheets";
+import { confirmDeleteMany, openMovePicker, openNewFolder } from "./open-sheets";
 import { IconEllipsis, IconFolderMove, IconFolderPlus, IconPinOff } from "./sidebar-icons";
 import { minuteClock, startMinuteClock } from "./time";
 import "./sidebar.css";

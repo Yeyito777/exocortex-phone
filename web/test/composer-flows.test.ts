@@ -1,7 +1,9 @@
 /** Submission pipeline, model/effort/speed and daemon-defaults flows on FakeBridge (§9, §10, §13). */
 import { afterEach, describe, expect, test } from "bun:test";
 import { FakeBridge } from "../src/bridge/fake";
+import { setReaderPresenter } from "../src/commands/run";
 import { submitPrompt } from "../src/commands/submit";
+import { openReader } from "../src/ui/reader";
 import type { Event } from "../src/daemon/types";
 import { App } from "../src/state/app";
 import { parseDraftConfig } from "../src/state/generation";
@@ -282,9 +284,17 @@ describe("guards and small commands (PAR-211, 212, 216, 217, 232)", () => {
     const before = daemon.received.length;
     await app.submit("/theme cerberus");
     expect(app.settings.value.value.theme).toBe("cerberus");
-    await app.submit("/help");
+    // Reference output opens the full reader only (ui/reader installs the presenter at startup).
+    const shown: string[] = [];
+    setReaderPresenter((_title, text) => shown.push(text));
+    try {
+      await app.submit("/help");
+    } finally {
+      setReaderPresenter((title, text) => openReader({ title, text }));
+    }
     expect(daemon.received.length).toBe(before);
-    expect(app.composer.notices.value.get("draft:root")?.[0]?.text).toContain("PHONE COMMANDS");
+    expect(shown[0]).toContain("PHONE COMMANDS");
+    expect(app.composer.notices.value.get("draft:root")).toBeUndefined();
   });
 });
 

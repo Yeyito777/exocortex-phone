@@ -39,7 +39,6 @@ const STORAGE_DIR = resolve(WEB_DIR, flag("storage", process.env.EXO_DEV_STORAGE
 const SSH = "/usr/bin/ssh";
 const CONTROL = ["-o", "BatchMode=yes", "-o", "ControlMaster=auto", "-o", `ControlPath=/tmp/exo-dev-ssh-%C`, "-o", "ControlPersist=300", "-o", "ServerAliveInterval=10"];
 
-type Session = { ws: ServerWebSocket<SessionData> };
 type SessionData = { id: number; channels: Set<string> };
 
 const sessions = new Set<ServerWebSocket<SessionData>>();

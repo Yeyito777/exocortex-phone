@@ -12,7 +12,8 @@ import { closeAllOverlays } from "./overlay/overlay";
 export function Pager({ children }: { children: [ComponentChildren, ComponentChildren, ComponentChildren] }) {
   const app = useApp();
   const ref = useRef<HTMLDivElement>(null);
-  const programmatic = useRef(false);
+  /** A programmatic (smooth) page change in flight: its start time. */
+  const programmatic = useRef<number | null>(null);
   const settleTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
   const dragging = useRef(false);
   const page = app.ui.page.value;
@@ -31,7 +32,14 @@ export function Pager({ children }: { children: [ComponentChildren, ComponentChi
     if (!el || dragging.current) return;
     const target = indexOf(page) * el.clientWidth;
     if (Math.abs(el.scrollLeft - target) < 2) return;
-    programmatic.current = true;
+    programmatic.current = performance.now();
+    // WebKit keeps a focused field in view and cancels the scroll: a field on the page being
+    // left gives up focus (and the keyboard), like it does when swiping away.
+    const focused = document.activeElement;
+    if (focused instanceof HTMLElement && focused.matches("textarea, input") && !focused.closest(`.page-${page}`)) {
+      focused.blur();
+      app.bridge.send("keyboard.dismiss");
+    }
     const reduce = matchMedia("(prefers-reduced-motion: reduce)").matches;
     el.scrollTo({ left: target, behavior: reduce ? "auto" : "smooth" });
   }, [page]);
@@ -49,9 +57,17 @@ export function Pager({ children }: { children: [ComponentChildren, ComponentChi
   const settle = () => {
     const el = ref.current;
     if (!el) return;
+    // A smooth scroll can pause between events (or report its start before moving): never
+    // let that snap the page back to where it came from while it is still on its way.
+    const started = programmatic.current;
+    if (started !== null && !dragging.current && performance.now() - started < 1000
+      && Math.abs(el.scrollLeft - indexOf(app.ui.page.peek()) * el.clientWidth) > 2) {
+      settleTimer.current = setTimeout(settle, 60);
+      return;
+    }
     const idx = Math.round(el.scrollLeft / Math.max(1, el.clientWidth));
     const p = PAGES[Math.min(PAGES.length - 1, Math.max(0, idx))]!;
-    programmatic.current = false;
+    programmatic.current = null;
     app.ui.paging.value = false;
     if (p !== app.ui.page.peek()) {
       if (app.ui.page.peek() === "chat") closeAllOverlays(); // PAR-004: transient menus close with the page
@@ -65,7 +81,7 @@ export function Pager({ children }: { children: [ComponentChildren, ComponentChi
     el.style.setProperty("--pager-x", String(el.scrollLeft / Math.max(1, el.clientWidth)));
     if (!app.ui.paging.peek() && Math.abs(el.scrollLeft / Math.max(1, el.clientWidth) - PAGES.indexOf(app.ui.page.peek())) > 0.02) app.ui.paging.value = true;
     if (settleTimer.current) clearTimeout(settleTimer.current);
-    settleTimer.current = setTimeout(settle, programmatic.current ? 60 : 110);
+    settleTimer.current = setTimeout(settle, programmatic.current !== null ? 60 : 110);
   };
 
   const touch = useRef<{ x: number; y: number; decided: boolean } | null>(null);
@@ -73,6 +89,8 @@ export function Pager({ children }: { children: [ComponentChildren, ComponentChi
     const t = e.touches[0];
     if (t) touch.current = { x: t.clientX, y: t.clientY, decided: false };
     dragging.current = true;
+    programmatic.current = null; // the finger takes over
+
   };
   const onTouchMove = (e: TouchEvent) => {
     const t = e.touches[0];

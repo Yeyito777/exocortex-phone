@@ -11,7 +11,6 @@ import type {
 
   ChronoResultEvent,
   ChronoScheduleSummary,
-  ConversationCreatedEvent,
   ConversationSummary,
   Event,
   GoalAction,
@@ -21,10 +20,10 @@ import type {
   TaskStoppedEvent,
 } from "../../daemon/types";
 import type { ActiveTaskInfo } from "../../daemon/protocol/messages";
-import { newConversationId, uuid } from "../../util/id";
+import { uuid } from "../../util/id";
 import type { App } from "../app";
 import { BtwStore } from "./btw";
-import { chronoCommand, type ChronoRequest } from "./chrono";
+import type { ChronoRequest } from "./chrono";
 import { DiagnosticsStore } from "./diagnostics";
 import { CompletionNotifier } from "./notify";
 import { AccountsStore, UsageStore } from "./stores";
@@ -113,8 +112,7 @@ export class Ops {
       case "goal_updated":
         if (e.message) {
           this.goalMessage.value = { convId: e.convId, text: e.message, at: Date.now() };
-          // The TUI shows it as a muted notice in that chat.
-          // (Open goal/activity sheets show it inline instead.)
+          // A toast for the open chat; open goal/activity sheets show it inline instead.
           if (e.convId === this.app.ui.openConvId.peek() && this.app.appState.peek() === "active" && !this.app.ui.sheetOpen.peek()) this.app.ui.toast(e.message, "info", 4500);
         }
         return false;
@@ -135,19 +133,12 @@ export class Ops {
 
   // ── goals ─────────────────────────────────────────────────────────
 
-  /** set_goal; with no conversation, `set` creates one carrying the goal (PAR-222). */
-  async setGoal(convId: string | null, action: GoalAction, objective?: string, maxTimeMs?: number): Promise<GoalUpdatedEvent | null> {
+  /** set_goal; with no conversation, `set` creates one from `draftId` carrying the goal (PAR-222). */
+  async setGoal(convId: string | null, action: GoalAction, objective?: string, maxTimeMs?: number, draftId = this.app.currentDraftId()): Promise<GoalUpdatedEvent | null> {
     const { app } = this;
     if (!convId) {
       if (action !== "set" || !objective?.trim()) throw new Error("Create or open a conversation before using /goal.");
-      const id = newConversationId();
-      const pick = app.ui.newChatModel.value;
-      await app.client.request<ConversationCreatedEvent>({
-        type: "new_conversation", convId: id, folderId: app.ui.newChatFolderId.value,
-        ...(pick ? { provider: pick.provider, model: pick.model, ...(pick.effort ? { effort: pick.effort } : {}) } : {}),
-        goalObjective: objective.trim(), ...(maxTimeMs ? { goalMaxTimeMs: maxTimeMs } : {}),
-      }, { accept: (e) => e.type === "conversation_created" });
-      app.openConversation(id);
+      await app.createConversation(draftId, { goalObjective: objective.trim(), ...(maxTimeMs ? { goalMaxTimeMs: maxTimeMs } : {}) });
       return null;
     }
     app.haptic("light");
@@ -170,6 +161,8 @@ export class Ops {
     const s = this.chronoState(convId);
     s.value = { ...s.peek(), loading: true, error: null };
     try {
+      // The Chrono grammar module is a lazy chunk (also used by /chrono and the sheet).
+      const { chronoCommand } = await import("./chrono");
       return await this.app.client.request<ChronoResultEvent>(chronoCommand(convId, request), { accept: (e) => e.type === "chrono_result" });
     } catch (err) {
       s.value = { ...s.peek(), loading: false, error: err instanceof Error ? err.message : String(err) };
@@ -190,7 +183,12 @@ export class Ops {
     s.value = { ...s.peek(), loading: true, error: null };
     try {
       const e = await this.app.client.request<TasksListEvent>({ type: "list_tasks", convId }, { accept: (ev) => ev.type === "tasks_list" });
-      s.value = { tasks: e.tasks.filter((t) => t.ownerConversationId === convId), loading: false, error: null, at: Date.now() };
+      const tasks = e.tasks.filter((t) => t.ownerConversationId === convId);
+      s.value = { tasks, loading: false, error: null, at: Date.now() };
+      // A stopped task leaves the list: forget its "stopping…" mark.
+      const stopping = this.stopping.peek();
+      const gone = [...stopping].filter((id) => !e.tasks.some((t) => t.id === id));
+      if (gone.length) this.stopping.value = new Set([...stopping].filter((id) => !gone.includes(id)));
     } catch (err) {
       s.value = { ...s.peek(), loading: false, error: err instanceof Error ? err.message : String(err) };
     }

@@ -2,7 +2,7 @@
  * Navigation + view state that must survive a reload (hot update): current
  * page, open chat, per-chat scroll anchors, expanded folders. Persisted under `ui`.
  */
-import { signal } from "@preact/signals";
+import { computed, signal } from "@preact/signals";
 import type { EffortLevel, ProviderId } from "../daemon/types";
 import type { Persist } from "./persist";
 
@@ -45,7 +45,11 @@ export class UiStore {
   readonly touching = signal(false);
   readonly composerFocused = signal(false);
   readonly keyboard = signal({ visible: false, height: 0, duration: 0.25, curve: "ease" });
-  readonly sheetOpen = signal(false);
+  /** Overlay sheets (OverlayHost) and the image viewer report themselves separately. */
+  readonly sheetsOpen = signal(false);
+  readonly viewerOpen = signal(false);
+  /** Anything modal on screen: hot updates, long-press menus and goal toasts wait. */
+  readonly sheetOpen = computed(() => this.sheetsOpen.value || this.viewerOpen.value);
   /** The pager is between pages (swipe or programmatic transition in progress). */
   readonly paging = signal(false);
   private toastSeq = 0;

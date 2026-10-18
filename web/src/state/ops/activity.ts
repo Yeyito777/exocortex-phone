@@ -124,7 +124,3 @@ export function nextRepaintMs(rows: readonly ActivityRow[]): number | null {
   return min;
 }
 
-/** Goal status line: "◆ active · 3 turns · 12m of 2h · reason". */
-export function goalStatusGlyph(status: ConversationGoalStatus): string {
-  return status === "active" ? "◆" : "◇";
-}

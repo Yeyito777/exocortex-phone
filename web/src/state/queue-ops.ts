@@ -10,10 +10,10 @@
  */
 import { signal } from "@preact/signals";
 import type { ImageAttachment, QueuedCommandInvocation, QueuedMessageInfo, QueueTiming, QueueWaitTarget } from "../daemon/types";
+import { showNotice } from "../commands/run";
 import { newConversationId, uuid } from "../util/id";
-import type { App } from "./app";
+import type { App, SendOrigin } from "./app";
 import { fromImageAttachments, splitEnvelopes } from "./attachments";
-import { newDraftId } from "./drafts";
 
 export const QUEUE_TIMEOUT_MS = 20_000;
 
@@ -99,48 +99,42 @@ export class QueueOps {
   }
 
   /**
-   * `/queue`: put a message (or `/replay` / `/compact`) on the daemon's idle
-   * queue (`source: "global-idle"`, timing message-end). From a new-chat draft
-   * the conversation is created atomically with the entry (target new-conversation,
-   * captured model settings) and opened.
+   * `/queue [target]` (TUI `enqueueGlobalIdleMessage`): put a message (or a
+   * deferred `/replay` / `/compact`) on the daemon's idle queue (`source:
+   * "global-idle"`, timing message-end). From a new-chat draft the
+   * conversation is created with the entry (target new-conversation, the
+   * draft's explicit overrides). Reached through the submit pipeline
+   * (`App.deliver`), which already expanded macros and resolved attachments.
    */
-  async queueIdle(opts: { text: string; waitTarget: QueueWaitTarget; images?: ImageAttachment[]; command?: QueuedCommandInvocation }): Promise<void> {
-    const open = this.app.ui.openConvId.value;
-    const folderId = this.app.ui.newChatFolderId.value;
+  async queueIdle(opts: { convId: string | null; text: string; waitTarget: QueueWaitTarget; images?: ImageAttachment[]; command?: QueuedCommandInvocation; origin?: SendOrigin }): Promise<boolean> {
+    const { app } = this;
+    const newChat = !opts.convId;
+    const draftId = opts.origin?.draftId ?? app.currentDraftId();
+    const convId = opts.convId ?? newConversationId();
     const queueId = uuid().toLowerCase();
-    if (!open && opts.command) throw new Error(`Open a conversation to queue ${opts.command.name}.`);
-    const convId = open ?? newConversationId();
-    let draft: Record<string, unknown> = {};
-    if (!open) {
-      const pick = this.app.ui.newChatModel.value;
-      const d = pick ? { ...this.app.daemon.defaults.value?.defaults, ...pick } : this.app.daemon.defaults.value?.defaults;
-      draft = {
-        target: "new-conversation", folderId,
-        ...(d?.provider ? { provider: d.provider } : {}), ...(d?.model ? { model: d.model } : {}),
-        ...(d?.effort ? { effort: d.effort } : {}), ...(d && "fastMode" in d && d.fastMode !== undefined ? { fastMode: d.fastMode } : {}),
-      };
-    } else {
-      draft = { target: "conversation" };
-    }
-    const optimistic: QueuedMessageInfo = {
-      id: queueId, convId, text: opts.text, timing: "message-end", source: "global-idle", waitTarget: opts.waitTarget, createdAt: Date.now(),
-      ...(opts.images?.length ? { images: opts.images } : {}), ...(opts.command ? { command: opts.command } : {}),
-    };
-    this.app.sidebar.addOptimisticQueue(optimistic);
+    const target = newChat ? "new-conversation" as const : "conversation" as const;
+    const images = opts.images?.length ? opts.images : undefined;
+    app.sidebar.addOptimisticQueue({
+      id: queueId, convId, text: opts.text, timing: "message-end", source: "global-idle", target, waitTarget: opts.waitTarget, createdAt: Date.now(),
+      ...(images ? { images } : {}), ...(opts.command ? { command: opts.command } : {}),
+    });
+    app.drafts.clear(draftId);
+    app.haptic("light");
     try {
-      await this.app.client.request({
-        type: "queue_message", queueId, convId, text: opts.text, timing: "message-end", source: "global-idle", waitTarget: opts.waitTarget,
-        ...(opts.images?.length ? { images: opts.images } : {}), ...(opts.command ? { command: opts.command } : {}), ...draft,
+      await app.client.request({
+        type: "queue_message", queueId, convId, text: opts.text, timing: "message-end", source: "global-idle", target, waitTarget: opts.waitTarget,
+        ...(newChat ? { folderId: app.ui.newChatFolderId.value, ...app.newChatOverrides(draftId) } : {}),
+        ...(images ? { images } : {}), ...(opts.command ? { command: opts.command } : {}),
       }, { timeoutMs: QUEUE_TIMEOUT_MS, accept: (e) => e.type === "ack" });
     } catch (err) {
-      this.app.sidebar.removeQueued(queueId);
-      throw err;
+      app.sidebar.removeQueued(queueId);
+      app.failSend(draftId, opts.origin?.restoreText ?? opts.text, `Not queued: ${err instanceof Error ? err.message : String(err)}`);
+      return false;
     }
-    this.app.haptic("light");
-    if (!open) {
-      this.app.attachments.clear(newDraftId(folderId));
-      this.app.openConversation(convId);
-    }
+    if (newChat) app.generation.setDraftConfig(draftId, {});
+    const t = opts.waitTarget;
+    showNotice(app, { convId: opts.convId, draftId }, `Queued: ${t.type === "global" ? "after all conversations are idle" : t.type === "delay" ? `in ${t.label}` : `after ${t.type === "folder" ? "📁 " : ""}${t.label}`}`);
+    return true;
   }
 }
 

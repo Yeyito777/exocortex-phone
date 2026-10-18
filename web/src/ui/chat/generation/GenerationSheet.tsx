@@ -118,7 +118,7 @@ function GenerationSheet({ convId, draftId, onDone }: { convId: string | null; d
       }
     } catch (err) {
       setError(err instanceof Error ? err.message : String(err));
-      app.bridge.send("haptics.notification", { kind: "error" });
+      app.notifyHaptic("error");
     } finally {
       setBusy(false);
     }
@@ -160,7 +160,7 @@ function GenerationSheet({ convId, draftId, onDone }: { convId: string | null; d
         onChange={(v) => setForm((f) => ({ ...f, effort: v }))} disabled={busy} />
       <div class="gen-row">
         <span class="gen-label">Speed</span>
-        <div class="gen-seg" role="radiogroup" aria-label="Speed">
+        <div class="seg gen-seg" role="radiogroup" aria-label="Speed">
           {speeds.map((s) => (
             <button role="radio" aria-checked={form.fastMode === s} class={form.fastMode === s ? "on" : ""} disabled={busy}
               onClick={() => { app.haptic("selection"); setForm((f) => ({ ...f, fastMode: s })); }}>{speedLabel(s)}</button>

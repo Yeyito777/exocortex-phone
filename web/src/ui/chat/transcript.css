@@ -37,9 +37,7 @@
   padding: 20px 0;
   text-align: center;
 }
-.error-text { color: var(--error); font-size: calc(13px * var(--text-scale, 1)); }
-.warning-text { color: var(--warning); }
-.text-btn.small { padding: 6px 12px; font-size: calc(12px * var(--text-scale, 1)); min-height: 44px; }
+.transcript-status .error-text { font-size: calc(13px * var(--text-scale, 1)); }
 .row-hidden { display: none; }
 .sr-only { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; }
 .flash { animation: flash 1.2s var(--ease-out); }
@@ -300,7 +298,6 @@
 .tool-action:active { opacity: 0.5; }
 .tool-action svg { width: 14px; height: 14px; }
 .tool-child { padding: 0 12px; }
-.muted { color: var(--muted); }
 
 /* ── images ───────────────────────────────────────────── */
 .image-strip { display: flex; gap: 8px; overflow-x: auto; max-width: 100%; padding-bottom: 2px; }

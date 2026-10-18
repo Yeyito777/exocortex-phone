@@ -9,7 +9,7 @@ import { formatTokens as formatSmall } from "../../format";
 import { useApp } from "../../context";
 import { openSheet } from "../../overlay/overlay";
 import { providerDisplayName } from "../../../state/ops/usage-view";
-import { formatModelName } from "../../../state/daemon-info";
+import { formatModelDisplayName } from "../../../daemon/protocol/model-display";
 import { KV, SectionTitle } from "../common";
 
 type Totals = { totalTokens: number; inputTokens: number; outputTokens: number; requests: number; estimatedInputCostUsd: number; estimatedOutputCostUsd: number };
@@ -69,7 +69,7 @@ function TokensView() {
   const rows = Object.entries(source)
     .filter((e): e is [string, Totals] => !!e[1])
     .sort((a, b) => b[1].totalTokens - a[1].totalTokens);
-  const label = (k: string) => (tab === "models" ? formatModelName(k) : tab === "providers" ? providerDisplayName(k) : k.replace(/_/g, " "));
+  const label = (k: string) => (tab === "models" ? formatModelDisplayName(k) : tab === "providers" ? providerDisplayName(k) : k.replace(/_/g, " "));
   const weeks = heatmapCells(stats);
   return (
     <div class="ops-sheet">

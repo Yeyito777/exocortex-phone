@@ -2,7 +2,7 @@
 .viewer-layer {
   position: fixed;
   inset: 0;
-  z-index: 60;
+  z-index: var(--z-viewer);
   display: flex;
   flex-direction: column;
   opacity: 0;

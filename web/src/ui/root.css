@@ -33,10 +33,10 @@
   padding: 7px 14px 7px 11px;
   font-size: 12px;
   font-weight: 650;
-  color: #fff;
+  color: var(--on-accent);
   background: color-mix(in srgb, var(--accent) 92%, transparent);
   box-shadow: 0 6px 22px rgb(0 0 0 / 0.45);
-  z-index: 30;
+  z-index: var(--z-chip);
   animation: chip-in 0.35s var(--ease-out);
 }
 .update-chip svg { width: 15px; height: 15px; }
@@ -53,7 +53,7 @@
   align-items: center;
   gap: 6px;
   pointer-events: none;
-  z-index: 60; /* above sheets (50): results of sheet actions must be visible */
+  z-index: var(--z-toast);
 }
 .toast {
   max-width: calc(100% - 40px);
@@ -68,7 +68,6 @@
 }
 .toast.error { border-color: color-mix(in srgb, var(--error) 70%, transparent); color: var(--error); }
 .toast.warning { border-color: color-mix(in srgb, var(--warning) 70%, transparent); }
-@keyframes chip-in-plain { from { opacity: 0; transform: translateY(-8px); } }
 
 .boot-error {
   position: fixed;

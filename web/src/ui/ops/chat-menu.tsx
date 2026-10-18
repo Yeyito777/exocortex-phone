@@ -4,13 +4,9 @@ import { activityCount } from "../../state/ops/activity";
 import { btwBusy } from "../../state/ops/btw";
 import { compactUsage } from "../../state/ops/usage-view";
 import { registerChatMenuActions } from "../chat/menu";
-import { openAccounts } from "./accounts/Accounts";
-import { openActivity } from "./activity/Activity";
-import { openBtw } from "./btw/Btw";
-import { openChrono } from "./chrono/Chrono";
-import { openGoal, goalSummaryLine } from "./goal/Goal";
+import { goalSummaryLine } from "../../state/ops/time";
 import { IconAside, IconChrono, IconGauge, IconGoal, IconPrompt, IconTasks } from "./icons";
-import { openSystemPrompt } from "./system/SystemPrompt";
+import { openAccounts, openActivity, openBtw, openChrono, openGoal, openSystemPrompt } from "./open";
 import { openUsage } from "./usage/Usage";
 
 registerChatMenuActions("ops", (app, convId) => {

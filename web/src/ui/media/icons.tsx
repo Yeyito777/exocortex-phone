@@ -26,5 +26,4 @@ export const IconRewind = (p: P) => <Svg {...p}><path d="M9 14L4.5 9.5 9 5" /><p
 export const IconMoveUp = (p: P) => <Svg {...p}><path d="M12 19V6M6.5 11.5L12 6l5.5 5.5" /></Svg>;
 export const IconMoveDown = (p: P) => <Svg {...p}><path d="M12 5v13M6.5 12.5L12 18l5.5-5.5" /></Svg>;
 export const IconWarning = (p: P) => <Svg {...p}><path d="M12 4l9 15.5H3z" fill="currentColor" stroke="none" /><path d="M12 10v4.5M12 17v.01" stroke="var(--app-background)" stroke-width="2" /></Svg>;
-export const IconReplay = (p: P) => <Svg {...p}><path d="M4.5 12a7.5 7.5 0 1 0 2.2-5.3M4.5 4.5V9H9" /></Svg>;
 export const IconBackground = (p: P) => <Svg {...p}><rect x="4" y="4" width="11" height="11" rx="1.5" /><path d="M9 20h10a1 1 0 0 0 1-1V9" /></Svg>;

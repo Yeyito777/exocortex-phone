@@ -61,9 +61,9 @@ function QueueEditor({ queueId, onDone, setBusy }: { queueId: string; onDone: ()
       {imagesIncomplete && <div class="sheet-note">Some image bytes are not available on this phone, so this entry can't be saved with its images. Remove them to edit.</div>}
       <textarea ref={ta} class="sheet-textarea" rows={6} value={text} onInput={(e) => setText((e.target as HTMLTextAreaElement).value)} aria-label="Queued message text" />
       {!idle && !q.command && (
-        <div class="segmented" role="radiogroup" aria-label="Delivery">
+        <div class="seg fill" role="radiogroup" aria-label="Delivery">
           {(["next-turn", "message-end"] as const).map((t) => (
-            <button role="radio" aria-checked={timing === t} class={`seg${timing === t ? " on" : ""}`} onClick={() => { app.haptic("selection"); setTiming(t); }}>
+            <button role="radio" aria-checked={timing === t} class={timing === t ? "on" : ""} onClick={() => { app.haptic("selection"); setTiming(t); }}>
               {t === "next-turn" ? "Next turn" : "Message end"}
             </button>
           ))}

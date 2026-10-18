@@ -562,8 +562,9 @@ export function Transcript({ store }: { store: TranscriptStore }) {
             ) : hasOlder ? <span class="meta">·</span> : state.loaded && rows.length ? <span class="meta edge-label">Beginning of conversation</span> : null}
           </div>
           <div class="vrows" ref={vrows}>
-            {visibleRows.map((r) => <MessageRow key={r.msg.key} msg={r.msg} store={store} meta={r.meta} />)}
-            {atEnd && pending && <MessageRow key={pending.key} msg={pendingAsMsg(pending)} store={store} meta={pendingMeta} live />}
+            {/* One keyed list: the live tail keeps its element when it completes into a history row. */}
+            {visibleRows.map((r) => <MessageRow key={r.msg.key} msg={r.msg} store={store} meta={r.meta} />)
+              .concat(atEnd && pending ? [<MessageRow key={pending.key} msg={pendingAsMsg(pending)} store={store} meta={pendingMeta} live />] : [])}
             {atEnd && orderQueued(queued).map((q) => <QueuedRow key={`q:${q.id}`} q={q} />)}
           </div>
           {!atEnd && <div class="vspacer" data-key="__below" style={{ height: `${Math.round(estBelow)}px` }} />}

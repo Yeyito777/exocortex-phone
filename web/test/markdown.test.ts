@@ -1,5 +1,7 @@
 import { describe, expect, test } from "bun:test";
 import { loadHighlight, loadKatex } from "../src/markdown/lazy";
+import { Lexer, Marked } from "marked";
+import { linearBlockRules, linearBlockTokenizer } from "../src/markdown/linear";
 import { renderMarkdown, renderMarkdownHtml } from "../src/markdown/render";
 
 describe("markdown", () => {
@@ -123,18 +125,75 @@ describe("markdown performance", () => {
     expect(renderMarkdownHtml("a\nb")).toContain("a<br>b");
     const lines = (n: number, salt: number) => Array.from({ length: n }, (_, i) => String(i + salt)).join("\n");
     const time = (n: number) => {
-      const runs: number[] = [];
-      for (let r = 0; r < 3; r++) {
+      let best = Infinity;
+      for (let r = 0; r < 5; r++) {
+        const src = lines(n, r * 7919 + n);
         const t0 = performance.now();
-        renderMarkdown(lines(n, r * 7 + n), true);
-        runs.push(performance.now() - t0);
+        renderMarkdown(src, true);
+        best = Math.min(best, performance.now() - t0);
       }
-      return runs.sort((a, b) => a - b)[1]!;
+      return best;
     };
     time(300);
-    // Quadratic (marked's `breaks`) would be ~16× for 4× the lines; allow generous noise.
-    const ratio = time(2000) / Math.max(0.5, time(500));
-    expect(ratio).toBeLessThan(9);
+    // 1,500 lines ≈ 7.5k characters, 6,000 ≈ 34k. Quadratic (marked's `breaks`) would be ~16×; the
+    // JavaScriptCore regex JIT cliff (marked's lheading rule, see markdown/linear.ts) was ~70× on bun 1.4.
+    const ratio = time(6000) / Math.max(0.5, time(1500));
+    expect(ratio).toBeLessThan(10);
+  });
+});
+
+describe("linear block rules (markdown/linear.ts)", () => {
+  type Rules = Parameters<typeof linearBlockRules>[0];
+  const rules = (Lexer as unknown as { rules: { block: { gfm: Rules; normal: Rules } } }).rules.block;
+  const LINES = [
+    "text", "more words here", "Title", "===", "---", "--", "= =", "  ==  ", "    ---", "***", "___", "- item", "* item", "+ x", "1. one", "2) two",
+    "> quote", "# h1", "###### h6", "#nospace", "```", "```ts", "~~~", "| a | b |", "|---|:-:|", "a | b", "--- | ---", "<div>", "</div>", "<!-- c -->",
+    "<span>", "    code", "\tcode", "", "", "", "   ", "\t", "[x]: /url", "a\rb", "x\u2028y", "$$", "$$x$$", "\\[", "**bold", "_em_", "1234", "  - nested",
+  ];
+  let seed = 12345;
+  const rnd = (n: number) => { // mulberry32
+    seed = (seed + 0x6d2b79f5) | 0;
+    let t = Math.imul(seed ^ (seed >>> 15), 1 | seed);
+    t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
+    return (((t ^ (t >>> 14)) >>> 0) / 4294967296 * n) | 0;
+  };
+  const doc = (crlf: boolean) => {
+    const n = 1 + rnd(14);
+    return Array.from({ length: n }, () => LINES[rnd(LINES.length)]!).join(crlf && rnd(5) === 0 ? "\r\n" : "\n") + (rnd(3) === 0 ? "\n" : "");
+  };
+
+  test("marked's rule sources are recognised and match the original regexes exactly", () => {
+    for (const block of [rules.gfm, rules.normal]) {
+      const linear = linearBlockRules(block);
+      expect(linear.lheading).not.toBe(block.lheading);
+      expect(linear.paragraph).not.toBe(block.paragraph);
+      for (let i = 0; i < 20_000; i++) {
+        const src = doc(false);
+        for (const rule of ["lheading", "paragraph"] as const) {
+          const a = block[rule].exec(src);
+          const b = linear[rule].exec(src);
+          const same = a === null ? b === null : b !== null && a[0] === b[0] && a[1] === b[1] && (rule === "paragraph" || a[2] === b[2]);
+          if (!same) throw new Error(`${rule} mismatch for ${JSON.stringify(src)}: ${JSON.stringify(a)} vs ${JSON.stringify(b)}`);
+        }
+      }
+    }
+  });
+
+  test("lexed tokens are identical to marked's own rules", () => {
+    for (const gfm of [true, false]) {
+      const plain = new Marked({ gfm });
+      const linear = new Marked({ gfm, tokenizer: linearBlockTokenizer });
+      for (let i = 0; i < 2500; i++) {
+        const src = doc(true);
+        const a = JSON.stringify(plain.lexer(src));
+        const b = JSON.stringify(linear.lexer(src));
+        if (a !== b) throw new Error(`token mismatch (gfm=${gfm}) for ${JSON.stringify(src)}`);
+      }
+      const long = Array.from({ length: 3000 }, (_, i) => String(i)).join("\n");
+      for (const src of [long, `${long}\n===\n\nafter`, `${long}\n---`, `${long}\n\n---\n`, `${long}\n> q\n===`]) {
+        expect(JSON.stringify(linear.lexer(src))).toBe(JSON.stringify(plain.lexer(src)));
+      }
+    }
   });
 });
 

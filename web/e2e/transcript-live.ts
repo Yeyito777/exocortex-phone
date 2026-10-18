@@ -35,21 +35,35 @@ const openConv = async (id: string) => {
 
 await check("tool outputs are prefetched near the viewport and load on tap (PAR-101)", async () => {
   // The most recent idle conversation whose loaded window has tool calls without bodies.
-  const ids = await p.evaluate(() => [...(window as any).__exoApp.sidebar.conversations.value.values()].filter((c: any) => !c.streaming && !c.unread).sort((a: any, b: any) => b.updatedAt - a.updatedAt).slice(0, 12).map((c: any) => c.id));
+  // Skip this checkout's own test chats (recent, but without tools) so they don't crowd out real ones.
+  const ours = new Set(loadTestState().conversations);
+  const ids = (await p.evaluate(() => [...(window as any).__exoApp.sidebar.conversations.value.values()].filter((c: any) => !c.streaming && !c.unread).sort((a: any, b: any) => b.updatedAt - a.updatedAt).slice(0, 40).map((c: any) => c.id)))
+    .filter((id) => !ours.has(id)).slice(0, 12);
   for (const id of ids) {
     await openConv(id);
     const has = await p.evaluate((id) => { const st = (window as any).__exoApp.transcripts.peek(id).current; return !st.toolOutputsIncluded && st.messages.some((m: any) => m.kind === "assistant" && m.blocks.some((b: any) => b.type === "tool_result" && b.output === "")); }, id);
     if (!has || !(await p.locator(".blk-tool").count())) continue;
-    await p.waitForTimeout(2500);
+    // IntersectionObserver callbacks run with rendering updates, which headless WebKit throttles
+    // while nothing happens on screen: keep frames coming for 2.5 s like a phone would.
+    await p.evaluate(() => new Promise<void>((done) => { const end = performance.now() + 2500; const tick = () => (performance.now() < end ? requestAnimationFrame(tick) : done()); requestAnimationFrame(tick); }));
     const prefetched = await p.evaluate((id) => (window as any).__exoApp.transcripts.peek(id).toolOutputs.value.size, id);
     const pendingInDom = await p.locator("[data-tool-id]").count();
     if (!prefetched && !pendingInDom) continue; // every mounted tool row already carries its output
-    const tool = p.locator(".blk-tool").last();
+    // The last collapsed tool row that has a result (a call without one, e.g. an interrupted
+    // turn, does not expand); follow that exact row.
+    const marked = await p.evaluate(() => {
+      const heads = [...document.querySelectorAll<HTMLElement>(".blk-tool > .tool-head[aria-expanded='false']")];
+      const row = heads.at(-1)?.parentElement;
+      row?.setAttribute("data-qa-target", "");
+      return !!row;
+    });
+    if (!marked) continue;
+    const tool = p.locator(".blk-tool[data-qa-target]");
     await tool.scrollIntoViewIfNeeded();
     await tool.locator(".tool-head").tap();
-    await p.waitForSelector(".blk-tool.open .tool-output, .blk-tool.open .tool-pending", { timeout: 15000 });
-    await p.waitForFunction(() => !document.querySelector(".blk-tool.open .tool-pending .spinner"), null, { timeout: 15000 });
-    const body = await p.locator(".blk-tool.open .tool-body").last().textContent();
+    await p.waitForSelector(".blk-tool[data-qa-target].open :is(.tool-output, .tool-pending)", { timeout: 15000 });
+    await p.waitForFunction(() => !document.querySelector(".blk-tool[data-qa-target] .tool-pending .spinner"), null, { timeout: 15000 });
+    const body = await tool.locator(".tool-body").textContent();
     await s.shot("live-01-tool-output");
     assert(prefetched > 0, `nothing prefetched (${pendingInDom} rows still waiting)`);
     assert(body && body.length > 0, "empty tool body");

@@ -99,15 +99,6 @@
   gap: 6px;
 }
 .sidebar-empty-icon { width: 40px; height: 40px; color: var(--muted); margin-bottom: 6px; }
-.text-btn {
-  color: var(--accent);
-  font-size: 13px;
-  font-weight: 600;
-  min-height: 44px;
-  padding: 10px 16px;
-  border: var(--hair) solid color-mix(in srgb, var(--accent) 50%, transparent);
-}
-.text-btn:active { opacity: 0.6; }
 
 .sb-header {
   display: flex;
@@ -237,7 +228,6 @@
 .activity-streaming .dot { animation: pulse 1.6s ease-in-out infinite; }
 .activity-warning { color: var(--warning); }
 .activity-unread { color: var(--success); }
-@keyframes pulse { 50% { opacity: 0.45; } }
 .sb-badge {
   flex: none;
   min-width: 20px;
@@ -344,7 +334,7 @@
   border: 1px solid color-mix(in srgb, var(--border) 70%, transparent);
 }
 .sbs-btn svg { width: 16px; height: 16px; color: var(--accent); }
-.sbs-btn.primary { background: var(--accent); border-color: var(--accent); color: #fff; }
+.sbs-btn.primary { background: var(--accent); border-color: var(--accent); color: var(--on-accent); }
 .sbs-btn:disabled { opacity: 0.35; }
 .sbs-btn:not(:disabled):active { opacity: 0.6; }
 .sbs-btn .spinner { border-top-color: currentColor; }

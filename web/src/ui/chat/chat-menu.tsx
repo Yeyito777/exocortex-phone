@@ -1,21 +1,28 @@
 /**
  * Transcript entries of the conversation menu (header ⋯): Find in chat,
  * Export loaded transcript, Copy conversation link (PAR-331, PAR-333, PAR-334).
+ * Find in chat (./search.tsx) is a lazy chunk.
  */
 import type { App } from "../../state/app";
 import type { SheetAction } from "../overlay/overlay";
 import { IconCopy, IconSearch } from "../icons";
-import { openReader } from "../reader/Reader";
+import { openReader } from "../reader";
 import { IconExport } from "../reader/icons";
 import { isHiddenMsg } from "./messages";
 import { exportTranscript } from "./plaintext";
-import { openFindInChat } from "./search";
+import { lazy, openLazy } from "../lazy";
+
+const findInChat = lazy(() => import("./search"));
+
+export function findInChatAction(app: App, convId: string): SheetAction[] {
+  const store = app.transcripts.peek(convId);
+  return store ? [{ label: "Find in chat", icon: <IconSearch />, run: () => openLazy(findInChat, (m) => m.openFindInChat(app, store)) }] : [];
+}
 
 export function transcriptMenuActions(app: App, convId: string): SheetAction[] {
   const store = app.transcripts.peek(convId);
   const draft = convId.startsWith("pending:");
   return [
-    ...(store ? [{ label: "Find in chat", icon: <IconSearch />, run: () => openFindInChat(app, store) }] : []),
     ...(store ? [{
       label: "Export loaded transcript", icon: <IconExport />, run: () => {
         // Built after the menu closes (one idle slice), then opened in the shareable reader.
@@ -28,6 +35,6 @@ export function transcriptMenuActions(app: App, convId: string): SheetAction[] {
         }, 250);
       },
     }] : []),
-    { label: "Copy conversation link", icon: <IconCopy />, disabled: draft, run: () => app.copy(`exocortex://conversation/${convId}`) },
+    { label: "Copy conversation link", detail: "exocortex://conversation/…", icon: <IconCopy />, disabled: draft, run: () => app.copy(`exocortex://conversation/${convId}`) },
   ];
 }

@@ -30,5 +30,5 @@
 .find-hit:active { background: var(--selection-background); }
 .find-role { color: var(--muted); }
 .find-preview { font-size: calc(12.5px * var(--text-scale, 1)); line-height: 1.45; overflow-wrap: anywhere; color: color-mix(in srgb, var(--text) 85%, transparent); }
-.find-preview mark { background: color-mix(in srgb, var(--warning) 40%, transparent); color: var(--text); }
+.find-preview mark { background: var(--search-background); color: var(--search-foreground); }
 .find-empty { padding: 24px 14px; text-align: center; }

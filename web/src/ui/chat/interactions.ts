@@ -6,7 +6,7 @@
 import type { App } from "../../state/app";
 import type { TranscriptStore } from "../../state/transcripts";
 import { fullSource } from "../../markdown/render";
-import { openReader } from "../reader/Reader";
+import { openReader } from "../reader";
 import { openFileLink } from "./filelinks";
 import { msgPlainText } from "./plaintext";
 

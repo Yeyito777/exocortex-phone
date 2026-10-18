@@ -251,20 +251,6 @@ export function hasVisibleBlocks(blocks: readonly Block[]): boolean {
   return blocks.some(isVisibleBlock);
 }
 
-export function blocksEqual(a: readonly Block[], b: readonly Block[]): boolean {
-  if (a === b) return true;
-  if (a.length !== b.length) return false;
-  for (let i = 0; i < a.length; i++) {
-    const x = a[i]!;
-    const y = b[i]!;
-    if (x.type !== y.type) return false;
-    if ((x.type === "text" || x.type === "thinking") && x.text !== (y as typeof x).text) return false;
-    if (x.type === "tool_call" && x.toolCallId !== (y as typeof x).toolCallId) return false;
-    if (x.type === "tool_result" && (x.toolCallId !== (y as typeof x).toolCallId || x.output !== (y as typeof x).output)) return false;
-  }
-  return true;
-}
-
 /**
  * Whether `snapshot` is a strict extension of `local`: every local block maps
  * in order onto a snapshot block (text by prefix, tools by id) and the snapshot

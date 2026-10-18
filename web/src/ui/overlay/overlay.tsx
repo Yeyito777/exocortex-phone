@@ -36,8 +36,6 @@ interface OverlayEntry {
 const stack = signal<readonly OverlayEntry[]>([]);
 let seq = 0;
 
-export const overlayOpen = () => stack.value.length > 0;
-
 export function openSheet(render: OverlayEntry["render"], opts: { title?: string; onClose?: () => void; tall?: boolean; canClose?: () => boolean } = {}): () => void {
   const entry: OverlayEntry = { id: ++seq, render, ...opts };
   stack.value = [...stack.value, entry];
@@ -90,7 +88,7 @@ export function OverlayHost() {
   const app = useApp();
   const entries = stack.value;
   useEffect(() => {
-    app.ui.sheetOpen.value = entries.length > 0;
+    app.ui.sheetsOpen.value = entries.length > 0;
   }, [entries.length]);
   return <>{entries.map((e) => <SheetFrame key={e.id} entry={e} />)}</>;
 }

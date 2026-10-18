@@ -115,10 +115,3 @@ export function commandArgs(app: App, name?: string): Record<string, CompletionI
   return out;
 }
 
-/** Suggestions for a partially typed `/na…` token (name prefix only). */
-export function suggestCommands(text: string, hasConversation: boolean): SlashCommand[] {
-  const m = /^\/([\w-]*)$/.exec(text);
-  if (!m) return [];
-  const prefix = m[1]!.toLowerCase();
-  return rankedCommands().filter((c) => c.name.startsWith(prefix) && (!c.needsConversation || hasConversation));
-}

@@ -1,20 +1,11 @@
 /** Goal display and actions (PAR-297/298): objective, status, turns, active time vs limit, reason; set/pause/resume/complete/clear. */
 import { useState } from "preact/hooks";
-import type { ConversationGoal, GoalAction } from "../../../daemon/types";
+import type { GoalAction } from "../../../daemon/types";
 import type { App } from "../../../state/app";
-import { formatGoalDuration, goalActiveMs, parseGoalDuration } from "../../../state/ops/time";
+import { formatGoalDuration, goalActiveMs, goalSummaryLine, parseGoalDuration } from "../../../state/ops/time";
 import { useApp } from "../../context";
 import { confirmAction, openSheet } from "../../overlay/overlay";
 import { KV, useRepaintIn } from "../common";
-
-export function goalSummaryLine(goal: ConversationGoal, now = Date.now()): string {
-  const used = formatGoalDuration(goalActiveMs(goal, now));
-  return [
-    `${goal.status === "active" ? "◆" : "◇"} ${goal.status}`,
-    `${goal.turns} turn${goal.turns === 1 ? "" : "s"}`,
-    goal.maxTimeMs ? `${used} of ${formatGoalDuration(goal.maxTimeMs)}` : `${used} active`,
-  ].join(" · ");
-}
 
 function GoalView({ convId, close }: { convId: string; close(): void }) {
   const app = useApp();

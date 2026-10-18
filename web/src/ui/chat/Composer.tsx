@@ -22,7 +22,6 @@ import { Picker } from "./composer/Picker";
 import { DraftNotices } from "./composer/DraftNotices";
 import { clearComposerError, composerError, composerExtensions, extensionBusy, extensionContentCount, extensionReplacingRow, registerComposerExtension, type ComposerSlotProps } from "./composer/slots";
 import { MEDIA_COMPOSER_EXTENSION } from "../media/extension";
-import "./composer/settings";
 import "./composer/composer.css";
 
 const MAX_MESSAGE_BYTES = 12 * 1024 * 1024;

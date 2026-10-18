@@ -18,6 +18,7 @@ bun run e2e            # Playwright WebKit, iPhone 13, against the real daemon (
 bun e2e/media.ts [--transcribe] [--live]   # attachments, voice, viewer, queue, rewind, replay/compact
 bun run e2e -- --live  # + one cheap send/stream and a new chat in phone-app-test
 bun e2e/ops.ts [--live] [--only=<name>]  # ops screens (accounts, usage, diagnostics, updates; --live: goal/Chrono/BTW/notifications)
+bun e2e/qa-tour.ts         # screenshot walkthrough, all screens/sheets/menus × 3 themes (.artifacts/qa/)
 bun e2e/cleanup.ts --yes   # delete what e2e/fixtures created on the daemon
 bun run sync-protocol  # re-vendor the daemon protocol (scripts/sync-protocol.sh)
 bun run publish -- --notes "…"   # ship to the phone (scripts/publish.ts)
@@ -94,23 +95,24 @@ App root in every build (handy in Safari Web Inspector on the phone).
 | `src/state/transcripts.ts` | per-conversation `TranscriptStore` (signals, tool outputs), LRU, on-device cache |
 | `src/state/{drafts,settings,ui,updates,daemon-info,images,persist}.ts` | drafts (debounced), settings, navigation/anchors/toasts, hot-update policy, bootstrap data, `get_image` previews, storage wrapper |
 | `src/state/{models,generation,composer,paths,prewarm}.ts` | model catalog helpers; per-chat selection + sparse draft overrides + daemon defaults (reqId-correlated); composer errors/draft notices; remote path completion cache; OpenAI prewarm |
-| `src/commands/` | `registry.ts` (slash commands), `builtin/` (model/effort/speed/defaults, conversation and info commands), `submit.ts` (the composer submission pipeline), `syntax.ts` (caret completion context, `//`, invocations, highlight spans), `slashsearch.ts` (TUI fuzzy search + shorthands), `inline.ts` (inline `/model /effort /fast /ultrafast /queue`), `macros.ts` + **generated** `macros.generated.ts` (TUI macro catalog), `queuetargets.ts`; media's `turns.tsx` (/queue /replay /compact /trim) |
+| `src/commands/` | `registry.ts` (slash commands), `builtin/` (model/effort/speed/defaults; conversation commands incl. /queue /replay /compact /trim; info commands), `submit.ts` (the composer submission pipeline → `App.deliver`), `run.ts` (command context, result notices), `syntax.ts` (caret completion context, `//`, invocations, highlight spans), `slashsearch.ts` (TUI fuzzy search + shorthands), `inline.ts` (inline `/model /effort /fast /ultrafast /queue`), `macros.ts` + **generated** `macros.generated.ts` (TUI macro catalog), `queuetargets.ts` |
 | `src/state/{attachments,voice}.ts` | composer attachments per draft (+ menu imports, document envelopes), voice recording/transcription with preserved recordings |
-| `src/state/{queue-ops,turns}.ts` | queue remove/edit/move/pull-back/`/queue`; stop, fingerprinted rewind, replay, compact, trim |
-| `src/ui/media/` | composer media slots (`ComposerMedia.tsx`, `extension.tsx`), full-screen `ImageViewer` (`openImageViewer`) |
+| `src/state/{queue-ops,turns}.ts` | queue remove/edit/move/pull-back and the idle queue (`queueIdle`, the one `queue_message` for `/queue`); stop, fingerprinted rewind, replay, compact, trim |
+| `src/ui/media/` | composer media slots (`ComposerMedia.tsx`, `extension.tsx`), full-screen image viewer (`ImageViewer.tsx`: host + `openImageViewer`; `Viewer.tsx` lazy) |
 | `src/ui/turns/` | queued rows + queue editor, "Edit sent message" sheet and the Edit… picker |
-| `src/markdown/` | `render.ts` (marked + math + escaping, per-block cache), `lazy.ts` (KaTeX/hljs loaders), `highlight-langs.ts` |
+| `src/markdown/` | `render.ts` (marked + math + escaping, per-block cache), `linear.ts` (linear-time `lheading`/`paragraph` rules: JSC's regex JIT gives up on marked's on long paragraphs), `lazy.ts` (KaTeX/hljs loaders), `highlight-langs.ts` |
 | `src/theme/` | exact Whale/Cerberus/Tonikawa palettes → CSS vars, `shell.setAppearance` |
 | `src/ui/Root.tsx`, `Pager.tsx` | three pages (settings \| sidebar \| chat) on native scroll-snap, update chip, toasts |
-| `src/ui/sidebar/` | `Sidebar` page, `rows.tsx`, `press.ts` (long-press timing), `interaction.ts` + `MenuHost.tsx` (anchored cut-out menu, drag-to-move/reorder, edge auto-scroll), `menus.tsx`, `sheets.tsx` (prompts, rename + marks, move picker, folder inspector), `Snackbar` (undo), 60 s clock |
-| `src/ui/chat/` | `ChatScreen` (header), `Transcript` (virtualised scroll/anchoring/paging, tool-output prefetch), `messages.tsx` (rows: user bubble + file chips, assistant, system pills, instructions), `metadata.ts` (TUI footer + segment aggregation), `blocks.tsx` (block renderer registry, tool rows, images), `tools/` (TUI tool titles/colours: ported `toolstyles`/`bashsegments`/`toolcalllogical`), `interactions.ts` (link/code/math clicks, LaTeX copy), `message-actions.ts`, `search.tsx` (Find in chat), `chat-menu.tsx` (Find/Export/Copy link), `filelinks.tsx` (`resolve_file_link` sheet), `fileenvelope.ts`, `plaintext.ts` (copy/export text), `queue-labels.ts`, `ticker.ts` (one 1 s clock), `Composer` (+ `composer/`: `Editor`, `Picker`, `slots.ts`, reader, settings section), `generation/` (model/effort/speed inspector) |
-| `src/ui/reader/` | the full-text reader sheet (`openReader({ title, text })`: Find i/N, Copy full text, Share) used by every "Open"/"Read full" |
+| `src/ui/sidebar/` | `Sidebar` page, `rows.tsx`, `press.ts` (long-press timing), `interaction.ts` + `MenuHost.tsx` (anchored cut-out menu, drag-to-move/reorder, edge auto-scroll), `menus.tsx`, `sheets.tsx` (lazy; prompts, rename + marks, move picker, folder inspector — open through `open-sheets.ts`), `Snackbar` (undo; above the composer in a chat), 60 s clock |
+| `src/ui/chat/` | `ChatScreen` (header), `Transcript` (virtualised scroll/anchoring/paging, tool-output prefetch), `messages.tsx` (rows: user bubble + file chips, assistant, system pills, instructions), `metadata.ts` (TUI footer + segment aggregation), `blocks.tsx` (block renderer registry, tool rows, images), `tools/` (TUI tool titles/colours: ported `toolstyles`/`bashsegments`/`toolcalllogical`), `interactions.ts` (link/code/math clicks, LaTeX copy), `message-actions.ts`, `search.tsx` (Find in chat, lazy), `chat-menu.tsx` (Find/Export/Copy link), `filelinks.tsx` (`resolve_file_link` sheet), `fileenvelope.ts`, `plaintext.ts` (copy/export text), `queue-labels.ts`, `ticker.ts` (one 1 s clock), `Composer` (+ `composer/`: `Editor`, `Picker`, `slots.ts`, `DraftNotices`, settings section), `generation/` (model/effort/speed inspector; the sheet is lazy) |
+| `src/ui/reader/` | the full-text reader: `index.ts` (`openReader({ title, text })`, `shareText`, `findMatches`, installs the command-result presenter) and the lazy `Reader.tsx` sheet (Find i/N, Copy full text, Share; `ReaderView` embeds it) used by every "Open"/"Read full" |
 | `src/ui/a11y/` | text size (Dynamic Type substitute: `--text-scale`, settings section "Text & transcript") |
-| `src/ui/settings/` | settings page + section registry |
+| `src/ui/settings/` | settings page, `registry.ts` (section registry), `all.ts` (every section module — one lazy chunk loaded when the page is approached), `sections.tsx` (`Field`, `SwitchRow`, `Toggle`, Appearance) |
 | `src/ui/overlay/` | sheets (`tall` sheets lay out their own scroll + footer; sheets ride above the keyboard), action sheets, confirmations |
 | `src/state/ops/` | `App.ops`: accounts watch + usage cache (`stores.ts`), BTW panels + mutation replay (`btw.ts`), completion notifications / taps / badge / background grace / push token (`notify.ts`), diagnostics log + boot history (`diagnostics.ts`), update-server queries over a raw channel (`update-server.ts`), and pure view models (`accounts-view.ts`, `usage-view.ts`, `activity.ts`, `chrono.ts` grammar, `time.ts`) |
-| `src/ui/ops/` | ops screens as sheets: Accounts, Usage (+ chip), Activity, Goal, Chrono, BTW, System prompt, Tokens, Diagnostics, Update history; their settings sections, chat-menu entries, slash commands (/goal /chrono /btw /accounts /usage /tokens /system /hide) and the floating chat chips |
+| `src/ui/ops/` | ops screens as lazy sheets opened through `open.ts`: Accounts, Usage (+ chip), Activity, Goal, Chrono, BTW, System prompt, Tokens, Diagnostics, Update history; their settings sections, chat-menu entries, slash commands (/goal /chrono /btw /accounts /usage /tokens /system /hide) and the floating chat chips |
 | `src/ui/common/` | `TopBar` (with page rail), `VirtualList` |
+| `src/ui/lazy.ts` | lazy chunks for rarely used screens: `lazy(() => import(…))`, `openLazy`, idle prefetch after boot |
 | `dev/bridge-server.ts` | dev bridge (ssh channels, file storage in `.dev-storage/`, fake updates, `/__dev/*` hooks) |
 | `test/` | unit tests; `fixtures/*.ndjson` = recorded real daemon traffic (`e2e/record-fixture.ts`) |
 | `e2e/` | Playwright WebKit suite, scripted daemon client, cleanup, screenshot tour, montage |
@@ -192,17 +194,28 @@ and an optional `deliver(convId, body, timing, images, origin)` override for
 the final send.
 
 **Add a settings section.** `registerSettingsSection({ id, title, order, Component })`
-from `src/ui/settings/sections.tsx` (built-ins use orders 10–90). Reuse
-`Field`/`Toggle`; new persisted settings go in `Settings` + `DEFAULT_SETTINGS`
-(`src/state/settings.ts`).
+(`src/ui/settings/registry.ts`, re-exported by `sections.tsx`) from a module
+listed in `src/ui/settings/all.ts` (the sections are one lazy chunk). Orders in
+use: usage 5, appearance 10, text 12, new chats 14, notifications 16,
+connection 20, storage 25, updates 30, privacy 80, about 90. Reuse
+`Field`/`SwitchRow`/`Toggle`; new persisted settings go in `Settings` +
+`DEFAULT_SETTINGS` (`src/state/settings.ts`).
+
+**Add a rarely used screen.** Keep it out of the boot chunk: put the sheet in
+its own module and open it through `openLazy(lazy(() => import("./MySheet")), (m) => m.openMySheet(…))`
+(`src/ui/lazy.ts`; see `src/ui/ops/open.ts`). Menus, chips and commands import
+the opener, never the sheet module. Registered chunks are prefetched in idle
+time 3 s after boot.
 
 **Add a sheet / menu.** `openActionSheet({ title, message?, actions: [{ label, detail?, icon?, destructive?, run }] })`,
 `confirmAction({...})`, or a custom body with `openSheet((close) => <View onDone={close} />, { title, tall? })`
 (`src/ui/overlay/overlay.tsx`). `tall: true` gives a fixed-height sheet whose
 body is a flex column (use `.ops-sheet` / `.ops-scroll` from `src/ui/ops/ops.css`
-for a scroll area with a pinned footer). While a sheet is open `app.ui.sheetOpen` is
-true (hot updates wait). Long read-only text: `openReader(title, text)`
-(`src/ui/ops/common.tsx`, Copy + Share).
+for a scroll area with a pinned footer). While a sheet or the image viewer is open
+`app.ui.sheetOpen` (computed) is true (hot updates wait). Long read-only text:
+`openReader({ title, text })` (`src/ui/reader`). Segmented controls:
+`<div class="seg [fill]"><button class="on">…</button></div>`; text on an accent
+fill: `var(--on-accent)`; stacking: the `--z-*` scale in `styles/base.css`.
 
 **Mutate the sidebar.** Go through `app.sidebarActions` (never raw sidebar
 commands): it applies the daemon's placement rules optimistically, verifies the
