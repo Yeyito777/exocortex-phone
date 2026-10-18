@@ -11,6 +11,7 @@ import { chatMenuActions } from "./menu";
 import { ChatOverlays } from "../ops/chat/ChatOverlays";
 import { Transcript } from "./Transcript";
 import { findInChatAction, transcriptMenuActions } from "./chat-menu";
+import { Snackbar } from "../sidebar/Snackbar";
 import "./chat.css";
 
 export function ChatScreen() {
@@ -22,7 +23,10 @@ export function ChatScreen() {
     <div class="chat-page">
       <ChatHeader convId={convId} />
       <ChatOverlays convId={convId} />
-      {convId ? <Transcript key={convId} store={app.transcripts.get(convId)} /> : <NewChatEmpty folderId={folderId} />}
+      <div class="chat-body">
+        {convId ? <Transcript key={convId} store={app.transcripts.get(convId)} /> : <NewChatEmpty folderId={folderId} />}
+        <Snackbar inChat />
+      </div>
       <Composer key={draftId} draftId={draftId} convId={convId} />
     </div>
   );

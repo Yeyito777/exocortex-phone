@@ -89,7 +89,7 @@ function onRow(app: App, convId: string, row: ActivityRow, close?: () => void, m
     if (task.id.startsWith("chrono:") && task.chronoMode === "wake") {
       actions.push({
         label: "Cancel schedule", destructive: true,
-        run: () => confirmAction({ title: `Cancel ${chronoShortId(task.id)}?`, message: row.title, confirm: "Cancel schedule", run: () => void app.ops.chronoRequest(convId, { action: "cancel", scheduleId: task.id }).catch((e: unknown) => app.ui.toast(String(e instanceof Error ? e.message : e), "error")) }),
+        run: () => confirmAction({ title: `Cancel ${chronoShortId(task.id)}?`, message: row.title, confirm: "Cancel schedule", run: () => void app.ops.chronoRequest(convId, { action: "cancel", scheduleId: task.id }).then(() => app.haptic("light"), (e: unknown) => app.ui.toast(String(e instanceof Error ? e.message : e), "error")) }),
       });
     }
     openActionSheet({ title: row.title, message: `${row.label} · ${row.time}`, actions });

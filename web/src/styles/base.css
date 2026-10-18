@@ -1,5 +1,13 @@
 /* Base: tokens, reset, typography. Theme colours come from src/theme (CSS vars). */
 :root {
+  /* Stacking above the pages, lowest first. Toasts sit on top: results of sheet and viewer actions stay visible. */
+  --z-chip: 30;
+  --z-snackbar: 42;
+  --z-menu: 45;
+  --z-menu-drag: 46;
+  --z-sheet: 50;
+  --z-viewer: 55;
+  --z-toast: 60;
   --font-mono: ui-monospace, "SF Mono", SFMono-Regular, Menlo, Consolas, monospace;
   --font-ui: -apple-system, "SF Pro Text", system-ui, sans-serif;
   --fs-body: 14.5px;
@@ -129,6 +137,34 @@ input, textarea {
   box-shadow: inset 0 0 0 1.5px var(--app-background), inset 0 0 0 9px currentColor;
   flex: none;
 }
+
+/* ── shared utilities (used across features) ── */
+.text-btn {
+  color: var(--accent);
+  font-size: 13px;
+  font-weight: 600;
+  min-height: 44px;
+  padding: 10px 16px;
+  border: var(--hair) solid color-mix(in srgb, var(--accent) 50%, transparent);
+}
+.text-btn:active { opacity: 0.6; }
+.text-btn:disabled { opacity: 0.35; }
+.text-btn.danger { color: var(--error); border-color: color-mix(in srgb, var(--error) 50%, transparent); }
+.text-btn.small { padding: 6px 12px; font-size: calc(12px * var(--text-scale, 1)); min-height: 44px; }
+.error-text { color: var(--error); }
+.warning-text { color: var(--warning); }
+.muted { color: var(--muted); }
+/* Segmented control: <div class="seg [fill]"><button class="on">…</button>…</div>. */
+.seg { display: inline-flex; border: var(--hair) solid color-mix(in srgb, var(--border) 70%, transparent); }
+.seg.fill { display: flex; }
+.seg > button { min-height: 36px; min-width: 44px; padding: 0 12px; font-size: 12.5px; color: var(--muted); position: relative; }
+.seg.fill > button { flex: 1; min-height: 44px; font-size: 13px; }
+.seg > button + button { border-left: var(--hair) solid color-mix(in srgb, var(--border) 70%, transparent); }
+.seg > button::after { content: ""; position: absolute; inset: -4px 0; } /* 44pt target */
+.seg > button.on { color: var(--text); background: var(--selection-background); box-shadow: inset 0 -2px 0 var(--accent); font-weight: 650; }
+.seg > button:disabled { opacity: 0.35; }
+@keyframes pulse { 50% { opacity: 0.45; } }
+@keyframes chip-in-plain { from { opacity: 0; transform: translateY(-8px); } }
 
 @media (prefers-reduced-motion: reduce) {
   *, *::before, *::after { animation-duration: 0.001s !important; transition-duration: 0.001s !important; }

@@ -1,8 +1,5 @@
 /* Composer attachments + voice (ComposerMedia.tsx). Theme tokens only. */
 
-/* "+" leading slot; the island drops its text inset when it has one. */
-.composer.has-leading { padding-left: 4px; }
-.composer.has-tray { flex-wrap: wrap; row-gap: 2px; }
 .cbtn.attach { color: color-mix(in srgb, var(--text) 75%, transparent); }
 .cbtn.attach svg { width: 21px; height: 21px; }
 .cbtn.mic { color: color-mix(in srgb, var(--text) 80%, transparent); }
@@ -105,7 +102,7 @@
 }
 @keyframes voice-in { from { opacity: 0; } }
 .voice-strip .cbtn { flex: none; }
-.voice-strip .cbtn.finish { background: var(--accent); color: var(--app-background); }
+.voice-strip .cbtn.finish { background: var(--accent); color: var(--on-accent); }
 .voice-strip .cbtn.finish svg { stroke-width: 2.4; }
 .voice-clock {
   display: inline-flex;
@@ -141,10 +138,6 @@
   transition: height 0.05s linear;
 }
 .wf-bar.on { background: color-mix(in srgb, var(--accent) 85%, transparent); }
-/* The editor stays mounted (draft text, caret, undo) but yields its row to the strip. */
-.composer.voice-active > .cbtn.attach,
-.composer.voice-active > .composer-grow,
-.composer.voice-active > .composer-actions { display: none; }
 
 /* Transcript: images whose bytes and preview id are both gone (PAR-255). */
 .image-missing { padding: 6px 10px; border: var(--hair) dashed color-mix(in srgb, var(--border) 70%, transparent); align-self: flex-end; }

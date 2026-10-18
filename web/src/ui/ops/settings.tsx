@@ -5,6 +5,7 @@
  */
 import { DENIED_MESSAGE } from "../../state/ops/notify";
 import { useApp } from "../context";
+import { badgeCount } from "../format";
 import { IconCopy } from "../icons";
 import { confirmAction } from "../overlay/overlay";
 import { Field, registerSettingsSection, SwitchRow, Toggle } from "../settings/sections";
@@ -170,7 +171,7 @@ function PrivacySection() {
   return (
     <>
       <Toggle label="Hide sensitive info" detail="Censor emails in Accounts and usage" k="hideSensitiveInfo" />
-      <NavRow label="Diagnostics" detail="Connection, recent errors, update-server reports" badge={errors ? <span class="ops-badge">{errors > 99 ? "99+" : errors}</span> : undefined} onClick={openDiagnostics} />
+      <NavRow label="Diagnostics" detail="Connection, recent errors, update-server reports" badge={errors ? <span class="ops-badge">{badgeCount(errors)}</span> : undefined} onClick={openDiagnostics} />
     </>
   );
 }

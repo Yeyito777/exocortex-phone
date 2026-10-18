@@ -1,4 +1,4 @@
-.overlay { position: fixed; inset: 0; z-index: 50; pointer-events: none; }
+.overlay { position: fixed; inset: 0; z-index: var(--z-sheet); pointer-events: none; }
 .overlay.shown { pointer-events: auto; }
 .overlay-backdrop {
   position: absolute;
@@ -8,28 +8,23 @@
   transition: opacity 0.22s var(--ease-out);
 }
 .overlay.shown .overlay-backdrop { opacity: 1; }
+/* Every sheet rides above the keyboard; the home-indicator inset is only padded while it is not covered. */
 .sheet {
   position: absolute;
   left: 0;
   right: 0;
-  bottom: 0;
-  max-height: 82%;
+  bottom: var(--kb);
+  max-height: min(82%, calc(100% - var(--kb) - var(--sat) - 8px));
   display: flex;
   flex-direction: column;
   background: var(--sidebar-background);
   border-top: var(--hair) solid color-mix(in srgb, var(--border) 70%, transparent);
-  padding-bottom: max(var(--sab), 12px);
+  padding-bottom: max(calc(var(--sab) - var(--kb)), 12px);
   transform: translateY(100%);
-  transition: transform 0.28s var(--ease-out);
+  transition: transform 0.28s var(--ease-out), bottom var(--kb-duration) var(--kb-curve), max-height var(--kb-duration) var(--kb-curve);
   box-shadow: 0 -12px 40px rgb(0 0 0 / 0.45);
 }
 .overlay.shown .sheet { transform: translateY(0); }
-/* Sheets with inputs ride above the keyboard. */
-.sheet {
-  bottom: var(--kb);
-  max-height: min(82%, calc(100% - var(--kb) - var(--sat) - 8px));
-  transition: transform 0.28s var(--ease-out), bottom var(--kb-duration) var(--kb-curve), max-height var(--kb-duration) var(--kb-curve);
-}
 .sheet.tall { height: min(82%, calc(100% - var(--kb) - var(--sat) - 8px)); }
 .sheet.tall .sheet-body { flex: 1; min-height: 0; overflow: hidden; display: flex; flex-direction: column; }
 .sheet-grabber { padding: 8px 16px 6px; touch-action: none; }

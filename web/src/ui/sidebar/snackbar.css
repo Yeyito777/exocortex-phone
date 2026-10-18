@@ -3,7 +3,7 @@
   left: 12px;
   right: 12px;
   bottom: calc(var(--sab) + 14px);
-  z-index: 42;
+  z-index: var(--z-snackbar);
   display: flex;
   align-items: center;
   gap: 8px;
@@ -18,6 +18,7 @@
   backdrop-filter: blur(16px);
   animation: snack-in 0.26s var(--ease-out);
 }
+.snackbar.in-chat { position: absolute; bottom: 8px; }
 /* Above the multi-select toolbar while it is shown. */
 body:has(.sb-selectbar) .snackbar { bottom: calc(var(--sab) + 92px); }
 .snackbar-text { flex: 1; min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }

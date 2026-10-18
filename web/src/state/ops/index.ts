@@ -183,7 +183,12 @@ export class Ops {
     s.value = { ...s.peek(), loading: true, error: null };
     try {
       const e = await this.app.client.request<TasksListEvent>({ type: "list_tasks", convId }, { accept: (ev) => ev.type === "tasks_list" });
-      s.value = { tasks: e.tasks.filter((t) => t.ownerConversationId === convId), loading: false, error: null, at: Date.now() };
+      const tasks = e.tasks.filter((t) => t.ownerConversationId === convId);
+      s.value = { tasks, loading: false, error: null, at: Date.now() };
+      // A stopped task leaves the list: forget its "stopping…" mark.
+      const stopping = this.stopping.peek();
+      const gone = [...stopping].filter((id) => !e.tasks.some((t) => t.id === id));
+      if (gone.length) this.stopping.value = new Set([...stopping].filter((id) => !gone.includes(id)));
     } catch (err) {
       s.value = { ...s.peek(), loading: false, error: err instanceof Error ? err.message : String(err) };
     }

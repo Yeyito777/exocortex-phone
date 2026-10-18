@@ -5,6 +5,8 @@
  *   3. first render → shell.ready (marks this bundle healthy for the watchdog)
  *   4. start network: daemon connection, update watcher, background cache warm-up
  */
+// Base styles first: component stylesheets (imported by the modules below) override them.
+import "./styles/base.css";
 import { render } from "preact";
 import { detectBridge } from "./bridge";
 import type { Bridge } from "./bridge/types";
@@ -12,7 +14,6 @@ import { App } from "./state/app";
 import { AppContext } from "./ui/context";
 import { preloadLazyChunks, setLazyFailureReporter } from "./ui/lazy";
 import { Root } from "./ui/Root";
-import "./styles/base.css";
 import "./styles/markdown.css";
 
 function installErrorForwarding(bridge: Bridge): void {

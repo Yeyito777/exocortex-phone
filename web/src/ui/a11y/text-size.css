@@ -19,7 +19,6 @@ html.text-large { --topbar-h: calc(44px * min(var(--text-scale), 2.4) * 0.8); }
 :root .field-value { font-size: calc(13px * var(--text-scale)); }
 :root .field-value.mono { font-size: calc(11.5px * var(--text-scale)); }
 :root .toggle-text { font-size: calc(14px * var(--text-scale)); }
-:root .status-row { font-size: calc(14px * var(--text-scale)); }
 :root .theme-name { font-size: calc(13px * var(--text-scale)); }
 :root .connection-pill { font-size: calc(12px * var(--text-scale)); }
 /* Sidebar rows are fixed-height (virtualised, 58px): cap their growth so text never clips. */

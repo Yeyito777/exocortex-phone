@@ -106,10 +106,10 @@
 }
 .cbtn:active:not(:disabled) .cbtn-face { transform: scale(0.88); }
 .cbtn svg { width: 19px; height: 19px; }
-.cbtn.send .cbtn-face { background: var(--accent); color: var(--app-background); }
+.cbtn.send .cbtn-face { background: var(--accent); color: var(--on-accent); }
 .cbtn.send.queue .cbtn-face { background: var(--warning); color: #000; }
 .cbtn.send.run { width: 52px; }
-.cbtn.send.run .cbtn-face { width: 48px; background: var(--accent); color: var(--app-background); }
+.cbtn.send.run .cbtn-face { width: 48px; background: var(--accent); color: var(--on-accent); }
 .cbtn-text { font-size: 13px; font-weight: 700; font-family: var(--font-mono); }
 .cbtn.send:disabled .cbtn-face { background: color-mix(in srgb, var(--text) 7%, transparent); color: color-mix(in srgb, var(--text) 30%, transparent); }
 .cbtn.stop .cbtn-face { color: var(--error); background: color-mix(in srgb, var(--error) 14%, transparent); }
