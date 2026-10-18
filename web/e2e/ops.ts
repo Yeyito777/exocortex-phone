@@ -324,7 +324,13 @@ if (args.has("--live")) {
     await p.waitForFunction(() => ((window as any).__posts ?? []).length > 0, null, { timeout: 90000, polling: 500 });
     const post = await appEval<{ title: string; body: string; threadId: string; data: { convId: string } }>(p, `return window.__posts[0];`);
     assert(post.threadId === convId && post.data.convId === convId, "post lacks convId");
-    assert(post.body.startsWith("done"), `body is not the final response: ${JSON.stringify(post)}`);
+    // The body is the final response's start (the model may not answer exactly "done": earlier
+    // goal turns in this chat colour its reply), so compare with the transcript, not a literal.
+    const final = await appEval<string>(p, `const m = app.transcripts.peek(${JSON.stringify(convId)}).current.messages.filter((x) => x.kind === "assistant").at(-1);
+      return (m?.blocks ?? []).filter((b) => b.type === "text").map((b) => b.text).join("\\n").trim();`);
+    const head = post.body.replace(/…$/, "").trim();
+    const firstLine = final.split("\n").map((l) => l.replace(/^[#>*\-\s`]+/, "").trim()).find(Boolean) ?? "";
+    assert(head && post.body !== "Response finished" && firstLine.startsWith(head), `body is not the final response: ${JSON.stringify(post)} vs ${JSON.stringify(firstLine.slice(0, 120))}`);
     await devEvent({ type: "notifications.tapped", tap: { id: "e2e", threadId: convId, data: { convId } } });
     await p.waitForFunction((id) => { const a = (window as any).__exoApp; return a.ui.page.value === "chat" && a.ui.openConvId.value === id; }, convId, { timeout: 5000 });
     return `posted ${JSON.stringify(post).slice(0, 160)}; background grace ${bg ? "requested" : "not seen"}; tap opened the chat`;

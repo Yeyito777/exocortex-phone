@@ -62,7 +62,13 @@ async function themed(name: string): Promise<void> {
 
 async function menu(label: string): Promise<void> {
   await p.locator(".cbtn.attach").click();
-  await p.waitForTimeout(350);
+  // Tap only once the sheet has slid in: a tap aimed at a moving item lands on the backdrop
+  // (headless WebKit runs frames irregularly, so a fixed delay is not enough).
+  await p.waitForFunction(() => {
+    const sheet = document.querySelector(".overlay.shown:last-of-type .sheet");
+    const t = sheet && getComputedStyle(sheet).transform;
+    return !!t && (t === "none" || /, 0\)$/.test(t));
+  }, null, { timeout: 5000 });
   await p.locator(".action-item", { hasText: label }).first().click();
   await p.waitForTimeout(400);
 }
@@ -246,7 +252,9 @@ if (args.has("--live")) {
     await appEval(p, `app.attachments.clear(app.currentDraftId());`);
     await menu("Photo library");
     await menu("Browse files");
-    await p.waitForSelector(".att-chip:not(.preparing) >> nth=2");
+    await p.waitForSelector(".att-chip:not(.preparing) >> nth=2").catch(async () => {
+      throw new Error(`attachments did not arrive: ${JSON.stringify(await appEval(p, `const d = app.currentDraftId(); return { d, open: app.ui.openConvId.value, page: app.ui.page.value, atts: app.attachments.get(d).map((x) => x.kind), importing: app.attachments.importingFor(d).peek(), error: app.attachments.errorFor(d).peek(), chips: document.querySelectorAll(".att-chip").length, overlays: document.querySelectorAll(".overlay").length };`))} calls ${JSON.stringify((await calls()).slice(-8).map((c) => c.method))}`);
+    });
     await type("Reply with exactly one word: ok");
     await p.locator(".cbtn.send").click();
     convId = await p.waitForFunction(() => (window as any).__exoApp.ui.openConvId.value, null, { timeout: 5000 }).then((h) => h.jsonValue() as Promise<string>);
@@ -256,7 +264,7 @@ if (args.has("--live")) {
     await waitIdle();
     await p.waitForTimeout(800);
     const thumbs = await p.locator(".row-user .thumb").count();
-    const file = await p.locator(".row-user .bubble-files").textContent();
+    const file = await p.locator(".row-user .file-chip .file-name").first().textContent();
     assert(thumbs === 2, `${thumbs} thumbs`);
     assert(file?.includes("dev-notes.md"), `file chip: ${file}`);
     await shot("10-sent-with-attachments");
@@ -278,7 +286,11 @@ if (args.has("--live")) {
   });
 
   await check("live: queue while streaming; edit, move, remove (held until ack), pull back; stop", async () => {
-    await type("Without using any tools, write a 3000-word short story about a lighthouse keeper, in plain prose.");
+    // A long answer keeps the turn running through every queue step (it is stopped at the end).
+    // The queued rows follow the streaming tail, so they never hold still for Playwright's
+    // stability check: deliver the tap to the row directly.
+    const queuedTap = (text: string) => p.locator(".row-user.queued .queued-hit", { hasText: text }).dispatchEvent("click");
+    await type("Without using any tools, write a 6000-word short story about a lighthouse keeper, in plain prose.");
     await p.locator(".cbtn.send").click();
     await p.waitForFunction((id) => (window as any).__exoApp.isStreaming(id), convId, { timeout: 30000 });
     for (const text of ["queued alpha", "queued beta"]) {
@@ -292,7 +304,7 @@ if (args.has("--live")) {
     await p.waitForFunction(() => document.querySelectorAll(".row-user.queued .queued-spin").length === 0, null, { timeout: 10000 });
     await themed("12-queued");
     // Edit alpha.
-    await p.locator(".row-user.queued .queued-hit", { hasText: "queued alpha" }).click();
+    await queuedTap("queued alpha");
     await p.locator(".action-item", { hasText: "Edit…" }).click();
     await p.waitForSelector(".sheet-textarea");
     await p.locator(".sheet-textarea").fill("queued alpha (edited)");
@@ -302,15 +314,15 @@ if (args.has("--live")) {
     await p.waitForFunction(() => [...document.querySelectorAll(".row-user.queued .bubble-text")].some((e) => e.textContent === "queued alpha (edited)"), null, { timeout: 25000 });
     await p.waitForTimeout(400);
     // Move beta earlier.
-    await p.locator(".row-user.queued .queued-hit", { hasText: "queued beta" }).click();
+    await queuedTap("queued beta");
     await p.locator(".action-item", { hasText: "Move earlier" }).click();
     await p.waitForFunction(() => document.querySelector(".row-user.queued .bubble-text")?.textContent === "queued beta", null, { timeout: 10000 });
     // Remove alpha: Removing… until acknowledged.
-    await p.locator(".row-user.queued .queued-hit", { hasText: "queued alpha" }).click();
+    await queuedTap("queued alpha");
     await p.locator(".action-item", { hasText: "Remove from queue" }).click();
     await p.waitForFunction(() => ![...document.querySelectorAll(".row-user.queued .bubble-text")].some((e) => e.textContent?.startsWith("queued alpha")), null, { timeout: 10000 });
     // Pull beta back into the composer.
-    await p.locator(".row-user.queued .queued-hit", { hasText: "queued beta" }).click();
+    await queuedTap("queued beta");
     await p.locator(".action-item", { hasText: "Edit in composer" }).click();
     await p.waitForFunction(() => document.querySelectorAll(".row-user.queued").length === 0, null, { timeout: 10000 });
     const draft = await appEval<string>(p, `return app.drafts.get(${JSON.stringify(convId)});`);
@@ -335,7 +347,12 @@ if (args.has("--live")) {
       await p.waitForTimeout(1500);
     }
     await p.waitForTimeout(600);
-    await p.locator(".row-user:not(.queued):has(.thumb) .bubble").first().dispatchEvent("contextmenu");
+    // The photo message is the first one: bring it into the virtualised window, then tap its bubble
+    // (message actions; with the composer focused the first tap would only dismiss the keyboard).
+    await p.evaluate(() => { (document.activeElement as HTMLElement | null)?.blur(); document.querySelector(".transcript")?.scrollTo(0, 0); });
+    await p.waitForTimeout(600);
+    // On its text: the bubble's centre can be its file chip, which opens the extracted text instead.
+    await p.locator(".row-user:not(.queued):has(.thumb) .bubble-text").first().click();
     await p.locator(".action-item", { hasText: "Edit sent message" }).click();
     await p.waitForSelector(".sheet-textarea");
     const restoreNote = await p.locator(".sheet-note.accent-text").allTextContents();
@@ -376,10 +393,11 @@ if (args.has("--live")) {
     await p.waitForSelector(".row-divider", { timeout: 30000 });
     await type("/trim");
     await p.locator(".cbtn.send.run").click();
-    await p.waitForSelector(".full-text");
-    const help = await p.locator(".full-text").textContent();
+    // /trim with no arguments answers with a notice row in the chat (like the TUI).
+    const row = p.locator(".row-system", { hasText: "Current context:" }).last();
+    await row.waitFor({ timeout: 10000 });
+    const help = await row.textContent();
     await themed("17-trim-help");
-    await p.locator(".overlay-backdrop").click({ position: { x: 195, y: 60 } });
     assert(/Current context: ([\d,]+|unknown) \/ [\d,]+ tokens/.test(help ?? ""), `trim help: ${help?.slice(0, 80)}`);
     return `replay rows ${n0}→${n1}, compaction divider shown, trim help`;
   });

@@ -58,18 +58,30 @@ const settle = (p: Page) => p.waitForFunction(() => (window as any).__exoApp.sid
 const reveal = async (p: Page, key: string) => {
   await appEval(p, `app.setPage("sidebar"); app.sidebar.search.value = ""; app.sidebarActions.revealItem(${JSON.stringify(key)});`);
   await p.waitForSelector(`[data-sb-key="${key}"]`, { timeout: 5000 });
-  await p.waitForTimeout(400);
+  // The pager's own (smooth) scroll to the sidebar would also cancel the press: wait until it has landed.
+  await p.waitForFunction(() => {
+    const pager = document.querySelector<HTMLElement>(".pager");
+    return !!pager && !(window as any).__exoApp.ui.paging.value && Math.abs(pager.scrollLeft - pager.clientWidth) < 1;
+  }, null, { timeout: 5000 });
+  // Any scroll still running would (correctly) cancel the next long press. WebKit's smooth
+  // scrolls (the app's reveal) can sit still and then jump at the end, so wait for the list to
+  // be quiet — no scroll event for 700 ms — rather than for two equal scrollTop samples.
+  const quiet = (ms: number) => p.waitForFunction((ms) => {
+    const w = window as any;
+    if (!w.__sbScrollWatch) {
+      w.__sbScrollWatch = true;
+      w.__sbLastScroll = performance.now();
+      document.addEventListener("scroll", (e) => { if ((e.target as Element).classList?.contains("sidebar-list")) w.__sbLastScroll = performance.now(); }, { capture: true, passive: true });
+    }
+    return performance.now() - w.__sbLastScroll > ms;
+  }, ms, { polling: 100, timeout: 8000 });
+  await quiet(700);
   // Centre it so nothing (bars, pills) covers the finger.
   await p.evaluate((key) => document.querySelector(`[data-sb-key="${key}"]`)?.scrollIntoView({ block: "center" }), key);
-  // Any scroll still running would (correctly) cancel the next long press: wait for it to stop.
-  await p.waitForFunction(() => {
-    const el = document.querySelector<HTMLElement>(".sidebar-list");
-    const w = window as any;
-    const now = el?.scrollTop ?? 0;
-    const same = w.__lastTop === now;
-    w.__lastTop = now;
-    return same;
-  }, null, { polling: 150, timeout: 5000 });
+  // Scroll events are dispatched with the next rendering update, which headless WebKit may hold
+  // back until the next input (the touchstart): render two frames so they fire now.
+  await p.evaluate(() => new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r))));
+  await quiet(300);
 };
 
 const s = await openPhone("safe=47,34");
