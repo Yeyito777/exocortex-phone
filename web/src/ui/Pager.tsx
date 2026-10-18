@@ -33,6 +33,13 @@ export function Pager({ children }: { children: [ComponentChildren, ComponentChi
     const target = indexOf(page) * el.clientWidth;
     if (Math.abs(el.scrollLeft - target) < 2) return;
     programmatic.current = performance.now();
+    // WebKit keeps a focused field in view and cancels the scroll: a field on the page being
+    // left gives up focus (and the keyboard), like it does when swiping away.
+    const focused = document.activeElement;
+    if (focused instanceof HTMLElement && focused.matches("textarea, input") && !focused.closest(`.page-${page}`)) {
+      focused.blur();
+      app.bridge.send("keyboard.dismiss");
+    }
     const reduce = matchMedia("(prefers-reduced-motion: reduce)").matches;
     el.scrollTo({ left: target, behavior: reduce ? "auto" : "smooth" });
   }, [page]);
