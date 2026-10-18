@@ -247,7 +247,8 @@ await p.waitForTimeout(300);
 await p.screenshot({ path: join(OUT, "state-02-toast.png") });
 await p.waitForFunction(() => (window as any).__exoApp.client.status.value === "ready", null, { timeout: 30000 });
 
-await app(`app.settings.update({ textSize: 0 });`);
+// Persist the reset before closing: the next suite reuses this bridge's storage.
+await p.evaluate(() => { const a = (window as any).__exoApp; a.settings.update({ textSize: 0 }); return a.flush(); });
 writeFileSync(join(OUT, "touch-targets.txt"), targets.join("\n") + "\n");
 const errors = s.logs.filter((l) => l.startsWith("[pageerror]") || l.startsWith("[error]"));
 console.log(`screenshots in ${OUT}`);

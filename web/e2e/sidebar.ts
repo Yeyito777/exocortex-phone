@@ -219,49 +219,63 @@ await check("perf: re-sent list keeps identity; tree/activity rebuild cost on th
 
 await check("text size: rows grow with the text at every size, nothing clips, the list stays windowed and fast", async () => {
   const out: string[] = [];
-  for (const step of [-2, 0, 3, 6]) {
-    await appEval(p, `app.settings.update({ textSize: ${step} }); app.sidebar.search.value = "";`);
-    await p.evaluate(() => new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r))));
-    await p.waitForTimeout(150);
-    const r = await p.evaluate(async () => {
-      const list = document.querySelector<HTMLElement>(".sidebar-list")!;
-      const clipped: string[] = [];
-      const inspect = () => {
-        for (const row of document.querySelectorAll<HTMLElement>(".vrow")) {
-          const box = row.getBoundingClientRect();
-          for (const t of row.querySelectorAll<HTMLElement>(".sb-title, .sb-row .meta, .sb-header span")) {
-            const b = t.getBoundingClientRect();
-            if (b.height && (b.bottom > box.bottom + 0.5 || b.top < box.top - 0.5)) clipped.push(`${t.className}: ${t.textContent?.slice(0, 20)}`);
+  try {
+    for (const step of [-2, 0, 3, 6]) {
+      // A flat search ("e") gives thousands of rows; the folder tree is mostly collapsed.
+      await appEval(p, `app.settings.update({ textSize: ${step} }); app.sidebar.search.value = "e";`);
+      await p.evaluate(() => new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r))));
+      await p.waitForTimeout(150);
+      const r = await p.evaluate(async () => {
+        const list = document.querySelector<HTMLElement>(".sidebar-list")!;
+        const clipped: string[] = [];
+        const inspect = () => {
+          for (const row of document.querySelectorAll<HTMLElement>(".vrow")) {
+            const box = row.getBoundingClientRect();
+            for (const t of row.querySelectorAll<HTMLElement>(".sb-title, .sb-row .meta, .sb-header span")) {
+              const b = t.getBoundingClientRect();
+              if (b.height && (b.bottom > box.bottom + 0.5 || b.top < box.top - 0.5)) clipped.push(`${t.className}: ${t.textContent?.slice(0, 20)}`);
+            }
           }
+        };
+        inspect();
+        const rowH = document.querySelector<HTMLElement>(".vrow:has(.sb-conv)")?.getBoundingClientRect().height ?? 0;
+        // Scroll ~30 screens, rendering each step. Headless WebKit throttles frames, so speed is the
+        // main thread's longest stall (a 10 ms interval probe, as in run.ts), not frame spacing.
+        const frame = () => new Promise((res) => requestAnimationFrame(() => requestAnimationFrame(res)));
+        let maxRows = 0;
+        // One untimed pass first: the first visit of rows pays for fonts/emoji and JIT, not the size.
+        // Headless WebKit may hold scroll events until the next input: dispatch one per step.
+        const scrollBy = async (dy: number) => { list.scrollTop += dy; list.dispatchEvent(new Event("scroll")); await frame(); };
+        for (let i = 0; i < 8; i++) await scrollBy(2 * list.clientHeight);
+        await scrollBy(-list.scrollTop);
+        const lag: number[] = [];
+        let expect = performance.now() + 10;
+        const probe = setInterval(() => { const now = performance.now(); lag.push(now - expect); expect = now + 10; }, 10);
+        let unrendered = 0;
+        for (let i = 0; i < 15; i++) {
+          await scrollBy(2 * list.clientHeight);
+          maxRows = Math.max(maxRows, document.querySelectorAll(".vrow").length);
+          // The window follows the scroll: some row covers the middle of the list.
+          const mid = list.getBoundingClientRect().top + list.clientHeight / 2;
+          if (![...document.querySelectorAll(".vrow")].some((v) => { const b = v.getBoundingClientRect(); return b.top <= mid && b.bottom >= mid; })) unrendered++;
+          if (i % 5 === 4) inspect();
         }
-      };
-      inspect();
-      const rowH = document.querySelector<HTMLElement>(".vrow:has(.sb-conv)")?.getBoundingClientRect().height ?? 0;
-      // Scroll 40 screens, one step per frame: the worst frame and the DOM size.
-      const frames: number[] = [];
-      let maxRows = 0;
-      list.scrollTop = 0;
-      let last = performance.now();
-      for (let i = 0; i < 40; i++) {
-        list.scrollTop += list.clientHeight;
-        await new Promise((res) => requestAnimationFrame(res));
-        const now = performance.now();
-        frames.push(now - last);
-        last = now;
-        maxRows = Math.max(maxRows, document.querySelectorAll(".vrow").length);
-        if (i % 10 === 9) inspect();
-      }
-      list.scrollTop = 0;
-      frames.sort((a, b) => a - b);
-      return { clipped, rowH, maxRows, worst: frames.at(-1)!, p90: frames[Math.floor(frames.length * 0.9)]! };
-    });
-    assert(!r.clipped.length, `step ${step}: clipped ${r.clipped.slice(0, 3).join("; ")}`);
-    assert(r.maxRows < 80, `step ${step}: ${r.maxRows} rows in DOM`);
-    assert(r.worst < 120, `step ${step}: worst frame ${r.worst.toFixed(0)} ms`);
-    out.push(`${step}: row ${r.rowH}px, ≤${r.maxRows} rows, frames p90 ${r.p90.toFixed(0)} / worst ${r.worst.toFixed(0)} ms`);
-    if (step === 6) await shot(p, "07b-text-xxl");
+        clearInterval(probe);
+        list.scrollTop = 0;
+        const stalls = lag.slice(2).sort((x, y) => x - y);
+        return { clipped, rowH, rows: list.scrollHeight, maxRows, unrendered, worst: stalls.at(-1) ?? 0, p99: stalls[Math.floor(stalls.length * 0.99)] ?? 0 };
+      });
+      assert(!r.clipped.length, `step ${step}: clipped ${r.clipped.slice(0, 3).join("; ")}`);
+      assert(r.maxRows < 80, `step ${step}: ${r.maxRows} rows in DOM`);
+      assert(r.unrendered === 0, `step ${step}: ${r.unrendered} scroll steps showed no row`);
+      assert(r.worst < 50, `step ${step}: main thread blocked ${r.worst.toFixed(0)} ms while scrolling`);
+      assert(r.rows > 20 * 664, `step ${step}: list only ${r.rows}px tall`);
+      out.push(`${step}: row ${r.rowH}px, list ${Math.round(r.rows / 1000)}k px, ≤${r.maxRows} rows in DOM, lag p99 ${r.p99.toFixed(0)} / worst ${r.worst.toFixed(0)} ms`);
+      if (step === 6) await shot(p, "07b-text-xxl");
+    }
+  } finally {
+    await p.evaluate(() => { const a = (window as any).__exoApp; a.settings.update({ textSize: 0 }); a.sidebar.search.value = ""; return a.flush(); });
   }
-  await appEval(p, `app.settings.update({ textSize: 0 });`);
   return out.join(" · ");
 });
 
