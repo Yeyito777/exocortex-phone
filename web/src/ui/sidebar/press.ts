@@ -99,8 +99,12 @@ export function usePress(handlers: PressHandlers) {
     const cancelled = () => {
       if (finish(p, "cancelled")) h.current.onHoldCancel?.();
     };
-    // Any scroll that starts (the list, the pager) wins over a pending long press.
-    const scrolled = () => { if (p.outcome === "pending") finish(p, "cancelled"); };
+    // A scroll that moves the pressed row (the list, the pager) wins over a pending long press.
+    // Unrelated scrollers (a streaming transcript following its tail on the chat page) do not.
+    const scrolled = (ev: Event) => {
+      const t = ev.target;
+      if (p.outcome === "pending" && (t === document || (t instanceof Node && t.contains(el)))) finish(p, "cancelled");
+    };
     el.addEventListener("touchmove", move, { passive: false });
     el.addEventListener("touchend", end);
     el.addEventListener("touchcancel", cancelled);
