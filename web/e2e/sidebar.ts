@@ -440,7 +440,8 @@ if (args.has("--live")) {
   await check("live: clone appears next to the source and is revealed", async () => {
     await menuOn(`c:${A}`);
     await pick("Clone");
-    clone = await p.waitForFunction(([pid, ids]) => [...(window as any).__exoApp.sidebar.authConversations.value.values()].find((c: any) => c.folderId === pid && !ids.includes(c.id) && c.title.includes("sb A"))?.id, [folderId, [A, B, C]] as const, { timeout: 10000 }).then((h) => h.jsonValue() as Promise<string>);
+    // Not an earlier run's clone (recorded already): the new one.
+    clone = await p.waitForFunction(([pid, ids]) => [...(window as any).__exoApp.sidebar.authConversations.value.values()].find((c: any) => c.folderId === pid && !ids.includes(c.id) && c.title.includes("sb A"))?.id, [folderId, [A, B, C, ...loadTestState().conversations]] as const, { timeout: 10000 }).then((h) => h.jsonValue() as Promise<string>);
     record(clone);
     const t = await sum(clone);
     return `clone "${t.title}"`;
