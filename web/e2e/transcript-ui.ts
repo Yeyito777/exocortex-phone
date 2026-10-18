@@ -142,7 +142,7 @@ await check("file chip opens the extracted text in the reader; reader find/copy"
   await s.shot("ui-05-reader-find");
   await p.locator('.reader-icon[aria-label="Copy full text"]').tap();
   const copied = await clipboard();
-  await p.locator(".reader-btn.primary").tap();
+  await p.locator(".reader-done").tap();
   await p.waitForTimeout(400);
   assert(title === "Quarterly report.pdf · extracted text", `title ${title}`);
   assert(status === "1/1", `find status ${status}`);

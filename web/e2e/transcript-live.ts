@@ -112,7 +112,7 @@ await check("local file links resolve to path, kind and size only (PAR-338)", as
   const path = await p.locator(".file-sheet-path").textContent().catch(() => null);
   const meta = await p.locator(".file-sheet-meta").textContent().catch(() => null);
   await s.shot("live-03-file-link");
-  await p.locator(".file-sheet .text-btn").tap();
+  await p.locator(".file-sheet .btn").tap();
   await p.waitForTimeout(300);
   await p.evaluate(() => document.querySelector<HTMLElement>(".overlay-backdrop")?.click());
   await p.waitForTimeout(400);

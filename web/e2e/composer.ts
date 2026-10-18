@@ -223,7 +223,7 @@ await check("model inspector sheet: pickers, speed, daemon defaults (read-only)"
   const defaults = await p.locator(".gen-defaults").textContent();
   assert(/User default|App default/.test(defaults ?? ""), `defaults ${defaults}`);
   await shot("09-inspector");
-  await p.locator(".gen-secondary", { hasText: "Use daemon defaults" }).tap();
+  await p.locator(".gen-buttons .btn", { hasText: "Use daemon defaults" }).tap();
   await p.waitForTimeout(200);
   const cfg = await appEval<Record<string, unknown>>(p, `return app.generation.draftConfig("draft:root");`);
   assert(!cfg.model && !cfg.effort, `still overridden ${JSON.stringify(cfg)}`);
@@ -242,7 +242,7 @@ await check("/help opens the full reader; /model lists providers", async () => {
   const t = await p.locator(".reader-text").textContent();
   assert(t?.includes("PHONE COMMANDS") && t.includes("/consider"), "help content");
   await shot("10-help-reader");
-  await p.locator(".reader-btn.primary").tap();
+  await p.locator(".reader-done").tap();
   await p.waitForTimeout(400);
   return `${t!.split("\n").length} lines`;
 });

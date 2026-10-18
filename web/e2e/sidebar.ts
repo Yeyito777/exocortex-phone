@@ -217,6 +217,54 @@ await check("perf: re-sent list keeps identity; tree/activity rebuild cost on th
   return `${r.n} chats: identical list ${r.resend.toFixed(1)} ms (identity kept), expand ${r.toggle.toFixed(1)} ms, live update + rebuild ${r.upsert.toFixed(1)} ms`;
 });
 
+await check("text size: rows grow with the text at every size, nothing clips, the list stays windowed and fast", async () => {
+  const out: string[] = [];
+  for (const step of [-2, 0, 3, 6]) {
+    await appEval(p, `app.settings.update({ textSize: ${step} }); app.sidebar.search.value = "";`);
+    await p.evaluate(() => new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r))));
+    await p.waitForTimeout(150);
+    const r = await p.evaluate(async () => {
+      const list = document.querySelector<HTMLElement>(".sidebar-list")!;
+      const clipped: string[] = [];
+      const inspect = () => {
+        for (const row of document.querySelectorAll<HTMLElement>(".vrow")) {
+          const box = row.getBoundingClientRect();
+          for (const t of row.querySelectorAll<HTMLElement>(".sb-title, .sb-row .meta, .sb-header span")) {
+            const b = t.getBoundingClientRect();
+            if (b.height && (b.bottom > box.bottom + 0.5 || b.top < box.top - 0.5)) clipped.push(`${t.className}: ${t.textContent?.slice(0, 20)}`);
+          }
+        }
+      };
+      inspect();
+      const rowH = document.querySelector<HTMLElement>(".vrow:has(.sb-conv)")?.getBoundingClientRect().height ?? 0;
+      // Scroll 40 screens, one step per frame: the worst frame and the DOM size.
+      const frames: number[] = [];
+      let maxRows = 0;
+      list.scrollTop = 0;
+      let last = performance.now();
+      for (let i = 0; i < 40; i++) {
+        list.scrollTop += list.clientHeight;
+        await new Promise((res) => requestAnimationFrame(res));
+        const now = performance.now();
+        frames.push(now - last);
+        last = now;
+        maxRows = Math.max(maxRows, document.querySelectorAll(".vrow").length);
+        if (i % 10 === 9) inspect();
+      }
+      list.scrollTop = 0;
+      frames.sort((a, b) => a - b);
+      return { clipped, rowH, maxRows, worst: frames.at(-1)!, p90: frames[Math.floor(frames.length * 0.9)]! };
+    });
+    assert(!r.clipped.length, `step ${step}: clipped ${r.clipped.slice(0, 3).join("; ")}`);
+    assert(r.maxRows < 80, `step ${step}: ${r.maxRows} rows in DOM`);
+    assert(r.worst < 120, `step ${step}: worst frame ${r.worst.toFixed(0)} ms`);
+    out.push(`${step}: row ${r.rowH}px, ≤${r.maxRows} rows, frames p90 ${r.p90.toFixed(0)} / worst ${r.worst.toFixed(0)} ms`);
+    if (step === 6) await shot(p, "07b-text-xxl");
+  }
+  await appEval(p, `app.settings.update({ textSize: 0 });`);
+  return out.join(" · ");
+});
+
 await check("themes: sidebar + menu render in all three", async () => {
   for (const t of ["cerberus", "tonikawa", "whale"]) {
     await appEval(p, `app.settings.update({ theme: ${JSON.stringify(t)} });`);
@@ -299,7 +347,7 @@ if (args.has("--live")) {
     await p.locator(".sbs-input").fill("sb B renamed");
     await p.locator('.sbs-mark[aria-label^="urgent"]').click();
     await shot(p, "11-rename-sheet");
-    await p.locator('.sbs-btn.primary').click();
+    await p.locator('.btn.primary').click();
     await p.waitForFunction((id) => (window as any).__exoApp.sidebar.authConversations.value.get(id)?.title === "🔥 sb B renamed", B, { timeout: 10000 });
     await p.waitForTimeout(300);
     await shot(p, "12-renamed");
@@ -313,7 +361,7 @@ if (args.has("--live")) {
     await p.waitForSelector(".sbs-input");
     await shot(p, "13-new-subfolder");
     await p.locator(".sbs-input").fill("sb sub");
-    await p.locator('.sbs-btn.primary:has-text("Create")').click();
+    await p.locator('.btn.primary:has-text("Create")').click();
     sub = await p.waitForFunction((pid) => [...(window as any).__exoApp.sidebar.authFolders.value.values()].find((f: any) => f.name === "sb sub" && f.parentId === pid)?.id, folderId, { timeout: 15000 }).then((h) => h.jsonValue() as Promise<string>);
     await p.waitForTimeout(300);
     await menuOn(`c:${C}`);
@@ -433,7 +481,7 @@ if (args.has("--live")) {
     await menuOn(`f:${sub}`);
     await pick("Rename");
     await p.locator(".sbs-input").fill("sb sub 2");
-    await p.locator('.sbs-btn.primary').click();
+    await p.locator('.btn.primary').click();
     await p.waitForFunction((id) => (window as any).__exoApp.sidebar.authFolders.value.get(id)?.name === "sb sub 2", sub, { timeout: 10000 });
     return "saved, read back, cleared; muted, pinned, renamed";
   });
