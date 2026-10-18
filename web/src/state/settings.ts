@@ -17,6 +17,10 @@ export interface Settings {
   notifyOnComplete: boolean;
   /** Censor emails in Accounts, usage and auth text (TUI /hide). */
   hideSensitiveInfo: boolean;
+  /** Append "| N tokens" to assistant metadata lines (PAR-116, PAR-329). */
+  showTokenCounts: boolean;
+  /** Text size step (Dynamic Type, PAR-360): see TEXT_SIZES in ui/a11y/textsize.tsx. */
+  textSize: number;
 }
 
 export const DEFAULT_SETTINGS: Settings = {
@@ -26,6 +30,8 @@ export const DEFAULT_SETTINGS: Settings = {
   haptics: true,
   notifyOnComplete: false,
   hideSensitiveInfo: false,
+  showTokenCounts: false,
+  textSize: 0,
 };
 
 export class SettingsStore {

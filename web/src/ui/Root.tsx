@@ -8,11 +8,13 @@ import { Snackbar } from "./sidebar/Snackbar";
 import { ImageViewerHost } from "./media/ImageViewer";
 import { IconDownload } from "./icons";
 import "./ops";
+import { TextSizeController } from "./a11y/textsize";
 import "./root.css";
 
 export function Root() {
   return (
     <>
+      <TextSizeController />
       <Pager>
         {[<SettingsPage />, <Sidebar />, <ChatScreen />]}
       </Pager>

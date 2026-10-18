@@ -49,6 +49,8 @@ export type TranscriptAction =
   | { type: "local_turn_start"; startedAt: number; model?: string; compaction?: boolean }
   | { type: "local_turn_failed"; startedAt: number }
   | { type: "hydrate_cache"; state: TranscriptState }
+  /** A client-side notice ("✗ …" errors, queue notices): after the live turn while streaming (PAR-129, PAR-161). */
+  | { type: "local_notice"; text: string; color?: string; id: string }
   | { type: "reset" };
 
 export type TranscriptInput = Event | TranscriptAction;
@@ -189,7 +191,9 @@ export function reduceTranscript(state: TranscriptState, input: TranscriptInput)
         blocks = p.blockOffset <= input.persistedBlocks.length ? subtractCommitted(input.persistedBlocks.slice(p.blockOffset), p.committed) : p.blocks;
       }
       const metadata = { ...p.metadata, endedAt: p.metadata.endedAt ?? Date.now() };
-      const messages = hasVisibleBlocks(blocks) ? [...state.messages, { kind: "assistant", key: p.key, blocks, metadata } as AssistantMsg] : state.messages;
+      const done: AssistantMsg = { kind: "assistant", key: p.key, blocks, metadata };
+      if (input.reason === "suspended") done.suspended = true;
+      const messages = hasVisibleBlocks(blocks) ? [...state.messages, done] : state.messages;
       return finishStream({ ...state, messages });
     }
 
@@ -351,6 +355,12 @@ export function reduceTranscript(state: TranscriptState, input: TranscriptInput)
     }
     case "hydrate_cache":
       return state.loaded ? state : { ...input.state, fromCache: true, loaded: false };
+    case "local_notice": {
+      const notice: SystemMsg = { kind: "system", key: `n:local:${input.id}`, text: input.text, local: true };
+      if (input.color) notice.color = input.color;
+      if (state.messages.some((m) => m.key === notice.key) || state.tail.some((m) => m.key === notice.key)) return state;
+      return state.pending ? { ...state, tail: [...state.tail, notice] } : { ...state, messages: [...state.messages, notice] };
+    }
     case "reset":
       return emptyTranscript(state.convId);
     default:

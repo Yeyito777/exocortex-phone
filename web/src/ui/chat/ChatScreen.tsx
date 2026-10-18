@@ -10,6 +10,7 @@ import { discardDraftAction, generationLabel, modelMenuAction, openGenerationShe
 import { chatMenuActions } from "./menu";
 import { ChatOverlays } from "../ops/chat/ChatOverlays";
 import { Transcript } from "./Transcript";
+import { transcriptMenuActions } from "./chat-menu";
 import "./chat.css";
 
 export function ChatScreen() {
@@ -81,7 +82,7 @@ function ChatHeader({ convId }: { convId: string | null }) {
         ...(streaming ? [{ label: "Stop", icon: <IconStop />, run: () => app.abort(convId) }] : []),
         modelMenuAction(app, convId, draftId),
         { label: "Reload conversation", icon: <IconRefresh />, run: () => app.requestLoad(convId) },
-        { label: "Copy conversation link", icon: <IconCopy />, run: () => app.copy(`exocortex://conversation/${convId}`) },
+        ...transcriptMenuActions(app, convId),
         { label: "Copy conversation id", icon: <IconCopy />, run: () => app.copy(convId) },
         ...chatMenuActions(app, convId),
         discardDraftAction(app, draftId),

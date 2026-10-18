@@ -1,4 +1,5 @@
 /** Shared pieces of the ops screens: bars, tone text, a plain-text reader, notices, timers. */
+import { openReader as openFullReader } from "../reader/Reader";
 import type { ComponentChildren } from "preact";
 import { useEffect, useState } from "preact/hooks";
 import { showNotice as showCommandNotice } from "../../commands/run";
@@ -98,8 +99,9 @@ export function Reader({ text, title, empty }: { text: string; title: string; em
   );
 }
 
+/** The shared full-text reader (Find, Copy full text, Share — ui/reader/Reader.tsx, PAR-332). */
 export function openReader(title: string, text: string): void {
-  openSheet(() => <Reader title={title} text={text} />, { title, tall: true });
+  openFullReader({ title, text });
 }
 
 /**

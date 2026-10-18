@@ -67,8 +67,12 @@ App root in every build (handy in Safari Web Inspector on the phone).
   absolute entry/block cursors; older pages prepend and split AI entries join.
 * **Rendering**: the transcript re-renders the live tail at most once per frame
   (`useRafSignal`), Markdown is split per top-level block with an HTML cache so
-  streaming only touches the growing block, rows use `content-visibility`.
-  Scroll anchoring is manual (WebKit has no CSS scroll anchoring); see the
+  streaming only touches the growing block, and a growing text is re-lexed only
+  from its last block. Rows are virtualised (a window of ~2.5 viewports around
+  the visible area; padding/spacer from measured heights or `estimate.ts`).
+  Scroll anchoring is manual (WebKit has no CSS scroll anchoring): shifts above
+  the reader's anchor are absorbed in the top padding during gestures (no
+  scrollTop write, so momentum survives) and normalised when idle; see the
   header comment of `ui/chat/Transcript.tsx` for the rules.
 
 ## Module map
@@ -99,7 +103,9 @@ App root in every build (handy in Safari Web Inspector on the phone).
 | `src/theme/` | exact Whale/Cerberus/Tonikawa palettes → CSS vars, `shell.setAppearance` |
 | `src/ui/Root.tsx`, `Pager.tsx` | three pages (settings \| sidebar \| chat) on native scroll-snap, update chip, toasts |
 | `src/ui/sidebar/` | `Sidebar` page, `rows.tsx`, `press.ts` (long-press timing), `interaction.ts` + `MenuHost.tsx` (anchored cut-out menu, drag-to-move/reorder, edge auto-scroll), `menus.tsx`, `sheets.tsx` (prompts, rename + marks, move picker, folder inspector), `Snackbar` (undo), 60 s clock |
-| `src/ui/chat/` | `ChatScreen` (header), `Transcript` (scroll/anchoring/paging), `messages.tsx` (rows, metadata line), `blocks.tsx` (block renderer registry + images), `Composer` (+ `composer/`: `Editor`, `Picker`, `slots.ts`, reader, settings section), `generation/` (model/effort/speed inspector), `toolstyle.ts` |
+| `src/ui/chat/` | `ChatScreen` (header), `Transcript` (virtualised scroll/anchoring/paging, tool-output prefetch), `messages.tsx` (rows: user bubble + file chips, assistant, system pills, instructions), `metadata.ts` (TUI footer + segment aggregation), `blocks.tsx` (block renderer registry, tool rows, images), `tools/` (TUI tool titles/colours: ported `toolstyles`/`bashsegments`/`toolcalllogical`), `interactions.ts` (link/code/math clicks, LaTeX copy), `message-actions.ts`, `search.tsx` (Find in chat), `chat-menu.tsx` (Find/Export/Copy link), `filelinks.tsx` (`resolve_file_link` sheet), `fileenvelope.ts`, `plaintext.ts` (copy/export text), `queue-labels.ts`, `ticker.ts` (one 1 s clock), `Composer` (+ `composer/`: `Editor`, `Picker`, `slots.ts`, reader, settings section), `generation/` (model/effort/speed inspector) |
+| `src/ui/reader/` | the full-text reader sheet (`openReader({ title, text })`: Find i/N, Copy full text, Share) used by every "Open"/"Read full" |
+| `src/ui/a11y/` | text size (Dynamic Type substitute: `--text-scale`, settings section "Text & transcript") |
 | `src/ui/settings/` | settings page + section registry |
 | `src/ui/overlay/` | sheets (`tall` sheets lay out their own scroll + footer; sheets ride above the keyboard), action sheets, confirmations |
 | `src/state/ops/` | `App.ops`: accounts watch + usage cache (`stores.ts`), BTW panels + mutation replay (`btw.ts`), completion notifications / taps / badge / background grace / push token (`notify.ts`), diagnostics log + boot history (`diagnostics.ts`), update-server queries over a raw channel (`update-server.ts`), and pure view models (`accounts-view.ts`, `usage-view.ts`, `activity.ts`, `chrono.ts` grammar, `time.ts`) |
@@ -156,6 +162,12 @@ registerBlockRenderer("tool_call", ({ block, ctx }) => <MyToolView block={block}
 (`isExpanded/toggleExpanded` in `ui/chat/expansion.ts`), `live`/`growing`
 flags and the paired tool `results`. Per-tool special cases can switch on
 `block.toolName` inside the `tool_call` renderer.
+
+**Add a message action.** `registerMessageAction({ id, label, order, icon?, when?(msg, ctx), run(msg, ctx) })`
+(`src/ui/chat/message-actions.ts`); the menu opens from a tap on a user bubble
+or an assistant's metadata line (built-ins: Copy message 10, Share 30, Read in
+full 40). `transcriptControl(convId)?.reveal(key)` (`ui/chat/control.ts`)
+scrolls a message into view and pauses following. Long text anywhere: `openReader({ title, text })`.
 
 **Add a slash command.** From a module imported at startup call
 `registerCommand({ name, description, usage?, choices?, getArgs?(app), needsConversation?, isModifier?(text), rank?, run(app, args, ctx) })`

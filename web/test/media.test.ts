@@ -361,7 +361,7 @@ describe("queue", () => {
     daemon.push({ type: "queue_notice", queueId: "q9", convId: "c1", message: "Wait target was deleted; message dropped.", level: "warning" } as Event);
     await until(() => app.transcripts.peek("c1")!.current.messages.some((m) => m.kind === "system"));
     const row = app.transcripts.peek("c1")!.current.messages.find((m) => m.kind === "system")!;
-    expect(row).toMatchObject({ text: "Wait target was deleted; message dropped.", color: "warning" });
+    expect(row).toMatchObject({ text: "✗ Wait target was deleted; message dropped.", color: "warning" });
     expect(app.ui.toasts.value.at(-1)?.level).toBe("warning");
   });
 

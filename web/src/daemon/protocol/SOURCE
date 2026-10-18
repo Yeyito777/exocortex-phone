@@ -1,7 +1,9 @@
-/Users/yeyito/Desktop/Exocortex @ acb8a95
+/Users/yeyito/Desktop/Exocortex @ 9b587d5
 chrono.ts
 config.d.ts
+generation-throughput.ts
 messages.ts
+model-display.ts
 protocol.ts
 provider-proxy.ts
 updatecheck.d.ts

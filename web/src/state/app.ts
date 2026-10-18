@@ -328,11 +328,11 @@ export class App {
         break;
       case "queue_notice":
         if (!convId || convId === this.ui.openConvId.value) this.ui.toast(e.message, e.level === "error" ? "error" : "warning");
-        // PAR-263: also a notice row in the conversation it concerns.
-        if (convId) this.transcripts.peek(convId)?.dispatch({ type: "system_message", convId, text: e.message, color: e.level === "error" ? "error" : "warning" });
+        // PAR-263 / PAR-129: also a "✗ …" notice row in the conversation it concerns (TUI wording).
+        if (convId) this.transcripts.peek(convId)?.dispatch({ type: "system_message", convId, text: `✗ ${e.message}`, color: e.level === "error" ? "error" : "warning" });
         break;
       case "error":
-        if (!e.reqId && (!convId || convId === this.ui.openConvId.value)) this.ui.toast(e.message, "error");
+        if (!e.reqId && (!convId || convId === this.ui.openConvId.value)) this.notice(`✗ ${e.message}`, "error");
         break;
       default:
         if (this.sidebar.apply(e)) {
@@ -650,6 +650,14 @@ export class App {
     return this.turns.stop(convId);
   }
 
+  /** A "✗ …" notice in the open chat's transcript (TUI pushSystemMessage), or a toast without one. */
+  notice(text: string, color: "error" | "warning", id = `${Date.now()}:${text}`): void {
+    const open = this.ui.openConvId.value;
+    const store = open ? this.transcripts.peek(open) : undefined;
+    if (store && this.ui.page.value === "chat") store.dispatch({ type: "local_notice", text, color, id });
+    else this.ui.toast(text.replace(/^✗ /, ""), color);
+  }
+
   // ── shell helpers ─────────────────────────────────────────────────
 
   haptic(style: "light" | "medium" | "heavy" | "soft" | "rigid" | "selection", intensity?: number): void {
@@ -664,7 +672,7 @@ export class App {
 
   copy(text: string): void {
     this.bridge.send("clipboard.writeText", { text });
-    this.haptic("light");
+    this.haptic("selection"); // PAR-345: copied = selection
     this.ui.toast("Copied");
   }
 

@@ -1,0 +1,37 @@
+/*
+ * Text size for surfaces whose CSS uses fixed px (PAR-360). The transcript,
+ * markdown and reader multiply by --text-scale themselves; this file scales the
+ * rest of the app's text without touching each component's stylesheet.
+ */
+:root { --text-scale: 1; }
+html { --fs-body: calc(14.5px * var(--text-scale)); --fs-meta: calc(11px * var(--text-scale)); --fs-eyebrow: calc(10px * var(--text-scale)); --fs-title: calc(15px * var(--text-scale)); }
+:root .chat-title-text { font-size: calc(14px * var(--text-scale)); }
+:root .chat-subtitle { font-size: calc(10.5px * var(--text-scale)); }
+:root .action-item { font-size: calc(15px * var(--text-scale)); }
+:root .action-message { font-size: calc(13px * var(--text-scale)); }
+:root .toast { font-size: calc(12.5px * var(--text-scale)); }
+:root .update-chip { font-size: calc(12px * var(--text-scale)); }
+:root .new-chat-model { font-size: calc(12px * var(--text-scale)); }
+/* Header rails grow with large text (the old app reached 107pt at accessibility3). */
+html.text-large { --topbar-h: calc(44px * min(var(--text-scale), 2.4) * 0.8); }
+:root .topbar-title { font-size: calc(12px * var(--text-scale)); }
+:root .text-btn { font-size: calc(13px * var(--text-scale)); }
+:root .field-value { font-size: calc(13px * var(--text-scale)); }
+:root .field-value.mono { font-size: calc(11.5px * var(--text-scale)); }
+:root .toggle-text { font-size: calc(14px * var(--text-scale)); }
+:root .status-row { font-size: calc(14px * var(--text-scale)); }
+:root .theme-name { font-size: calc(13px * var(--text-scale)); }
+:root .connection-pill { font-size: calc(12px * var(--text-scale)); }
+/* Sidebar rows are fixed-height (virtualised, 58px): cap their growth so text never clips. */
+.sb-row { --sb-scale: min(var(--text-scale), 1.24); }
+:root .sb-row .sb-title { font-size: calc(15px * var(--sb-scale)); }
+:root .sb-row .meta, :root .sb-row .activity { font-size: calc(11px * var(--sb-scale)); }
+/* settings row */
+.textsize-row { display: flex; align-items: center; gap: 6px; min-height: 52px; }
+.textsize-btn { width: 44px; height: 44px; display: inline-flex; align-items: center; justify-content: center; color: var(--secondary-accent); font-weight: 700; }
+.textsize-btn:disabled { opacity: 0.3; }
+:root .textsize-btn.small-a { font-size: 12px; }
+:root .textsize-btn.big-a { font-size: 20px; }
+.textsize-slider { width: 120px; accent-color: var(--accent); }
+:root .textsize-sample { padding: 4px 0 10px; font-size: calc(14.5px * var(--text-scale)); color: var(--muted); }
+.textsize-sample code { color: var(--secondary-accent); }

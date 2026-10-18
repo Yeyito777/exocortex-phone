@@ -8,9 +8,16 @@
  * - otherwise keep the reader's anchor message at the same pixel offset through
  *   prepends, image loads, expansions and keyboard changes (WebKit has no CSS
  *   scroll anchoring, so we do it: `overflow-anchor: none` + manual correction);
- * - an older-history page that arrives mid-gesture/momentum is held until the
- *   scroll settles, because setting scrollTop would kill iOS momentum;
  * - jump-to-latest stops momentum and pins to the tail at once.
+ *
+ * Virtualisation (PAR-341): only a window of rows (≈ 2.5 viewports either
+ * side of the visible area) is mounted; the rest is a top padding and a bottom
+ * spacer sized from measured heights or estimates. Writing scrollTop during a
+ * gesture or momentum would stop iOS momentum, so any shift above the anchor
+ * (rows mounted/unmounted above it, older pages prepended, images growing) is
+ * absorbed by adjusting the top padding instead ("drift"). When scrolling is
+ * idle the drift is normalised (padding back to its estimate, scrollTop moved
+ * by the same amount): the visible text never moves.
  */
 import { DEBUG, dlog } from "../../util/debug";
 import { computed, type ReadonlySignal } from "@preact/signals";
@@ -20,11 +27,26 @@ import type { Msg, PendingAI } from "../../state/transcript/model";
 import type { TranscriptStore } from "../../state/transcripts";
 import { useApp } from "../context";
 import { IconArrowDown } from "../icons";
-import { combineMeta, MessageRow, pendingAsMsg } from "./messages";
+import { estimateRowHeight } from "./estimate";
+import { footerMetadata, segmentMetadata } from "./metadata";
+import { MessageRow, pendingAsMsg } from "./messages";
 import { orderQueued, QueuedRow } from "../turns/QueuedRow";
+import { onTranscriptClick, onTranscriptCopy } from "./interactions";
+import { registerTranscriptControl } from "./control";
+import { openFileLink } from "./filelinks";
+import { loadDisclosures } from "./expansion";
+import { textScale } from "../a11y/textsize";
+import "./transcript.css";
 
-const FOLLOW_SLACK = 32;
+/** Follow resumes within 12 pt of the tail (PAR-167). */
+const FOLLOW_SLACK = 12;
+/** Jump to latest appears beyond 120 pt (PAR-169). */
 const JUMP_THRESHOLD = 120;
+/** Rows mounted beyond the viewport, in viewports, on each side (grow at 1.5, shrink past 3). */
+const MOUNT_AHEAD = 1.5;
+const UNMOUNT_BEYOND = 3;
+const ROW_GAP = 14;
+const IDLE_MS = 140;
 
 /**
  * Re-render at most once per animation frame for a fast-changing signal, and
@@ -55,50 +77,36 @@ interface Row {
 
 function buildRows(messages: readonly Msg[], tail: readonly Msg[], pendingFollows: boolean): Row[] {
   const all = tail.length ? [...messages, ...tail] : messages;
-  const rows: Row[] = [];
-  let run: MessageMetadata[] = [];
-  for (let i = 0; i < all.length; i++) {
-    const m = all[i]!;
-    if (m.kind === "assistant") {
-      if (m.metadata) run.push(m.metadata);
-      const next = all[i + 1];
-      const endsGroup = next ? next.kind !== "assistant" : !pendingFollows;
-      rows.push({ msg: m, meta: endsGroup ? combineMeta(run) : null });
-      if (endsGroup) run = [];
-    } else {
-      // Instructions and hidden notices do not break an assistant group visually.
-      if (m.kind === "user") run = [];
-      rows.push({ msg: m, meta: null });
-    }
-  }
-  return rows;
+  const metas = footerMetadata(all, pendingFollows && !tail.length);
+  return all.map((msg, i) => ({ msg, meta: metas.get(i) ?? null }));
 }
 
-/** Metadata of the assistant run immediately before the live tail. */
-function runBefore(messages: readonly Msg[]): MessageMetadata[] {
-  const out: MessageMetadata[] = [];
-  for (let i = messages.length - 1; i >= 0; i--) {
-    const m = messages[i]!;
-    if (m.kind !== "assistant") break;
-    if (m.metadata) out.unshift(m.metadata);
-  }
-  return out;
+interface Win {
+  /** Key of the first mounted row (null = from the start). */
+  lo: string | null;
+  /** Key of the first row after the mounted window (null = through the end). */
+  hi: string | null;
 }
 
 export function Transcript({ store }: { store: TranscriptStore }) {
   const app = useApp();
   const scroller = useRef<HTMLDivElement>(null);
   const content = useRef<HTMLDivElement>(null);
+  const vrows = useRef<HTMLDivElement>(null);
   const follow = useRef(true);
   const anchor = useRef<{ key: string; offset: number } | null>(null);
   const positioned = useRef(false);
-  const programmatic = useRef(0);
   const lastScrollAt = useRef(0);
   const lastTop = useRef(0);
-  const shownMessages = useRef<readonly Msg[] | null>(null);
-  const [, forceRender] = useState(0);
+  const heights = useRef(new Map<string, number>());
+  /** Top padding = estimated height of the rows above the window + drift. */
+  const drift = useRef(0);
+  const topPad = useRef(0);
   const [jump, setJump] = useState(false);
   const [placed, setPlaced] = useState(false);
+  const [, forceRender] = useState(0);
+  // Captured once at mount: opening an unread chat lands on its latest response (PAR-105).
+  const openedUnread = useRef(app.sidebar.conversations.peek().get(store.convId)?.unread ?? false);
 
   const state = store.state.value!;
   const paused = useMemo(() => computed(() => app.ui.page.value !== "chat" || app.ui.paging.value), []);
@@ -108,46 +116,82 @@ export function Transcript({ store }: { store: TranscriptStore }) {
   const queued: QueuedMessageInfo[] = app.sidebar.queueByConv.value.get(store.convId) ?? [];
   const loadingOlder = store.loadingOlder.value;
   const olderError = store.olderError.value;
+  const scale = textScale(app.settings.value.value.textSize);
 
-  // Hold an older-history prepend while the user is mid-gesture or momentum.
-  const scrolling = () => app.ui.touching.peek() || Date.now() - lastScrollAt.current < 140;
-  let messages: readonly Msg[] = state.messages;
-  const prev = shownMessages.current;
-  if (prev && prev !== messages && positioned.current && !follow.current && isPrepend(prev, messages) && scrolling()) {
-    messages = prev;
-  } else {
-    shownMessages.current = messages;
-  }
-  useEffect(() => {
-    if (shownMessages.current === store.state.peek()!.messages) return;
-    const t = setInterval(() => {
-      if (!scrolling()) { clearInterval(t); forceRender((n) => n + 1); }
-    }, 70);
-    return () => clearInterval(t);
-  });
-
+  const messages = state.messages;
   const rows = useMemo(() => buildRows(messages, state.tail, !!pending), [messages, state.tail, !!pending]);
-  const pendingMeta = useMemo(() => (pending ? combineMeta([...runBefore(messages), pending.metadata]) : null), [pending, messages]);
+  const pendingMeta = useMemo(() => (pending ? segmentMetadata(messages, messages.length - 1, pending.metadata) : null), [pending, messages]);
+  const indexByKey = useMemo(() => new Map(rows.map((r, i) => [r.msg.key, i])), [rows]);
+
+  // ── window ────────────────────────────────────────────────────────
+  const width = () => Math.max(200, (scroller.current?.clientWidth ?? 390) - 28);
+  const viewH = () => scroller.current?.clientHeight || 700;
+  const est = (i: number) => {
+    const r = rows[i]!;
+    return (heights.current.get(r.msg.key) ?? estimateRowHeight(r.msg, width(), scale)) + ROW_GAP;
+  };
+  const resolveWin = (w: Win): [number, number] => {
+    // lo is always a key (null only while there are no rows) so prepended pages stay unmounted.
+    let lo = w.lo === null ? (rows.length ? tailStart(rows.length) : 0) : indexByKey.get(w.lo) ?? -1;
+    let hi = w.hi === null ? rows.length : indexByKey.get(w.hi) ?? -1;
+    if (lo < 0 || hi < 0 || hi < lo) {
+      // A window key vanished (unwind, reload): fall back to the tail window.
+      hi = rows.length;
+      lo = tailStart(rows.length);
+    }
+    return [lo, hi];
+  };
+  /** First index of a window ending at `end` that covers ~3 viewports. */
+  const tailStart = (end: number) => {
+    let h = 0;
+    let i = end;
+    const need = viewH() * (1 + MOUNT_AHEAD * 2);
+    while (i > 0 && (h < need || end - i < 12)) { i -= 1; h += est(i); }
+    return i;
+  };
+  const windowAround = (index: number): Win => {
+    let h = 0, lo = index;
+    const need = viewH() * (MOUNT_AHEAD + 0.5);
+    while (lo > 0 && h < need) { lo -= 1; h += est(lo); }
+    h = 0;
+    let hi = index;
+    while (hi < rows.length && h < need + viewH()) { h += est(hi); hi += 1; }
+    return { lo: rows[lo]?.msg.key ?? null, hi: hi >= rows.length ? null : rows[hi]!.msg.key };
+  };
+
+  const tailWin = (): Win => ({ lo: rows.length ? rows[tailStart(rows.length)]!.msg.key : null, hi: null });
+  // First render: open near the saved anchor (or the tail).
+  const [win, setWin] = useState<Win>(() => {
+    const saved = app.ui.anchors.get(store.convId);
+    const idx = saved && !saved.bottom ? indexByKey.get(saved.key) : undefined;
+    return idx !== undefined ? windowAround(idx) : tailWin();
+  });
+  const winRef = useRef(win);
+  winRef.current = win;
+  const [lo, hi] = resolveWin(win);
+  const estAbove = useMemo(() => { let h = 0; for (let i = 0; i < lo; i++) h += est(i); return h; }, [lo, rows, scale]);
+  let estBelow = 0;
+  for (let i = hi; i < rows.length; i++) estBelow += est(i);
+  const atEnd = hi >= rows.length;
 
   // ── anchoring ─────────────────────────────────────────────────────
+  const rowEls = (): HTMLElement[] => [...(vrows.current?.children ?? [])] as HTMLElement[];
   const captureAnchor = () => {
     const sc = scroller.current;
-    const ct = content.current;
-    if (!sc || !ct) return;
+    if (!sc) return;
     const top = sc.getBoundingClientRect().top;
-    const kids = ct.children;
+    const kids = rowEls();
     // Binary search the first row whose bottom is below the viewport top.
-    let lo = 0, hi = kids.length - 1, found = -1;
-    while (lo <= hi) {
-      const mid = (lo + hi) >> 1;
-      const r = (kids[mid] as HTMLElement).getBoundingClientRect();
-      if (r.bottom > top + 1) { found = mid; hi = mid - 1; } else lo = mid + 1;
+    let a = 0, b = kids.length - 1, found = -1;
+    while (a <= b) {
+      const mid = (a + b) >> 1;
+      const r = kids[mid]!.getBoundingClientRect();
+      if (r.bottom > top + 1) { found = mid; b = mid - 1; } else a = mid + 1;
     }
-    // Anchor on a real message row, never on the history edge/status rows.
     let el: HTMLElement | null = null;
     for (let i = Math.max(0, found); found >= 0 && i < kids.length; i++) {
-      const k = (kids[i] as HTMLElement).dataset.key;
-      if (k && !k.startsWith("__") && k !== "instructions") { el = kids[i] as HTMLElement; break; }
+      const k = kids[i]!.dataset.key;
+      if (k && !k.startsWith("__") && k !== "instructions") { el = kids[i]!; break; }
     }
     const key = el?.dataset.key;
     anchor.current = key ? { key, offset: el!.getBoundingClientRect().top - top } : null;
@@ -157,27 +201,63 @@ export function Transcript({ store }: { store: TranscriptStore }) {
   const setScrollTop = (v: number) => {
     const sc = scroller.current;
     if (!sc) return;
-    programmatic.current += 1;
     sc.scrollTop = v;
     lastSetTop.current = sc.scrollTop; // clamped value the resulting scroll event will report
-    requestAnimationFrame(() => requestAnimationFrame(() => { programmatic.current = Math.max(0, programmatic.current - 1); }));
   };
+
+  const scrolling = () => app.ui.touching.peek() || Date.now() - lastScrollAt.current < IDLE_MS;
+
+  const applyPad = () => {
+    const el = vrows.current;
+    if (!el) return;
+    const pad = estAboveRef.current + drift.current;
+    topPad.current = pad;
+    // Negative drift (rows above turned out taller than estimated) pulls the rows up until normalised.
+    el.style.paddingTop = `${Math.max(0, pad)}px`;
+    el.style.marginTop = pad < 0 ? `${pad}px` : "";
+  };
+  const estAboveRef = useRef(estAbove);
+  estAboveRef.current = estAbove;
+
+  /** Put the padding back to its estimate; move scrollTop by the same amount (idle only). */
+  const normalize = () => {
+    const sc = scroller.current;
+    if (!sc || Math.abs(drift.current) < 0.5) return;
+    const d = drift.current;
+    drift.current = 0;
+    applyPad();
+    if (!follow.current) setScrollTop(sc.scrollTop - d);
+  };
+
+  const keyEl = (key: string) => vrows.current?.querySelector<HTMLElement>(`:scope > [data-key="${cssEscape(key)}"]`) ?? null;
 
   const correct = () => {
     const sc = scroller.current;
     const ct = content.current;
     if (!sc || !ct || !sc.clientHeight) return;
+    applyPad();
     if (!positioned.current) {
       positioned.current = true;
       const saved = app.ui.anchors.get(store.convId);
-      dlog("[transcript] initial", JSON.stringify(saved), ct.children.length, sc.scrollHeight, sc.clientHeight);
+      dlog("[transcript] initial", JSON.stringify(saved), rows.length, sc.scrollHeight, sc.clientHeight);
       if (saved && !saved.bottom && !saved.key.startsWith("__") && saved.key !== "instructions") {
-        const el = ct.querySelector<HTMLElement>(`[data-key="${cssEscape(saved.key)}"]`);
+        const el = keyEl(saved.key);
         if (el) {
           follow.current = false;
           const delta = el.getBoundingClientRect().top - sc.getBoundingClientRect().top - saved.offset;
           setScrollTop(sc.scrollTop + delta);
           anchor.current = { key: saved.key, offset: saved.offset };
+          setPlaced(true);
+          return;
+        }
+      }
+      if (openedUnread.current && !saved) {
+        const key = latestResponseStart(rows);
+        const el = key ? keyEl(key) : null;
+        if (el && sc.scrollHeight - el.offsetTop > sc.clientHeight) {
+          follow.current = false;
+          setScrollTop(el.offsetTop - 8);
+          anchor.current = { key: key!, offset: 8 };
           setPlaced(true);
           return;
         }
@@ -188,39 +268,124 @@ export function Transcript({ store }: { store: TranscriptStore }) {
       return;
     }
     if (follow.current) {
+      if (drift.current) { drift.current = 0; applyPad(); }
       const max = sc.scrollHeight - sc.clientHeight;
       if (Math.abs(sc.scrollTop - max) > 0.5) setScrollTop(max);
       return;
     }
     const a = anchor.current;
     if (!a) return;
-    const el = ct.querySelector<HTMLElement>(`[data-key="${cssEscape(a.key)}"]`);
+    const el = keyEl(a.key);
     if (!el) return;
     const delta = el.getBoundingClientRect().top - sc.getBoundingClientRect().top - a.offset;
-    if (Math.abs(delta) > 0.5) setScrollTop(sc.scrollTop + delta);
-    // Still near the top after a page landed: keep paging without waiting for a scroll event.
-    if (sc.scrollTop < sc.clientHeight * 1.5) app.loadOlder(store.convId);
+    if (Math.abs(delta) > 0.5) {
+      // Absorb the shift in the padding above the rows: no scrollTop write, momentum survives.
+      drift.current -= delta;
+      applyPad();
+      const rest = el.getBoundingClientRect().top - sc.getBoundingClientRect().top - a.offset;
+      // Clamped at the very top (nothing above to absorb into): fall back to scrolling.
+      if (Math.abs(rest) > 0.5) setScrollTop(sc.scrollTop + rest);
+    }
+    if (!scrolling()) normalize();
+  };
+
+  /** Grow/shrink the mounted window around the viewport. */
+  const updateWindow = () => {
+    const sc = scroller.current;
+    const box = vrows.current;
+    if (!sc || !box || !positioned.current) return;
+    const [curLo, curHi] = resolveWin(winRef.current);
+    // The virtual rows come first in the box (then the live row and queued shadows). Offsets are
+    // in scroll-content coordinates (.transcript is the offsetParent).
+    const all = rowEls();
+    const kids = all.slice(0, curHi - curLo);
+    const vh = sc.clientHeight;
+    const viewTop = sc.scrollTop;
+    const viewBot = viewTop + vh;
+    let nLo = curLo, nHi = curHi;
+    const first = kids[0], last = all[all.length - 1];
+    const firstTop = first ? first.offsetTop : box.offsetTop;
+    const lastBot = last ? last.offsetTop + last.offsetHeight : box.offsetTop;
+    // Grow above.
+    if (curLo > 0 && firstTop > viewTop - vh * MOUNT_AHEAD) {
+      let need = firstTop - (viewTop - vh * (MOUNT_AHEAD + 0.5));
+      while (nLo > 0 && need > 0) { nLo -= 1; need -= est(nLo); }
+    }
+    // Grow below.
+    if (curHi < rows.length && lastBot < viewBot + vh * MOUNT_AHEAD) {
+      let need = viewBot + vh * (MOUNT_AHEAD + 0.5) - lastBot;
+      while (nHi < rows.length && need > 0) { need -= est(nHi); nHi += 1; }
+    }
+    // Shrink above: drop rows whose bottom is far above the viewport (exact heights recorded).
+    if (nLo === curLo) {
+      let i = 0;
+      while (i < kids.length - 1 && kids[i]!.offsetTop + kids[i]!.offsetHeight < viewTop - vh * UNMOUNT_BEYOND) {
+        heights.current.set(kids[i]!.dataset.key!, kids[i]!.offsetHeight);
+        i += 1;
+      }
+      if (i > 0) nLo = curLo + i;
+    }
+    // Shrink below (never while following the tail).
+    if (nHi === curHi && !follow.current) {
+      let j = kids.length - 1;
+      let dropped = 0;
+      while (j > 0 && kids[j]!.offsetTop > viewBot + vh * UNMOUNT_BEYOND) {
+        heights.current.set(kids[j]!.dataset.key!, kids[j]!.offsetHeight);
+        j -= 1;
+        dropped += 1;
+      }
+      if (dropped) nHi = curHi - dropped;
+    }
+    if (follow.current) nHi = rows.length;
+    if (nLo === curLo && nHi === curHi) return;
+    // Anchor on what is visible now; correct() keeps it in place after the render.
+    if (!follow.current) captureAnchor();
+    const next: Win = { lo: rows[Math.max(0, nLo)]?.msg.key ?? null, hi: nHi >= rows.length ? null : rows[nHi]!.msg.key };
+    winRef.current = next;
+    setWin(next);
   };
 
   useLayoutEffect(() => {
     const t0 = performance.now();
+    // Pin a provisional (tail) window to a key once rows exist, so later appends/prepends don't move it.
+    if (winRef.current.lo === null && rows.length) {
+      const w = { ...winRef.current, lo: rows[lo]!.msg.key };
+      winRef.current = w;
+      setWin(w);
+    }
     correct();
+    updateWindow();
+    observeToolOutputs();
     const ms = performance.now() - t0;
     if (ms > 8) dlog(`[transcript] layout+correct ${ms.toFixed(1)} ms`);
   });
   if (DEBUG) {
-    (window as unknown as { __transcript?: unknown }).__transcript = { follow, anchor, positioned, programmatic, lastScrollAt };
+    (window as unknown as { __transcript?: unknown }).__transcript = { follow, anchor, positioned, lastScrollAt, drift, win: winRef, heights, reveal: (k: string) => revealRef.current(k), openFileLink: (t: string) => openFileLink(app, store.convId, t) };
   }
 
   useEffect(() => {
     const sc = scroller.current;
     const ct = content.current;
     if (!sc || !ct) return;
-    const ro = new ResizeObserver(() => correct());
+    const ro = new ResizeObserver(() => { correct(); updateWindow(); });
     ro.observe(ct);
     ro.observe(sc);
     return () => ro.disconnect();
   }, []);
+
+  // Normalise drift once scrolling settles.
+  const idleTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const scheduleIdle = () => {
+    if (idleTimer.current) clearTimeout(idleTimer.current);
+    idleTimer.current = setTimeout(() => {
+      idleTimer.current = null;
+      if (scrolling()) { scheduleIdle(); return; }
+      normalize();
+      updateWindow();
+      maybeLoadOlder();
+    }, IDLE_MS + 20);
+  };
+  useEffect(() => app.ui.touching.subscribe((t) => { if (!t) scheduleIdle(); }), []);
 
   // Save where the reader is when leaving (and periodically).
   const saveTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
@@ -229,14 +394,25 @@ export function Transcript({ store }: { store: TranscriptStore }) {
     app.ui.setAnchor(store.convId, follow.current || !anchor.current ? { bottom: true } : { key: anchor.current.key, offset: anchor.current.offset });
   };
   useEffect(() => () => saveAnchor(), []);
+  // Paging away from the chat saves the position too (pages stay mounted).
+  useEffect(() => app.ui.page.subscribe((p) => { if (p !== "chat") saveAnchor(); }), []);
+
+  const maybeLoadOlder = () => {
+    const sc = scroller.current;
+    if (!sc) return;
+    const [curLo] = resolveWin(winRef.current);
+    if (curLo === 0 && sc.scrollTop < Math.max(0, topPad.current) + sc.clientHeight * 1.5) app.loadOlder(store.convId);
+  };
 
   const onScroll = () => {
     const sc = scroller.current;
     if (!sc) return;
     const top = sc.scrollTop;
     const dist = sc.scrollHeight - sc.clientHeight - top;
-    // Our own scrollTop writes (incl. clamped ones) never change follow/anchor state.
-    const ours = programmatic.current > 0 || (lastSetTop.current !== null && Math.abs(top - lastSetTop.current) < 1.5 && !app.ui.touching.peek());
+    // Our own scrollTop writes (incl. clamped ones) never change follow/anchor state. A scroll event
+    // is ours only if it reports exactly the last value we wrote and no finger is down — never a
+    // time window (a frame-count window swallowed real user scrolls on slow frames).
+    const ours = lastSetTop.current !== null && Math.abs(top - lastSetTop.current) < 1.5 && !app.ui.touching.peek();
     if (!ours) lastSetTop.current = null;
     if (!ours) {
       lastScrollAt.current = Date.now();
@@ -245,11 +421,13 @@ export function Transcript({ store }: { store: TranscriptStore }) {
       captureAnchor();
       if (saveTimer.current) clearTimeout(saveTimer.current);
       saveTimer.current = setTimeout(saveAnchor, 400);
+      scheduleIdle();
     }
     lastTop.current = top;
     const showJump = dist > JUMP_THRESHOLD;
     if (showJump !== jump) setJump(showJump);
-    if (top < sc.clientHeight * 1.5) app.loadOlder(store.convId);
+    updateWindow();
+    maybeLoadOlder();
   };
 
   const jumpToLatest = () => {
@@ -260,55 +438,151 @@ export function Transcript({ store }: { store: TranscriptStore }) {
     sc.style.overflowY = "hidden";
     follow.current = true;
     anchor.current = null;
+    drift.current = 0;
+    const w = tailWin();
+    winRef.current = w;
+    setWin(w);
     requestAnimationFrame(() => {
       sc.style.overflowY = "";
+      applyPad();
       setScrollTop(sc.scrollHeight);
       setJump(false);
       saveAnchor();
     });
   };
 
-  const onClick = (e: MouseEvent) => {
-    const target = e.target as HTMLElement;
-    const link = target.closest<HTMLElement>("[data-href]");
-    if (link) {
-      e.preventDefault();
-      app.openExternal(link.dataset.href!);
-      return;
+  /** Scroll a message to the top of the viewport and pause following (Find in chat, PAR-331). */
+  const reveal = (key: string) => {
+    const idx = indexByKey.get(key);
+    if (idx === undefined) return false;
+    follow.current = false;
+    drift.current = 0;
+    const w = windowAround(idx);
+    winRef.current = w;
+    anchor.current = { key, offset: 8 };
+    setWin(w);
+    forceRender((n) => n + 1);
+    requestAnimationFrame(() => {
+      const el = keyEl(key);
+      const sc = scroller.current;
+      if (!el || !sc) return;
+      setScrollTop(sc.scrollTop + el.getBoundingClientRect().top - sc.getBoundingClientRect().top - 8);
+      captureAnchor();
+      saveAnchor();
+      el.classList.add("flash");
+      setTimeout(() => el.classList.remove("flash"), 1200);
+    });
+    return true;
+  };
+  const revealRef = useRef(reveal);
+  revealRef.current = reveal;
+  useEffect(() => registerTranscriptControl(store.convId, { reveal: (k) => revealRef.current(k) }), [store.convId]);
+
+  useEffect(() => { void loadDisclosures(app.persist); }, []);
+
+  // Starting a text selection pauses tail-follow (PAR-141).
+  useEffect(() => {
+    const onSel = () => {
+      const sel = getSelection();
+      const sc = scroller.current;
+      if (!sel || sel.isCollapsed || !sc || !sel.anchorNode || !sc.contains(sel.anchorNode)) return;
+      if (follow.current) { follow.current = false; captureAnchor(); }
+    };
+    document.addEventListener("selectionchange", onSel);
+    return () => document.removeEventListener("selectionchange", onSel);
+  }, []);
+
+  // Tool outputs within ±1 viewport are prefetched (PAR-101).
+  const io = useRef<IntersectionObserver | null>(null);
+  const observed = useRef(new Set<Element>());
+  const pendingIds = useRef(new Set<string>());
+  const flushTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const observeToolOutputs = () => {
+    const sc = scroller.current;
+    const box = vrows.current;
+    if (!sc || !box || typeof IntersectionObserver === "undefined") return;
+    io.current ??= new IntersectionObserver((entries) => {
+      for (const e of entries) {
+        if (!e.isIntersecting) continue;
+        const id = (e.target as HTMLElement).dataset.toolId;
+        io.current!.unobserve(e.target);
+        observed.current.delete(e.target);
+        if (id) pendingIds.current.add(id);
+      }
+      if (pendingIds.current.size && !flushTimer.current) {
+        flushTimer.current = setTimeout(() => {
+          flushTimer.current = null;
+          const ids = [...pendingIds.current];
+          pendingIds.current.clear();
+          app.loadToolOutputs(store.convId, ids);
+        }, 120);
+      }
+    }, { root: sc, rootMargin: "100% 0px 100% 0px" });
+    for (const el of observed.current) if (!el.isConnected || !(el as HTMLElement).dataset.toolId) { io.current.unobserve(el); observed.current.delete(el); }
+    for (const el of box.querySelectorAll("[data-tool-id]")) {
+      if (observed.current.has(el)) continue;
+      observed.current.add(el);
+      io.current.observe(el);
     }
-    const copy = target.closest<HTMLElement>("[data-copy]");
-    if (copy) {
-      const code = copy.closest(".code-block")?.querySelector("pre")?.textContent ?? "";
-      app.copy(code);
-      return;
-    }
-    // Tapping the transcript background dismisses the keyboard.
-    if (!target.closest("button, a, input, textarea, .selectable") && document.activeElement instanceof HTMLTextAreaElement) {
-      document.activeElement.blur();
-    }
+  };
+  useEffect(() => () => { io.current?.disconnect(); if (flushTimer.current) clearTimeout(flushTimer.current); if (idleTimer.current) clearTimeout(idleTimer.current); }, []);
+
+  // Dragging the transcript down into the keyboard dismisses it (PAR-172).
+  const dragY = useRef<number | null>(null);
+  const onTouchStart = (e: TouchEvent) => { dragY.current = e.touches[0]?.clientY ?? null; };
+  const onTouchMove = (e: TouchEvent) => {
+    const y = e.touches[0]?.clientY;
+    const kb = app.ui.keyboard.peek();
+    if (y === undefined || dragY.current === null || !kb.visible || !(document.activeElement instanceof HTMLTextAreaElement)) return;
+    if (y > dragY.current + 24 && y > innerHeight - kb.height - 24) (document.activeElement as HTMLElement).blur();
   };
 
   const hasOlder = state.window.hasOlder && state.loaded;
+  const loading = store.loading.value;
+  const visibleRows = rows.slice(lo, hi);
   return (
     <div class="transcript-wrap">
-      <div class={`transcript${placed ? " placed" : ""}`} ref={scroller} onScroll={onScroll} onClick={onClick}>
+      <div
+        class={`transcript${placed ? " placed" : ""}`}
+        ref={scroller}
+        onScroll={onScroll}
+        onClick={(e) => onTranscriptClick(e, app, store)}
+        onCopy={(e) => onTranscriptCopy(e as ClipboardEvent)}
+        onTouchStart={onTouchStart}
+        onTouchMove={onTouchMove}
+        aria-hidden={!placed}
+        aria-label="Conversation transcript"
+      >
         <div class="transcript-content" ref={content}>
           <div class="history-edge" data-key="__edge">
-            {loadingOlder ? <span class="edge-loading"><span class="spinner" /><span class="meta">Loading earlier…</span></span> : olderError ? (
-              <button class="text-btn small" onClick={() => app.loadOlder(store.convId)}>Earlier history failed · Retry</button>
+            {lo > 0 ? null : loadingOlder ? (
+              <span class="edge-loading meta"><span class="spinner" /> Loading earlier…</span>
+            ) : olderError ? (
+              <button class="text-btn small" onClick={() => app.loadOlder(store.convId)}>Earlier history timed out. Retry loading.</button>
             ) : hasOlder ? <span class="meta">·</span> : state.loaded && rows.length ? <span class="meta edge-label">Beginning of conversation</span> : null}
           </div>
-          {rows.map((r) => <MessageRow key={r.msg.key} msg={r.msg} store={store} meta={r.meta} />)}
-          {pending && <MessageRow key={pending.key} msg={pendingAsMsg(pending)} store={store} meta={pendingMeta} live />}
-          {orderQueued(queued).map((q) => <QueuedRow key={`q:${q.id}`} q={q} />)}
+          <div class="vrows" ref={vrows}>
+            {visibleRows.map((r) => <MessageRow key={r.msg.key} msg={r.msg} store={store} meta={r.meta} />)}
+            {atEnd && pending && <MessageRow key={pending.key} msg={pendingAsMsg(pending)} store={store} meta={pendingMeta} live />}
+            {atEnd && orderQueued(queued).map((q) => <QueuedRow key={`q:${q.id}`} q={q} />)}
+          </div>
+          {!atEnd && <div class="vspacer" data-key="__below" style={{ height: `${Math.round(estBelow)}px` }} />}
           <TranscriptStatus store={store} empty={!rows.length && !pending} />
         </div>
       </div>
-      <button class={`jump-latest${jump ? " shown" : ""}`} aria-label="Jump to latest" onClick={jumpToLatest} tabIndex={jump ? 0 : -1}>
+      <button class={`jump-latest${jump && !(loading && !state.loaded) && !loadingOlder ? " shown" : ""}`} aria-label="Jump to latest message" aria-hidden={!jump} onClick={jumpToLatest} tabIndex={jump ? 0 : -1}>
         <IconArrowDown />
       </button>
     </div>
   );
+}
+
+/** Key of the first row of the latest final response (the assistant run after the last user message). */
+function latestResponseStart(rows: readonly Row[]): string | null {
+  let i = rows.length - 1;
+  while (i >= 0 && rows[i]!.msg.kind !== "user") i -= 1;
+  for (let j = i + 1; j < rows.length; j++) if (rows[j]!.msg.kind === "assistant") return rows[j]!.msg.key;
+  return null;
 }
 
 function TranscriptStatus({ store, empty }: { store: TranscriptStore; empty: boolean }) {
@@ -317,21 +591,15 @@ function TranscriptStatus({ store, empty }: { store: TranscriptStore; empty: boo
   const error = store.loadError.value;
   if (error) {
     return (
-      <div class="transcript-status" data-key="__status">
+      <div class="transcript-status" data-key="__status" role="alert">
         <span class="error-text">{error}</span>
         <button class="text-btn small" onClick={() => app.requestLoad(store.convId)}>Retry</button>
       </div>
     );
   }
   if (empty && loading) return <div class="transcript-status" data-key="__status"><span class="spinner" /><span class="meta">Loading conversation…</span></div>;
-  if (empty && store.state.value!.loaded) return <div class="transcript-status" data-key="__status"><span class="meta">No messages yet</span></div>;
+  if (empty && store.state.value!.loaded) return <div class="transcript-status" data-key="__status"><span class="meta">No messages</span></div>;
   return <div class="transcript-end" data-key="__end" />;
-}
-
-function isPrepend(prev: readonly Msg[], next: readonly Msg[]): boolean {
-  if (next.length <= prev.length || !prev.length) return false;
-  const firstKey = (l: readonly Msg[]) => l.find((m) => m.kind !== "instructions")?.key;
-  return prev[prev.length - 1]!.key === next[next.length - 1]!.key && firstKey(prev) !== firstKey(next);
 }
 
 function cssEscape(s: string): string {

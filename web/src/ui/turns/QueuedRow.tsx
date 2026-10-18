@@ -6,6 +6,7 @@
 import type { QueuedMessageInfo } from "../../daemon/types";
 import { splitEnvelopes } from "../../state/attachments";
 import { queueLabel } from "../../state/queue-ops";
+import { orderQueued, queueLabel as tuiQueueLabel } from "../chat/queue-labels";
 import type { App } from "../../state/app";
 import { ImageStrip } from "../chat/blocks";
 import { useApp } from "../context";
@@ -15,11 +16,8 @@ import { IconMoveDown, IconMoveUp, IconPencil, IconRewind } from "../media/icons
 import { openQueueEditor } from "./QueueEditorSheet";
 import "./turns.css";
 
-/** Display order: next-turn, then message-end, then idle-queue entries; daemon (FIFO) order within each. */
-export function orderQueued(q: readonly QueuedMessageInfo[]): QueuedMessageInfo[] {
-  const rank = (m: QueuedMessageInfo) => (m.source === "global-idle" ? 2 : m.timing === "next-turn" ? 0 : 1);
-  return q.map((m, i) => ({ m, i })).sort((a, b) => rank(a.m) - rank(b.m) || a.i - b.i).map((x) => x.m);
-}
+/** Display order and labels follow the TUI (ui/chat/queue-labels.ts, PAR-143). */
+export { orderQueued };
 
 /** Neighbours an entry can swap with (the daemon's move_queued_message FIFO). */
 function moveBounds(app: App, q: QueuedMessageInfo): { up: boolean; down: boolean } {
@@ -69,7 +67,7 @@ export function QueuedRow({ q }: { q: QueuedMessageInfo }) {
       {q.images?.length ? <ImageStrip images={q.images} convId={q.convId} /> : null}
       <div class={`queued-label meta${error ? " error-text" : ""}`}>
         {(optimistic || removing) && <span class="spinner queued-spin" />}
-        {removing ? "Removing…" : error ? error : `queued · ${queueLabel(q)}${q.command ? ` · ${q.command.name}` : ""}`}
+        {removing ? "Removing…" : error ? error : `${tuiQueueLabel(q, app.sidebar.conversations.value.get(q.convId)?.provider)}${q.command ? ` · ${q.command.name}` : ""}`}
       </div>
     </div>
   );
