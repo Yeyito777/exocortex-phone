@@ -80,6 +80,12 @@ final class Storage: @unchecked Sendable {
         return keys.sorted()
     }
 
+    // MARK: Synchronous API (launch-time native work, e.g. LegacyMigration)
+
+    func getNow(_ key: String) -> String? { queue.sync { readSync(key) } }
+    func setNow(_ key: String, _ value: String) throws { try queue.sync { try writeSync(key, value) } }
+    func keysNow(prefix: String) -> [String] { queue.sync { keysSync(prefix: prefix) } }
+
     // MARK: Bridge API
 
     func get(_ key: String) async throws -> String? {

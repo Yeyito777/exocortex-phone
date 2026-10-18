@@ -142,6 +142,19 @@ export class VoiceStore {
     this.saved.value = out;
   }
 
+  /**
+   * Make an existing native recording a draft's saved recording (old-app
+   * import). True if it is (now) that draft's saved recording; false when the
+   * draft already holds another one or is recording.
+   */
+  adopt(draftId: string, recording: Recording): boolean {
+    const cur = this.saved.peek().get(draftId);
+    if (cur) return cur.segments.some((s) => s.recordingId === recording.recordingId);
+    if (this.live.peek()?.draftId === draftId) return false;
+    this.writeSaved(draftId, { v: 1, draftId, segments: [recording], updatedAt: recording.createdAt });
+    return true;
+  }
+
   private key(draftId: string): string {
     return `voice/${keySegment(draftId)}`;
   }

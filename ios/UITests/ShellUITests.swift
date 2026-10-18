@@ -242,6 +242,62 @@ final class ShellUITests: XCTestCase {
         Thread.sleep(forTimeInterval: 0.5)
     }
 
+    /// Migration test helper (not part of the regular suite): drives the OLD
+    /// native app, installed under the same bundle id, to leave user data
+    /// behind. Steps come from `OLD_APP_STEPS` (space separated):
+    /// `dump`, `tap:<label>`, `type:<text with _ for spaces>`, `wait:<s>`, `shot:<name>`, `back`.
+    func testOldAppScript() throws {
+        let steps = (ProcessInfo.processInfo.environment["OLD_APP_STEPS"] ?? "dump").split(separator: " ").map(String.init)
+        app.launch()
+        Thread.sleep(forTimeInterval: 4)
+        for step in steps {
+            let (verb, arg) = step.firstIndex(of: ":").map { (String(step[..<$0]), String(step[step.index(after: $0)...]).replacingOccurrences(of: "_", with: " ")) } ?? (step, "")
+            switch verb {
+            case "dump": print(app.debugDescription)
+            case "tap":
+                let width = app.frame.width
+                let query = app.descendants(matching: .any).matching(NSPredicate(format: "label == %@ OR identifier == %@", arg, arg))
+                XCTAssertTrue(query.firstMatch.waitForExistence(timeout: 8), "no element \(arg)")
+                let element = query.allElementsBoundByIndex.first { $0.frame.minX >= 0 && $0.frame.minX < width } ?? query.firstMatch
+                element.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)).tap()
+            case "tapcontains":
+                let element = app.descendants(matching: .any).matching(NSPredicate(format: "label CONTAINS %@", arg)).firstMatch
+                XCTAssertTrue(element.waitForExistence(timeout: 8), "no element containing \(arg)")
+                element.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)).tap()
+            case "type":
+                // The on-screen composer (other pages keep theirs offscreen).
+                let width = app.frame.width
+                let field = app.textViews.matching(identifier: "chat-composer-input").allElementsBoundByIndex
+                    .first { $0.frame.minX >= 0 && $0.frame.minX < width } ?? app.textViews.firstMatch
+                XCTAssertTrue(field.waitForExistence(timeout: 8), "no text input")
+                field.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)).tap()
+                Thread.sleep(forTimeInterval: 0.8)
+                app.typeText(arg)
+            case "image":
+                let photo = app.images.firstMatch
+                XCTAssertTrue(photo.waitForExistence(timeout: 10), "no photos in the picker")
+                photo.tap()
+                Thread.sleep(forTimeInterval: 1)
+                for label in ["Add", "Done"] where app.buttons[label].exists { app.buttons[label].tap(); break }
+            case "tapxy":
+                let xy = arg.split(separator: ",").compactMap { Double($0) }
+                app.coordinate(withNormalizedOffset: CGVector(dx: xy[0], dy: xy[1])).tap()
+            case "swiperight": app.swipeRight()
+            case "tapif":
+                let element = app.descendants(matching: .any).matching(NSPredicate(format: "label == %@", arg)).firstMatch
+                if element.waitForExistence(timeout: 3) { element.tap() }
+            case "wait": Thread.sleep(forTimeInterval: Double(arg) ?? 1)
+            case "shot": attach(arg)
+            case "back": app.navigationBars.buttons.firstMatch.tap()
+            case "allow":
+                let springboard = XCUIApplication(bundleIdentifier: "com.apple.springboard")
+                if springboard.buttons["Allow"].waitForExistence(timeout: 4) { springboard.buttons["Allow"].tap() }
+            default: XCTFail("unknown step \(step)")
+            }
+            Thread.sleep(forTimeInterval: 0.6)
+        }
+    }
+
     private func open(_ url: String) {
         XCUIDevice.shared.system.open(URL(string: url)!)
         let springboard = XCUIApplication(bundleIdentifier: "com.apple.springboard")

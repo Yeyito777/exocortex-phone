@@ -132,6 +132,18 @@ timeout, crash, skipped release, JS error and batched warn/error log is POSTed
 to `/v1/report` in batches of ≤ 100 (queued on disk while offline). Old bundles and unreferenced
 objects are garbage-collected.
 
+## Migration from the previous native app
+
+`Shell/App/LegacyMigration.swift` runs once, before the first page load (or on
+first unlock if launched while locked). It copies the old app's protected
+drafts file, theme / completion-notification defaults and preserved voice
+recordings (header-repaired copies, mapped back to their chat via the old
+sha256(chat id) file names) into `legacy/old-app/*` storage keys and
+`audio.list`; `web/src/state/legacy-import.ts` merges them (never replacing
+newer text), flushes, reads back, and removes the keys; the shell deletes the
+originals on a later run once the keys are gone. Progress lives in
+`Application Support/legacy-migration.json`.
+
 ## Adding a bridge method (additively)
 
 1. Pick a new name; never change an existing method's meaning

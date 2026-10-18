@@ -22,6 +22,7 @@ import { AttachmentStore, ATTACH_ERRORS, MAX_MESSAGE_BYTES, resolveText, submiss
 import { DaemonInfoStore, type DaemonInfoSnapshot } from "./daemon-info";
 import { DraftStore, newDraftId } from "./drafts";
 import { ImageStore } from "./images";
+import { importLegacy } from "./legacy-import";
 import { Persist } from "./persist";
 import { QueueOps } from "./queue-ops";
 import { SettingsStore } from "./settings";
@@ -212,8 +213,8 @@ export class App {
     );
     void this.bridge.call("ssh.status").then((s) => { this.ssh.value = s; }, () => {});
     void this.bridge.call("identity.get").then((id) => { this.identity.value = id; }, () => {});
-    void this.generation.load().catch(() => {});
-    void this.drafts.load().then(() => {
+    const generationLoaded = this.generation.load().catch(() => {});
+    const draftsLoaded = this.drafts.load().then(() => {
       if (this.drafts.loadState.peek() === "failed") this.ui.toast("Saved drafts could not be read. Retry in Settings when this iPhone is unlocked.", "warning", 6000);
     });
     if (typeof window !== "undefined") {
@@ -221,8 +222,11 @@ export class App {
       window.addEventListener("pagehide", onHide);
       this.disposers.push(() => window.removeEventListener("pagehide", onHide));
     }
-    void this.attachments.load();
-    void this.voice.load();
+    // The old native app's data, once every store it merges into has loaded.
+    void Promise.allSettled([generationLoaded, draftsLoaded, this.attachments.load(), this.voice.load()]).then(() => {
+      this.legacyReady = true;
+      this.importLegacy();
+    });
     this.client.start();
     this.updates.start();
     this.ops.start();
@@ -247,9 +251,21 @@ export class App {
     this.ops.onAppState(state);
     if (state === "background") void this.flush();
     if (state === "active") {
+      this.importLegacy(); // the shell defers its copy while the device is locked
       const id = this.ui.openConvId.value;
       if (id && this.ui.page.value === "chat") this.bridge.send("notifications.remove", { threadId: id });
     }
+  }
+
+  private legacyReady = false;
+  private legacyRun: Promise<void> | null = null;
+
+  /** Import the old native app's data if the shell left any (state/legacy-import.ts). */
+  private importLegacy(): void {
+    if (!this.legacyReady || this.legacyRun) return;
+    this.legacyRun = importLegacy(this)
+      .catch((e: unknown) => this.bridge.send("shell.log", { level: "warn", message: `legacy import failed: ${String(e)}` }))
+      .finally(() => { this.legacyRun = null; });
   }
 
   /** Persist everything scheduled (drafts, ui, caches). */

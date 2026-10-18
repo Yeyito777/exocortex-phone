@@ -67,6 +67,7 @@ final class Shell {
         notifications = Notifications(events: events)
         audio = AudioRecorder(events: events, appSupport: appSupport)
         bridge = Bridge(shell: self)
+        migrateLegacyData()
 
         updater.reloadPage = { [weak self] in self?.reloadPage() }
         notifications.onTap = { [weak self] tap in self?.notificationTapped(tap) }
@@ -77,6 +78,26 @@ final class Shell {
         media.presenter = { [weak self] in self?.viewController }
         startEnvironmentMonitors()
         ssh.connect()
+    }
+
+    /// Old-app data hand-over (LegacyMigration) before the page loads. The old
+    /// files are complete-protected, so a launch while locked waits for unlock;
+    /// the web app also checks for imports when it becomes active.
+    private func migrateLegacyData() {
+        if UIApplication.shared.isProtectedDataAvailable {
+            LegacyMigration.run(storage: storage)
+            return
+        }
+        var token: NSObjectProtocol?
+        token = NotificationCenter.default.addObserver(
+            forName: UIApplication.protectedDataDidBecomeAvailableNotification, object: nil, queue: .main
+        ) { [weak self] _ in
+            if let token { NotificationCenter.default.removeObserver(token) }
+            MainActor.assumeIsolated {
+                guard let self else { return }
+                LegacyMigration.run(storage: self.storage)
+            }
+        }
     }
 
     // MARK: Page

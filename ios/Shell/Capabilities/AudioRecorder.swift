@@ -30,9 +30,15 @@ final class AudioRecorder: NSObject, AVAudioPlayerDelegate {
     /// Keeps the screen awake while recording.
     var setRecordingAwake: (Bool) -> Void = { _ in }
 
+    /// Not "recordings": the old app's `Recordings/` must stay a distinct
+    /// directory on case-insensitive file systems (simulator) for migration.
+    nonisolated static func directory(appSupport: URL) -> URL {
+        appSupport.appendingPathComponent("VoiceRecordings", isDirectory: true)
+    }
+
     init(events: EventHub, appSupport: URL) {
         self.events = events
-        dir = appSupport.appendingPathComponent("recordings", isDirectory: true)
+        dir = Self.directory(appSupport: appSupport)
         super.init()
         try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true, attributes: [
             .protectionKey: FileProtectionType.completeUntilFirstUserAuthentication,
