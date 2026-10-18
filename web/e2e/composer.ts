@@ -235,12 +235,12 @@ await check("/help opens the full reader; /model lists providers", async () => {
   await keyboard(336);
   await setText("/help");
   await p.locator(".cbtn.send").tap();
-  await p.waitForSelector(".ops-reader-text", { timeout: 3000 });
+  await p.waitForSelector(".reader-text", { timeout: 3000 });
   await p.waitForTimeout(600);
-  const t = await p.locator(".ops-reader-text").textContent();
+  const t = await p.locator(".reader-text").textContent();
   assert(t?.includes("PHONE COMMANDS") && t.includes("/consider"), "help content");
   await shot("10-help-reader");
-  await p.locator(".overlay-backdrop").click({ position: { x: 10, y: 10 } });
+  await p.locator(".reader-btn.primary").tap();
   await p.waitForTimeout(400);
   return `${t!.split("\n").length} lines`;
 });
@@ -393,7 +393,7 @@ if (args.has("--live")) {
       .catch(async () => { throw new Error(`rename: ${await appEval<string>(p, `return JSON.stringify({ t: app.sidebar.conversations.value.get(${JSON.stringify(convId)})?.title, e: app.composer.error(${JSON.stringify(convId)}), d: app.drafts.get(${JSON.stringify(convId)}) });`)}`); });
     await setText("/system");
     await p.locator(".cbtn.send").tap();
-    await p.waitForSelector(".ops-reader-text", { timeout: 10000 });
+    await p.waitForSelector(".reader-text", { timeout: 10000 });
     await shot("22-live-system");
     await p.locator(".overlay-backdrop").click({ position: { x: 10, y: 10 } });
     await p.waitForTimeout(400);
