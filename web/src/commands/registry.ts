@@ -38,6 +38,12 @@ export interface SlashCommand {
   args?: string;
   /** Full usage, e.g. "/rename [title]" (hint footer, /help). */
   usage?: string;
+  /**
+   * What each argument position completes, named in the picker header
+   * ("provider", "model"); a function gets the argument words typed so far.
+   * Without it, plain `<name>`/`[name]` tokens of `usage` are used.
+   */
+  argNames?: readonly string[] | ((words: readonly string[]) => string | undefined);
   /** First-level argument choices. */
   choices?: CompletionItem[];
   /** Nested argument choices keyed by "/name arg …" (may include "/name"). */
@@ -70,6 +76,7 @@ export function registerCommand(cmd: SlashCommand, opts: { fallback?: boolean } 
       ? {
         ...cmd,
         usage: cmd.usage ?? prev.usage,
+        argNames: cmd.argNames ?? prev.argNames,
         choices: cmd.choices ?? prev.choices,
         getArgs: cmd.getArgs ?? prev.getArgs,
         rank: cmd.rank ?? prev.rank,
@@ -89,6 +96,15 @@ export function listCommands(): readonly SlashCommand[] {
 export function getCommand(name: string): SlashCommand | undefined {
   const n = name.startsWith("/") ? name.slice(1) : name;
   return COMMANDS.find((c) => c.name === n);
+}
+
+/** The argument completed after `words` (the complete argument words already typed), if it has a name. */
+export function argumentName(cmd: SlashCommand, words: readonly string[]): string | undefined {
+  const names = cmd.argNames;
+  if (typeof names === "function") return names(words);
+  if (names) return names[words.length];
+  const tokens = cmd.usage?.split(" · ")[0]!.trim().split(/\s+/).slice(1) ?? [];
+  return /^[<[]([\w-]+)[\]>]$/.exec(tokens[words.length] ?? "")?.[1];
 }
 
 /** Commands sorted for the picker: by rank, then registration order. */

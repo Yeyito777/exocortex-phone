@@ -186,7 +186,7 @@ await check("voice: too short is kept with Retry/Discard; swipe away suspends sa
   await p.locator(".cbtn.mic").click();
   const blocked = await p.locator(".composer-error-text").textContent();
   assert(blocked === "Retry or discard the saved recording before recording another.", `blocked: ${blocked}`);
-  await p.locator(".chip-btn", { hasText: "Discard recording" }).click();
+  await p.locator(".saved-voice .btn", { hasText: "Discard recording" }).click();
   await p.waitForSelector(".saved-voice", { state: "detached" });
   // Recording, then leave the chat page: kept as a saved recording.
   await p.locator(".cbtn.mic").click();
@@ -217,7 +217,7 @@ if (args.has("--transcribe")) {
     await p.reload();
     await p.waitForFunction(() => (window as any).__exoApp?.client.status.value === "ready", null, { timeout: 30000 });
     await p.waitForSelector(".saved-voice", { timeout: 10000 });
-    await p.locator(".chip-btn", { hasText: "Retry voice" }).click();
+    await p.locator(".saved-voice .btn", { hasText: "Retry voice" }).click();
     await p.waitForSelector(".voice-strip.phase-transcribing", { timeout: 5000 });
     await shot("08-transcribing");
     await p.waitForSelector(".voice-strip", { state: "detached", timeout: 95000 });
@@ -310,7 +310,7 @@ if (args.has("--live")) {
     await p.locator(".sheet-textarea").fill("queued alpha (edited)");
     await p.locator(".seg", { hasText: "Message end" }).click();
     await themed("13-queue-editor");
-    await p.locator(".sheet-btn.primary").click();
+    await p.locator(".overlay.shown .btn.primary").click();
     await p.waitForFunction(() => [...document.querySelectorAll(".row-user.queued .bubble-text")].some((e) => e.textContent === "queued alpha (edited)"), null, { timeout: 25000 });
     await p.waitForTimeout(400);
     // Move beta earlier.
@@ -358,7 +358,7 @@ if (args.has("--live")) {
     const restoreNote = await p.locator(".sheet-note.accent-text").allTextContents();
     await p.locator(".sheet-textarea").fill("Reply with exactly one word: rewound");
     await themed("14-rewind-sheet");
-    await p.locator(".sheet-btn.destructive").click();
+    await p.locator(".overlay.shown .btn.destructive").click();
     await p.waitForSelector(".sheet-textarea", { state: "detached", timeout: 30000 });
     await p.waitForTimeout(1200);
     const users = await p.locator(".row-user:not(.queued)").count();

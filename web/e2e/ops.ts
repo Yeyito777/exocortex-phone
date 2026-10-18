@@ -115,8 +115,8 @@ await check("diagnostics sheet: connection counters + recent errors", async () =
   const text = await p.locator(".overlay.shown .sheet-body").innerText();
   assert(text.includes("e2e diagnostics probe"), "probe not listed");
   assert(/SSH sessions\s*\d+ connect/.test(text), "no SSH counters");
-  await p.locator(".overlay.shown .ops-chip-btn", { hasText: "Load update-server reports" }).tap();
-  await p.waitForFunction(() => !document.querySelector(".overlay.shown .ops-chip-btn") || document.querySelectorAll(".overlay.shown .diag-report, .overlay.shown .ops-empty-row").length > 0, null, { timeout: 15000 });
+  await p.locator(".overlay.shown .btn", { hasText: "Load update-server reports" }).tap();
+  await p.waitForFunction(() => ![...document.querySelectorAll(".overlay.shown .btn")].some((b) => b.textContent?.includes("update-server reports")) || document.querySelectorAll(".overlay.shown .diag-report, .overlay.shown .ops-empty-row").length > 0, null, { timeout: 15000 });
   await p.waitForTimeout(300);
   await themed("diagnostics");
   const reports = await p.locator(".overlay.shown .diag-report").count();
@@ -128,12 +128,12 @@ await check("update history: bundles, boots, release notes, rollback confirm", a
   await p.locator('[data-section="updates"] .ops-nav-row').scrollIntoViewIfNeeded();
   await p.locator('[data-section="updates"] .ops-nav-row').tap();
   await p.waitForSelector(".overlay.shown .upd-row", { timeout: 5000 });
-  await p.locator(".overlay.shown .ops-chip-btn", { hasText: "Load release notes" }).tap();
-  await p.waitForFunction(() => !document.querySelector(".overlay.shown .ops-chip-btn"), null, { timeout: 15000 }).catch(() => {});
+  await p.locator(".overlay.shown .btn", { hasText: "Load release notes" }).tap();
+  await p.waitForFunction(() => ![...document.querySelectorAll(".overlay.shown .btn")].some((b) => b.textContent?.includes("release notes")), null, { timeout: 15000 }).catch(() => {});
   await p.waitForTimeout(300);
   await themed("update-history");
   const boots = await p.locator(".overlay.shown .upd-row").count();
-  await p.locator(".overlay.shown .text-btn.danger").tap();
+  await p.locator(".overlay.shown .btn.destructive").tap();
   await p.waitForSelector(".overlay.shown .action-item.destructive", { timeout: 3000 });
   await shot("update-rollback-confirm-whale");
   // Cancel: never roll back the dev bridge from the suite.
@@ -248,12 +248,12 @@ if (args.has("--live")) {
     await p.locator('.overlay.shown input[type="datetime-local"]').fill(when);
     await p.locator(".overlay.shown textarea.ops-textarea").fill("phone e2e chrono probe (safe to ignore)");
     await themed("chrono-form");
-    await p.locator(".overlay.shown .ops-primary").tap();
+    await p.locator(".overlay.shown .btn.primary").tap();
     await p.waitForSelector(".overlay.shown .chrono-row", { timeout: 15000 });
     await p.waitForTimeout(400);
     await themed("chrono-list");
     const n = await p.locator(".overlay.shown .chrono-row").count();
-    await p.locator(".overlay.shown .chrono-row .ops-chip-btn.danger").first().tap();
+    await p.locator(".overlay.shown .chrono-row .btn.destructive").first().tap();
     await p.locator(".overlay.shown .action-item.destructive").last().tap();
     await p.waitForFunction(() => document.querySelectorAll(".overlay.shown .chrono-row").length === 0, null, { timeout: 15000 });
     await closeSheets();
@@ -273,7 +273,7 @@ if (args.has("--live")) {
     await themed("chat-chips");
     await p.locator(".chat-chip", { hasText: "BTW" }).tap();
     await p.waitForSelector(".overlay.shown .btw-turn", { timeout: 3000 });
-    await p.locator(".overlay.shown .btw-bar .ops-link.danger").tap();
+    await p.locator(".overlay.shown .btw-bar .btn.destructive").tap();
     await p.locator(".overlay.shown .action-item.destructive").last().tap();
     await p.waitForFunction(() => !(window as any).__exoApp.ops.btw.peek((window as any).__exoApp.ui.openConvId.value), null, { timeout: 10000 });
     await closeSheets();
@@ -286,10 +286,10 @@ if (args.has("--live")) {
     await p.waitForSelector(".overlay.shown textarea.ops-textarea", { timeout: 3000 });
     await p.locator(".overlay.shown textarea.ops-textarea").fill("Reply with the single word ok, then mark the goal complete.");
     await p.locator(".overlay.shown input.ops-input").last().fill("1m");
-    await p.locator(".overlay.shown .ops-primary").tap();
+    await p.locator(".overlay.shown .btn.primary").tap();
     await p.waitForSelector(".overlay.shown .goal-card", { timeout: 15000 });
     // Pause straight away so it does not keep spending turns.
-    const pause = p.locator(".overlay.shown .goal-actions .ops-chip-btn", { hasText: "Pause" });
+    const pause = p.locator(".overlay.shown .goal-actions .btn", { hasText: "Pause" });
     if (await pause.count()) await pause.tap();
     await p.waitForTimeout(1200);
     await themed("goal");

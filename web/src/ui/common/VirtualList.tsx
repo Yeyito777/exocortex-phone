@@ -1,6 +1,8 @@
 /**
- * Windowed list for fixed-height rows (the sidebar has thousands of chats).
- * Only rows within ~1.5 screens of the viewport are in the DOM.
+ * Windowed list for rows of known height (the sidebar has thousands of chats).
+ * Only rows within ~1.5 screens of the viewport are in the DOM. Offsets are
+ * recomputed when the items or the `height` function change (pass a stable
+ * function; a new one, e.g. for a new text size, re-lays the list out).
  */
 import type { ComponentChildren, Ref } from "preact";
 import { useLayoutEffect, useMemo, useRef, useState } from "preact/hooks";
@@ -30,7 +32,7 @@ export function VirtualList<T>(props: VirtualListProps<T>) {
     const out = new Float64Array(props.items.length + 1);
     for (let i = 0; i < props.items.length; i++) out[i + 1] = out[i]! + props.height(props.items[i]!);
     return out;
-  }, [props.items]);
+  }, [props.items, props.height]);
   const total = offsets[props.items.length] ?? 0;
 
   const setRef = (el: HTMLDivElement | null) => {

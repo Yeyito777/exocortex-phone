@@ -11,10 +11,8 @@ import type { App } from "../../state/app";
 import { descendantFolderIds, displayTitle, folderKey, isWithinFolder, MARKS, markPrefix, type ItemKey } from "../../state/sidebar-model";
 import { useApp } from "../context";
 import { confirmAction, openActionSheet, openSheet } from "../overlay/overlay";
-import { IconCheck, IconChevronRight } from "../icons";
+import { IconBell, IconBellOff, IconCheck, IconChevronRight, IconDoc, IconFolderFill, IconFolderPlus, IconPencil, IconPin, IconSparkle, IconTrash, IconTray } from "../icons";
 import { focusField, primeKeyboard } from "./keyboard";
-import { IconBell, IconBellOff, IconDoc, IconFolder, IconFolderPlus, IconPencil, IconSparkle, IconTray } from "./sidebar-icons";
-import { IconPin, IconTrash } from "../icons";
 
 // ── text prompt ─────────────────────────────────────────────────────
 
@@ -71,9 +69,9 @@ function TextPrompt({ opts, close }: { opts: PromptOptions; close: () => void })
         onInput={(e) => { setValue((e.target as HTMLInputElement).value); setError(null); }}
       />
       <div class={`sbs-message${error ? " error" : ""}`} role={error ? "alert" : undefined}>{error ?? opts.message ?? ""}</div>
-      <div class="sbs-buttons">
-        <button type="button" class="sbs-btn" onClick={close}>Cancel</button>
-        <button type="submit" class="sbs-btn primary" disabled={blank || busy}>{busy ? <span class="spinner" /> : opts.confirm}</button>
+      <div class="btn-row">
+        <button type="button" class="btn secondary block" onClick={close}>Cancel</button>
+        <button type="submit" class="btn primary block" disabled={blank || busy}>{busy ? <span class="spinner" /> : opts.confirm}</button>
       </div>
     </form>
   );
@@ -178,7 +176,7 @@ function FolderInspector({ folderId, close }: { folderId: string; close: () => v
   return (
     <div class="sbs sbs-inspector">
       <div class="sbs-head">
-        <span class="sbs-head-icon"><IconFolder /></span>
+        <span class="sbs-head-icon"><IconFolderFill /></span>
         <span class="sbs-head-text">
           <span class="sbs-head-title">{folder.name}</span>
           <span class="meta">{app.sidebar.folderPath(folder.parentId)} · {act?.count ?? 0} {act?.count === 1 ? "chat" : "chats"}</span>
@@ -208,9 +206,9 @@ function FolderInspector({ folderId, close }: { folderId: string; close: () => v
             onInput={(e) => setDraft((e.target as HTMLTextAreaElement).value)}
           />
           {saveError && <div class="sbs-message error" role="alert">{saveError}</div>}
-          <div class="sbs-buttons">
-            <button class="sbs-btn" onClick={() => { setEditing(false); setSaveError(null); }} disabled={saving}>Cancel</button>
-            <button class="sbs-btn primary" onClick={() => void save()} disabled={saving || draft.trim() === (text ?? "").trim()}>{saving ? <span class="spinner" /> : "Save"}</button>
+          <div class="btn-row">
+            <button class="btn secondary block" onClick={() => { setEditing(false); setSaveError(null); }} disabled={saving}>Cancel</button>
+            <button class="btn primary block" onClick={() => void save()} disabled={saving || draft.trim() === (text ?? "").trim()}>{saving ? <span class="spinner" /> : "Save"}</button>
           </div>
         </div>
       ) : (
@@ -220,7 +218,7 @@ function FolderInspector({ folderId, close }: { folderId: string; close: () => v
             : text.trim() ? <pre class="sbs-instructions-text selectable">{text}</pre>
             : <div class="sbs-empty-note">No instructions of its own.</div>}
           {text !== null && !loadError && (
-            <button class="text-btn sbs-edit-btn" onClick={() => { primeKeyboard(); setDraft(text); setEditing(true); }}>{text.trim() ? "Edit" : "Add instructions"}</button>
+            <button class="btn secondary sbs-edit-btn" onClick={() => { primeKeyboard(); setDraft(text); setEditing(true); }}>{text.trim() ? "Edit" : "Add instructions"}</button>
           )}
         </div>
       )}
@@ -301,15 +299,15 @@ function RenameConversation({ convId, close }: { convId: string; close: () => vo
         ))}
       </div>
       <div class={`sbs-message${error ? " error" : ""}`}>{error ?? "Choosing the same mark again removes it."}</div>
-      <div class="sbs-buttons">
+      <div class="btn-row">
         <button
           type="button"
-          class="sbs-btn"
+          class="btn secondary block"
           onClick={() => { close(); void app.sidebarActions.generateTitle(convId).then((ok) => ok && app.ui.toast("Generating a title…")); }}
         >
           <IconSparkle /> Generate
         </button>
-        <button type="submit" class="sbs-btn primary" disabled={!value.trim() || busy}>{busy ? <span class="spinner" /> : "Save"}</button>
+        <button type="submit" class="btn primary block" disabled={!value.trim() || busy}>{busy ? <span class="spinner" /> : "Save"}</button>
       </div>
     </form>
   );
@@ -433,7 +431,7 @@ function MovePicker({ keys, close, onMoved }: { keys: readonly ItemKey[]; close:
             depth={q ? 0 : f.depth + (q ? 0 : 1)}
             current={allHere(f.id)}
             disabled={allHere(f.id) || !sameParentOk(f.id)}
-            icon={<IconFolder />}
+            icon={<IconFolderFill />}
             onPick={() => move(f.id)}
           />
         ))}

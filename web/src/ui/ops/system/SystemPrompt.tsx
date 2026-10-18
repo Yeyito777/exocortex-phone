@@ -34,7 +34,7 @@ function SystemPromptView({ convId }: { convId: string | null }) {
         </span>
         {tab === "effective" && loading && <span class="spinner" />}
       </div>
-      {error && tab === "effective" && <div class="meta error-text ops-pad">{error} <button class="ops-link" onClick={load}>Retry</button></div>}
+      {error && tab === "effective" && <div class="meta error-text ops-pad">{error} <button class="btn plain" onClick={load}>Retry</button></div>}
       {tab === "effective"
         ? <ReaderView key="effective" title="Effective system prompt" text={text} empty={loading ? "Loading the effective system prompt…" : "No system prompt."} />
         : <ReaderView key="instructions" title="Conversation instructions" text={instructions} empty="This conversation has no instructions of its own. They are set from the TUI (/instructions)." />}

@@ -87,6 +87,7 @@ registerCommand({
   name: "model",
   description: "Set or show the current provider/model",
   usage: "/model <provider> <model>",
+  argNames: ["provider", "model"],
   rank: 10,
   getArgs: (app) => modelArgs(app.daemon.providers.value, "/model"),
   // "/model p m <prose>" is an inline modifier on a message.
@@ -150,6 +151,7 @@ function speedCommand(name: "fast" | "ultrafast", tier: true | "ultrafast", rank
     name,
     description: `Toggle or set ${label.toLowerCase()} mode`,
     usage: `/${name} [on|off]`,
+    argNames: [`${label} mode`],
     rank,
     choices: SPEED_ARGS,
     // "/fast hello" is a modifier on a one-word prompt.
@@ -265,6 +267,7 @@ registerCommand({
   name: "default-model",
   description: "Set or show defaults for new conversations",
   usage: "/default-model [current|reset|<provider> <model> <effort> <fast|ultrafast|off|na>]",
+  argNames: ["defaults", "model", "effort", "speed"],
   rank: 11,
   getArgs: (app) => {
     const providers = app.daemon.providers.value;

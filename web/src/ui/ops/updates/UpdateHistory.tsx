@@ -9,7 +9,8 @@ import type { App } from "../../../state/app";
 import { fetchReleases, type ReleaseInfo } from "../../../state/ops/update-server";
 import { useApp } from "../../context";
 import { confirmAction, openSheet } from "../../overlay/overlay";
-import { ago, KV, SectionTitle } from "../common";
+import { KV, SectionTitle } from "../common";
+import { formatAgo, useMinuteTick } from "../../time";
 
 type LocalBundle = { version: string; source: string; createdAt: string; healthy: boolean; active: boolean };
 
@@ -33,6 +34,7 @@ export function confirmRollback(app: App): void {
 function UpdatesView() {
   const app = useApp();
   const st = app.updates.status.value;
+  const now = useMinuteTick();
   const staged = app.updates.staged.value;
   const busy = app.updates.busy.value;
   const err = app.updates.error.value ?? st?.lastError;
@@ -56,14 +58,14 @@ function UpdatesView() {
       <div class="ops-scroll ops-pad">
         <KV k="Running" v={`${current} (${st?.current.source ?? app.hello.bundle.source})`} mono />
         {st?.current.createdAt && <KV k="Built" v={when(st.current.createdAt)} />}
-        <KV k="State" v={`${st?.state ?? "unknown"}${st?.lastCheckAt ? ` · checked ${ago(st.lastCheckAt)}` : ""}`} />
+        <KV k="State" v={`${st?.state ?? "unknown"}${st?.lastCheckAt ? ` · checked ${formatAgo(st.lastCheckAt, now)}` : ""}`} />
         {staged && <KV k="Ready to apply" v={`${staged.version}${staged.notes ? ` — ${staged.notes}` : ""}`} mono />}
         {app.hello.launch.rolledBackFrom && <KV k="Rolled back from" v={app.hello.launch.rolledBackFrom} tone="warning" mono />}
         {err && <div class="meta error-text">{err}</div>}
-        <div class="button-row">
-          <button class="text-btn" disabled={!has("updates.check") || !!busy} onClick={() => void app.updates.check()}>{busy === "checking" ? "Checking…" : "Check now"}</button>
-          <button class="text-btn" disabled={!staged || !!busy} onClick={() => void app.updates.apply()}>{busy === "applying" ? "Applying…" : "Apply"}</button>
-          <button class="text-btn danger" disabled={!has("updates.rollback") || !!busy} onClick={() => confirmRollback(app)}>{busy === "rolling-back" ? "Rolling back…" : "Rollback"}</button>
+        <div class="btn-row wrap button-row">
+          <button class="btn secondary" disabled={!has("updates.check") || !!busy} onClick={() => void app.updates.check()}>{busy === "checking" ? "Checking…" : "Check now"}</button>
+          <button class="btn secondary" disabled={!staged || !!busy} onClick={() => void app.updates.apply()}>{busy === "applying" ? "Applying…" : "Apply"}</button>
+          <button class="btn destructive" disabled={!has("updates.rollback") || !!busy} onClick={() => confirmRollback(app)}>{busy === "rolling-back" ? "Rolling back…" : "Rollback"}</button>
         </div>
 
         {bundles && bundles.length > 0 && (
@@ -87,8 +89,8 @@ function UpdatesView() {
           </div>
         ))}
 
-        <SectionTitle right={releases ? <button class="ops-link" onClick={loadReleases}>Refresh</button> : undefined}>Published releases</SectionTitle>
-        {!releases && <button class="ops-chip-btn" disabled={relLoading} onClick={loadReleases}>{relLoading ? "Loading…" : "Load release notes"}</button>}
+        <SectionTitle right={releases ? <button class="btn plain" onClick={loadReleases}>Refresh</button> : undefined}>Published releases</SectionTitle>
+        {!releases && <button class="btn secondary" disabled={relLoading} onClick={loadReleases}>{relLoading ? "Loading…" : "Load release notes"}</button>}
         {relError && <div class="meta error-text">{relError}</div>}
         {releases && !releases.length && <div class="ops-empty-row meta">The update server has no releases.</div>}
         {releases?.slice(0, 40).map((r) => (

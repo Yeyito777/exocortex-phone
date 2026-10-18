@@ -9,8 +9,7 @@ import type { App } from "../../state/app";
 import { useEffect, useState } from "preact/hooks";
 import { useApp } from "../context";
 import { openSheet } from "../overlay/overlay";
-import { IconCopy } from "../icons";
-import { IconFile, IconFolderSmall } from "../reader/icons";
+import { IconCopy, IconFile, IconFolder } from "../icons";
 import { formatBytes } from "./fileenvelope";
 
 export function resolveFileLink(app: App, convId: string, target: string): Promise<FileLinkResolvedEvent> {
@@ -44,12 +43,12 @@ function FileLinkSheet({ convId, target }: { convId: string; target: string }) {
       {state.status === "ok" && (
         <>
           <div class="file-sheet-row">
-            <span class="file-icon">{state.e.kind === "directory" ? <IconFolderSmall /> : <IconFile />}</span>
+            <span class="file-icon">{state.e.kind === "directory" ? <IconFolder /> : <IconFile />}</span>
             <span class="file-sheet-path selectable">{state.e.path}</span>
           </div>
           <div class="file-sheet-meta meta">{state.e.kind === "directory" ? "Directory" : `File · ${formatBytes(state.e.size)}`} · on the daemon host</div>
-          <div class="button-row">
-            <button class="text-btn" onClick={() => app.copy(state.e.path)}><IconCopy /> Copy path</button>
+          <div class="btn-row wrap button-row">
+            <button class="btn secondary" onClick={() => app.copy(state.e.path)}><IconCopy /> Copy path</button>
           </div>
         </>
       )}

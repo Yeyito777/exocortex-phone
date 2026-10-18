@@ -217,6 +217,68 @@ await check("perf: re-sent list keeps identity; tree/activity rebuild cost on th
   return `${r.n} chats: identical list ${r.resend.toFixed(1)} ms (identity kept), expand ${r.toggle.toFixed(1)} ms, live update + rebuild ${r.upsert.toFixed(1)} ms`;
 });
 
+await check("text size: rows grow with the text at every size, nothing clips, the list stays windowed and fast", async () => {
+  const out: string[] = [];
+  try {
+    for (const step of [-2, 0, 3, 6]) {
+      // A flat search ("e") gives thousands of rows; the folder tree is mostly collapsed.
+      await appEval(p, `app.settings.update({ textSize: ${step} }); app.sidebar.search.value = "e";`);
+      await p.evaluate(() => new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r))));
+      await p.waitForTimeout(150);
+      const r = await p.evaluate(async () => {
+        const list = document.querySelector<HTMLElement>(".sidebar-list")!;
+        const clipped: string[] = [];
+        const inspect = () => {
+          for (const row of document.querySelectorAll<HTMLElement>(".vrow")) {
+            const box = row.getBoundingClientRect();
+            for (const t of row.querySelectorAll<HTMLElement>(".sb-title, .sb-row .meta, .sb-header span")) {
+              const b = t.getBoundingClientRect();
+              if (b.height && (b.bottom > box.bottom + 0.5 || b.top < box.top - 0.5)) clipped.push(`${t.className}: ${t.textContent?.slice(0, 20)}`);
+            }
+          }
+        };
+        inspect();
+        const rowH = document.querySelector<HTMLElement>(".vrow:has(.sb-conv)")?.getBoundingClientRect().height ?? 0;
+        // Scroll ~30 screens, rendering each step. Headless WebKit throttles frames, so speed is the
+        // main thread's longest stall (a 10 ms interval probe, as in run.ts), not frame spacing.
+        const frame = () => new Promise((res) => requestAnimationFrame(() => requestAnimationFrame(res)));
+        let maxRows = 0;
+        // One untimed pass first: the first visit of rows pays for fonts/emoji and JIT, not the size.
+        // Headless WebKit may hold scroll events until the next input: dispatch one per step.
+        const scrollBy = async (dy: number) => { list.scrollTop += dy; list.dispatchEvent(new Event("scroll")); await frame(); };
+        for (let i = 0; i < 8; i++) await scrollBy(2 * list.clientHeight);
+        await scrollBy(-list.scrollTop);
+        const lag: number[] = [];
+        let expect = performance.now() + 10;
+        const probe = setInterval(() => { const now = performance.now(); lag.push(now - expect); expect = now + 10; }, 10);
+        let unrendered = 0;
+        for (let i = 0; i < 15; i++) {
+          await scrollBy(2 * list.clientHeight);
+          maxRows = Math.max(maxRows, document.querySelectorAll(".vrow").length);
+          // The window follows the scroll: some row covers the middle of the list.
+          const mid = list.getBoundingClientRect().top + list.clientHeight / 2;
+          if (![...document.querySelectorAll(".vrow")].some((v) => { const b = v.getBoundingClientRect(); return b.top <= mid && b.bottom >= mid; })) unrendered++;
+          if (i % 5 === 4) inspect();
+        }
+        clearInterval(probe);
+        list.scrollTop = 0;
+        const stalls = lag.slice(2).sort((x, y) => x - y);
+        return { clipped, rowH, rows: list.scrollHeight, maxRows, unrendered, worst: stalls.at(-1) ?? 0, p99: stalls[Math.floor(stalls.length * 0.99)] ?? 0 };
+      });
+      assert(!r.clipped.length, `step ${step}: clipped ${r.clipped.slice(0, 3).join("; ")}`);
+      assert(r.maxRows < 80, `step ${step}: ${r.maxRows} rows in DOM`);
+      assert(r.unrendered === 0, `step ${step}: ${r.unrendered} scroll steps showed no row`);
+      assert(r.worst < 50, `step ${step}: main thread blocked ${r.worst.toFixed(0)} ms while scrolling`);
+      assert(r.rows > 20 * 664, `step ${step}: list only ${r.rows}px tall`);
+      out.push(`${step}: row ${r.rowH}px, list ${Math.round(r.rows / 1000)}k px, ≤${r.maxRows} rows in DOM, lag p99 ${r.p99.toFixed(0)} / worst ${r.worst.toFixed(0)} ms`);
+      if (step === 6) await shot(p, "07b-text-xxl");
+    }
+  } finally {
+    await p.evaluate(() => { const a = (window as any).__exoApp; a.settings.update({ textSize: 0 }); a.sidebar.search.value = ""; return a.flush(); });
+  }
+  return out.join(" · ");
+});
+
 await check("themes: sidebar + menu render in all three", async () => {
   for (const t of ["cerberus", "tonikawa", "whale"]) {
     await appEval(p, `app.settings.update({ theme: ${JSON.stringify(t)} });`);
@@ -299,7 +361,7 @@ if (args.has("--live")) {
     await p.locator(".sbs-input").fill("sb B renamed");
     await p.locator('.sbs-mark[aria-label^="urgent"]').click();
     await shot(p, "11-rename-sheet");
-    await p.locator('.sbs-btn.primary').click();
+    await p.locator('.btn.primary').click();
     await p.waitForFunction((id) => (window as any).__exoApp.sidebar.authConversations.value.get(id)?.title === "🔥 sb B renamed", B, { timeout: 10000 });
     await p.waitForTimeout(300);
     await shot(p, "12-renamed");
@@ -313,7 +375,7 @@ if (args.has("--live")) {
     await p.waitForSelector(".sbs-input");
     await shot(p, "13-new-subfolder");
     await p.locator(".sbs-input").fill("sb sub");
-    await p.locator('.sbs-btn.primary:has-text("Create")').click();
+    await p.locator('.btn.primary:has-text("Create")').click();
     sub = await p.waitForFunction((pid) => [...(window as any).__exoApp.sidebar.authFolders.value.values()].find((f: any) => f.name === "sb sub" && f.parentId === pid)?.id, folderId, { timeout: 15000 }).then((h) => h.jsonValue() as Promise<string>);
     await p.waitForTimeout(300);
     await menuOn(`c:${C}`);
@@ -378,7 +440,8 @@ if (args.has("--live")) {
   await check("live: clone appears next to the source and is revealed", async () => {
     await menuOn(`c:${A}`);
     await pick("Clone");
-    clone = await p.waitForFunction(([pid, ids]) => [...(window as any).__exoApp.sidebar.authConversations.value.values()].find((c: any) => c.folderId === pid && !ids.includes(c.id) && c.title.includes("sb A"))?.id, [folderId, [A, B, C]] as const, { timeout: 10000 }).then((h) => h.jsonValue() as Promise<string>);
+    // Not an earlier run's clone (recorded already): the new one.
+    clone = await p.waitForFunction(([pid, ids]) => [...(window as any).__exoApp.sidebar.authConversations.value.values()].find((c: any) => c.folderId === pid && !ids.includes(c.id) && c.title.includes("sb A"))?.id, [folderId, [A, B, C, ...loadTestState().conversations]] as const, { timeout: 10000 }).then((h) => h.jsonValue() as Promise<string>);
     record(clone);
     const t = await sum(clone);
     return `clone "${t.title}"`;
@@ -412,7 +475,7 @@ if (args.has("--live")) {
     await shot(p, "21-inspector");
     await p.locator(".sbs-edit-btn").click();
     await p.locator(".sbs-textarea").fill("Phone e2e test instructions.");
-    await p.locator('.sbs-instructions-edit .sbs-btn.primary').click();
+    await p.locator('.sbs-instructions-edit .btn.primary').click();
     await p.waitForSelector(".sbs-instructions-text", { timeout: 40000 });
     await shot(p, "22-instructions-saved");
     // Read back on the script's own channel (the app's may queue behind multi-MB snapshots).
@@ -427,13 +490,13 @@ if (args.has("--live")) {
     // Clear the document again.
     await p.locator(".sbs-edit-btn").click();
     await p.locator(".sbs-textarea").fill("");
-    await p.locator('.sbs-instructions-edit .sbs-btn.primary').click();
+    await p.locator('.sbs-instructions-edit .btn.primary').click();
     await p.waitForSelector(".sbs-empty-note", { timeout: 40000 });
     await closeSheets(p);
     await menuOn(`f:${sub}`);
     await pick("Rename");
     await p.locator(".sbs-input").fill("sb sub 2");
-    await p.locator('.sbs-btn.primary').click();
+    await p.locator('.btn.primary').click();
     await p.waitForFunction((id) => (window as any).__exoApp.sidebar.authFolders.value.get(id)?.name === "sb sub 2", sub, { timeout: 10000 });
     return "saved, read back, cleared; muted, pinned, renamed";
   });

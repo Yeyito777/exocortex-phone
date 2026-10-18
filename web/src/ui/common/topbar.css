@@ -32,7 +32,7 @@
 .topbar-rail span { flex: 1; background: transparent; transition: background 0.25s; }
 .topbar-rail span.on { background: var(--accent); }
 .topbar-title {
-  font-size: 12px;
+  font-size: calc(12px * var(--text-scale));
   font-weight: 700;
   letter-spacing: 0.08em;
   text-transform: uppercase;

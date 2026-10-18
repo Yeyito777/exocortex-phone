@@ -34,6 +34,11 @@ export function applyTextScale(scale: number): void {
   root.classList.toggle("text-large", scale > 1.3);
 }
 
+/** The current text scale (re-renders when the setting changes), for layout computed in JS. */
+export function useTextScale(): number {
+  return textScale(useApp().settings.value.value.textSize);
+}
+
 /** Keeps `--text-scale` in sync with the setting (mounted once in Root, before the first paint). */
 export function TextSizeController() {
   const app = useApp();

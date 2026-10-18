@@ -24,7 +24,7 @@ export function SettingsPage() {
         right={<button class="icon-btn" aria-label="Back to chats" onClick={() => app.setPage("sidebar")}><IconChevronRight /></button>}
       />
       <div class="settings-scroll">
-        {error && <div class="settings-load-error meta error-text">Settings could not load: {error} <button class="text-btn" onClick={load}>Retry</button></div>}
+        {error && <div class="settings-load-error meta error-text">Settings could not load: {error} <button class="btn plain" onClick={load}>Retry</button></div>}
         {loaded && settingsSections().map(({ id, title, Component }) => (
           <section class="settings-section" key={id} data-section={id}>
             <h2 class="eyebrow settings-title">{title}</h2>

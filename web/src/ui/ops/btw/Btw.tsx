@@ -80,7 +80,7 @@ function BtwView({ convId, close }: { convId: string; close(): void }) {
     <div class="ops-sheet">
       <div class="btw-bar">
         <span class="meta btw-bar-text">{panel ? `${app.daemon.modelLabel(panel.provider, panel.model)} · read-only aside` : `Ask without touching${title ? ` “${title}”` : " this chat"}`}</span>
-        {panel && <button class="ops-link danger" onClick={end}>End aside</button>}
+        {panel && <button class="btn plain destructive" onClick={end}>End aside</button>}
       </div>
       <div class="ops-scroll btw-scroll" ref={scroller} onScroll={(e) => { const el = e.currentTarget as HTMLDivElement; stick.current = el.scrollHeight - el.scrollTop - el.clientHeight < 60; }}>
         {!panel && <div class="ops-empty">A side question answered from this conversation's context. It never enters the transcript.</div>}

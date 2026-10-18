@@ -9,7 +9,8 @@ import { useEffect, useState } from "preact/hooks";
 import { useApp } from "../context";
 import { closeMenu, drag, menu, registerDragPreview, type MenuItem, type MenuSpec } from "./interaction";
 import { primeKeyboard } from "./keyboard";
-import { IconChat, IconFolder } from "./sidebar-icons";
+import { IconChat, IconFolderFill } from "../icons";
+import { useTextScale } from "../a11y/textsize";
 import "./menu.css";
 
 const MENU_W = 244;
@@ -61,10 +62,15 @@ function menuKey(m: MenuSpec): string {
 function MenuOverlay({ spec, closing }: { spec: MenuSpec; closing: boolean }) {
   const vw = innerWidth;
   const vh = innerHeight;
-  const height = (spec.quick?.length ? QUICK_H + 1 : 0) + spec.items.length * ITEM_H + Math.max(0, spec.items.length - 1) * 0.5;
+  // Larger text widens the menu (up to the screen) and grows its rows (12pt labels, 10pt quick labels).
+  const scale = useTextScale();
+  const menuW = Math.min(vw - 2 * EDGE, Math.round(MENU_W * Math.max(1, scale)));
+  const itemH = Math.max(ITEM_H, Math.ceil(12 * 1.5 * scale + 18));
+  const quickH = Math.max(QUICK_H, Math.ceil(10 * 1.5 * scale + 24 * Math.min(Math.max(scale, 1), 1.5) + 23));
+  const height = (spec.quick?.length ? quickH + 1 : 0) + spec.items.length * itemH + Math.max(0, spec.items.length - 1) * 0.5;
   const a = spec.anchor;
-  const anchorX = spec.align === "end" ? a.left + a.width - MENU_W / 2 : a.left + a.width / 2;
-  const left = Math.min(Math.max(anchorX - MENU_W / 2, EDGE), Math.max(vw - EDGE - MENU_W, EDGE));
+  const anchorX = spec.align === "end" ? a.left + a.width - menuW / 2 : a.left + a.width / 2;
+  const left = Math.min(Math.max(anchorX - menuW / 2, EDGE), Math.max(vw - EDGE - menuW, EDGE));
   const bottomLimit = vh - EDGE - safeBottom();
   const below = a.top + a.height + GAP;
   const fitsBelow = below + height <= bottomLimit;
@@ -83,7 +89,7 @@ function MenuOverlay({ spec, closing }: { spec: MenuSpec; closing: boolean }) {
         class="am-menu"
         role="menu"
         aria-label={spec.label ?? "Actions"}
-        style={{ left: `${left}px`, top: `${top}px`, width: `${MENU_W}px`, transformOrigin: fitsBelow ? "50% 0" : "50% 100%" }}
+        style={{ left: `${left}px`, top: `${top}px`, width: `${menuW}px`, "--am-item-h": `${itemH}px`, "--am-quick-h": `${quickH}px`, transformOrigin: fitsBelow ? "50% 0" : "50% 100%" }}
       >
         {!!spec.quick?.length && (
           <div class="am-quick">
@@ -135,7 +141,7 @@ function DragPreview() {
   if (!d) return null;
   return (
     <div class="sb-drag-preview" ref={registerDragPreview} aria-hidden="true">
-      <span class="sb-drag-icon">{d.folder ? <IconFolder /> : <IconChat />}</span>
+      <span class="sb-drag-icon">{d.folder ? <IconFolderFill /> : <IconChat />}</span>
       <span class="sb-drag-title">{d.title}</span>
     </div>
   );

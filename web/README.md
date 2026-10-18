@@ -18,7 +18,7 @@ bun run e2e            # Playwright WebKit, iPhone 13, against the real daemon (
 bun e2e/media.ts [--transcribe] [--live]   # attachments, voice, viewer, queue, rewind, replay/compact
 bun run e2e -- --live  # + one cheap send/stream and a new chat in phone-app-test
 bun e2e/ops.ts [--live] [--only=<name>]  # ops screens (accounts, usage, diagnostics, updates; --live: goal/Chrono/BTW/notifications)
-bun e2e/qa-tour.ts         # screenshot walkthrough, all screens/sheets/menus × 3 themes (.artifacts/qa/)
+bun e2e/qa-tour.ts [--text=6] [--out=dir]   # screenshot walkthrough, all screens/sheets/menus × 3 themes + touch-target audit (.artifacts/qa/)
 bun e2e/cleanup.ts --yes   # delete what e2e/fixtures created on the daemon
 bun run sync-protocol  # re-vendor the daemon protocol (scripts/sync-protocol.sh)
 bun run publish -- --notes "…"   # ship to the phone (scripts/publish.ts)
@@ -94,6 +94,7 @@ App root in every build (handy in Safari Web Inspector on the phone).
 | `src/state/transcript/reducer.ts` | pure transcript reducer (daemon events + local actions) |
 | `src/state/transcripts.ts` | per-conversation `TranscriptStore` (signals, tool outputs), LRU, on-device cache |
 | `src/state/{drafts,settings,ui,updates,daemon-info,images,persist}.ts` | drafts (debounced), settings, navigation/anchors/toasts, hot-update policy, bootstrap data, `get_image` previews, storage wrapper |
+| `src/state/connection.ts` | the one wording of the SSH + daemon connection state (`App.connection`; `App.reconnect()` is the one Retry) |
 | `src/state/{models,generation,composer,paths,prewarm}.ts` | model catalog helpers; per-chat selection + sparse draft overrides + daemon defaults (reqId-correlated); composer errors/draft notices; remote path completion cache; OpenAI prewarm |
 | `src/commands/` | `registry.ts` (slash commands), `builtin/` (model/effort/speed/defaults; conversation commands incl. /queue /replay /compact /trim; info commands), `submit.ts` (the composer submission pipeline → `App.deliver`), `run.ts` (command context, result notices), `syntax.ts` (caret completion context, `//`, invocations, highlight spans), `slashsearch.ts` (TUI fuzzy search + shorthands), `inline.ts` (inline `/model /effort /fast /ultrafast /queue`), `macros.ts` + **generated** `macros.generated.ts` (TUI macro catalog), `queuetargets.ts` |
 | `src/state/{attachments,voice}.ts` | composer attachments per draft (+ menu imports, document envelopes), voice recording/transcription with preserved recordings |
@@ -103,10 +104,12 @@ App root in every build (handy in Safari Web Inspector on the phone).
 | `src/markdown/` | `render.ts` (marked + math + escaping, per-block cache), `linear.ts` (linear-time `lheading`/`paragraph` rules: JSC's regex JIT gives up on marked's on long paragraphs), `lazy.ts` (KaTeX/hljs loaders), `highlight-langs.ts` |
 | `src/theme/` | exact Whale/Cerberus/Tonikawa palettes → CSS vars, `shell.setAppearance` |
 | `src/ui/Root.tsx`, `Pager.tsx` | three pages (settings \| sidebar \| chat) on native scroll-snap, update chip, toasts |
-| `src/ui/sidebar/` | `Sidebar` page, `rows.tsx`, `press.ts` (long-press timing), `interaction.ts` + `MenuHost.tsx` (anchored cut-out menu, drag-to-move/reorder, edge auto-scroll), `menus.tsx`, `sheets.tsx` (lazy; prompts, rename + marks, move picker, folder inspector — open through `open-sheets.ts`), `Snackbar` (undo; above the composer in a chat), 60 s clock |
-| `src/ui/chat/` | `ChatScreen` (header), `Transcript` (virtualised scroll/anchoring/paging, tool-output prefetch), `messages.tsx` (rows: user bubble + file chips, assistant, system pills, instructions), `metadata.ts` (TUI footer + segment aggregation), `blocks.tsx` (block renderer registry, tool rows, images), `tools/` (TUI tool titles/colours: ported `toolstyles`/`bashsegments`/`toolcalllogical`), `interactions.ts` (link/code/math clicks, LaTeX copy), `message-actions.ts`, `search.tsx` (Find in chat, lazy), `chat-menu.tsx` (Find/Export/Copy link), `filelinks.tsx` (`resolve_file_link` sheet), `fileenvelope.ts`, `plaintext.ts` (copy/export text), `queue-labels.ts`, `ticker.ts` (one 1 s clock), `Composer` (+ `composer/`: `Editor`, `Picker`, `slots.ts`, `DraftNotices`, settings section), `generation/` (model/effort/speed inspector; the sheet is lazy) |
+| `src/ui/sidebar/` | `Sidebar` page, `rows.tsx`, `press.ts` (long-press timing), `interaction.ts` + `MenuHost.tsx` (anchored cut-out menu, drag-to-move/reorder, edge auto-scroll), `menus.tsx`, `sheets.tsx` (lazy; prompts, rename + marks, move picker, folder inspector — open through `open-sheets.ts`), `Snackbar` (undo; above the composer in a chat); row heights scale with the text size (`rowHeights`) |
+| `src/ui/chat/` | `ChatScreen` (header), `Transcript` (virtualised scroll/anchoring/paging, tool-output prefetch), `messages.tsx` (rows: user bubble + file chips, assistant, system pills, instructions), `metadata.ts` (TUI footer + segment aggregation), `blocks.tsx` (block renderer registry, tool rows, images), `tools/` (TUI tool titles/colours: ported `toolstyles`/`bashsegments`/`toolcalllogical`), `interactions.ts` (link/code/math clicks, LaTeX copy), `message-actions.ts`, `search.tsx` (Find in chat, lazy), `chat-menu.tsx` (Find/Export/Copy link), `filelinks.tsx` (`resolve_file_link` sheet), `fileenvelope.ts`, `plaintext.ts` (copy/export text), `queue-labels.ts`, `Composer` (+ `composer/`: `Editor`, `Picker`, `slots.ts`, `DraftNotices`, settings section), `generation/` (model/effort/speed inspector; the sheet is lazy) |
 | `src/ui/reader/` | the full-text reader: `index.ts` (`openReader({ title, text })`, `shareText`, `findMatches`, installs the command-result presenter) and the lazy `Reader.tsx` sheet (Find i/N, Copy full text, Share; `ReaderView` embeds it) used by every "Open"/"Read full" |
-| `src/ui/a11y/` | text size (Dynamic Type substitute: `--text-scale`, settings section "Text & transcript") |
+| `src/ui/a11y/` | text size (Dynamic Type substitute: `--text-scale`, `useTextScale()` for layout computed in JS, settings section "Text & transcript") |
+| `src/ui/icons.tsx` | the one icon set (24×24 stroke, currentColor) |
+| `src/ui/time.ts` | `formatAgo` (the one relative-time format: "now", "5 min. ago", "2 hr. ago" — the old app's sidebar) and the shared clocks (`useSecondTick`, `useMinuteTick`) |
 | `src/ui/settings/` | settings page, `registry.ts` (section registry), `all.ts` (every section module — one lazy chunk loaded when the page is approached), `sections.tsx` (`Field`, `SwitchRow`, `Toggle`, Appearance) |
 | `src/ui/overlay/` | sheets (`tall` sheets lay out their own scroll + footer; sheets ride above the keyboard), action sheets, confirmations |
 | `src/state/ops/` | `App.ops`: accounts watch + usage cache (`stores.ts`), BTW panels + mutation replay (`btw.ts`), completion notifications / taps / badge / background grace / push token (`notify.ts`), diagnostics log + boot history (`diagnostics.ts`), update-server queries over a raw channel (`update-server.ts`), and pure view models (`accounts-view.ts`, `usage-view.ts`, `activity.ts`, `chrono.ts` grammar, `time.ts`) |
@@ -138,7 +141,20 @@ App root in every build (handy in Safari Web Inspector on the phone).
   set `app.ui.newChatModel` — and clean up).
 * **Styling**: CSS next to the component (`*.css` imported by it), theme tokens
   as `var(--kebab-token)`, monospace everywhere, square corners, hairlines
-  (`var(--hair)`), ≥44 px touch targets. Inputs are ≥16 px (no focus zoom).
+  (`var(--hair)`), ≥44 px touch targets (`e2e/touch-targets.ts` measures them
+  in the tour). Inputs are ≥16 px (no focus zoom).
+* **Text size**: every font size is `calc(Npx * var(--text-scale))` (or a
+  `--fs-*` token / em); inputs `max(16px, calc(16px * var(--text-scale)))`;
+  icons next to text `calc(Npx * var(--icon-scale))`. Boxes that hold text use
+  `min-height`. `test/text-scale.test.ts` fails on a fixed font size; `html.text-large`
+  (scale > 1.3) is the hook for re-stacking dense layouts.
+* **Buttons**: `btn primary` (the confirming action), `btn secondary`,
+  `btn destructive`, `btn plain` (text-only; combine with `destructive`); `block`
+  shares a `.btn-row` equally (`styles/base.css`). Rows of a list are not buttons
+  of this family (`.action-item`, `.sbs-row`, `.ops-row-btn`).
+* **Icons** come from `src/ui/icons.tsx` only. **Relative times** use
+  `formatAgo` with `useMinuteTick()` (never a view's own interval).
+  **Connection wording** comes from `app.connection`.
 * **Haptics** via `app.haptic(style)`; copy via `app.copy(text)`; external links
   via `app.openExternal(url)`.
 
@@ -172,9 +188,11 @@ full 40). `transcriptControl(convId)?.reveal(key)` (`ui/chat/control.ts`)
 scrolls a message into view and pauses following. Long text anywhere: `openReader({ title, text })`.
 
 **Add a slash command.** From a module imported at startup call
-`registerCommand({ name, description, usage?, choices?, getArgs?(app), needsConversation?, isModifier?(text), rank?, run(app, args, ctx) })`
+`registerCommand({ name, description, usage?, argNames?, choices?, getArgs?(app), needsConversation?, isModifier?(text), rank?, run(app, args, ctx) })`
 (`src/commands/registry.ts`). `choices`/`getArgs` feed the picker's nested
 argument completion (`getArgs` returns lists keyed `"/name"`, `"/name arg"`, …);
+the picker header names the argument from `argNames` (e.g. `["provider", "model"]`,
+or a function of the words typed), else from plain `<arg>`/`[arg]` tokens of `usage`;
 `ctx` gives `notice(text, { reader? })` (local transcript row, or the full
 reader), `fail(msg)`, `requireConversation()`, `requireIdle()`. Throwing shows
 the error in the composer's error label and restores the draft. Commands only
@@ -220,7 +238,8 @@ fill: `var(--on-accent)`; stacking: the `--z-*` scale in `styles/base.css`.
 **Mutate the sidebar.** Go through `app.sidebarActions` (never raw sidebar
 commands): it applies the daemon's placement rules optimistically, verifies the
 result (most sidebar commands are silent on failure, so each is followed by a
-same-reqId `ping` barrier) and rolls back with a toast. For a new one, add a method there built on
+same-reqId `ping` barrier) and rolls back with a toast (`{ throws: true }` throws
+instead, for slash commands such as `/rename`). For a new one, add a method there built on
 `mutate(cmd, { edit: { label, expected, answeredBy }, failure })` (`expected` =
 fields per item key `c:<id>` / `f:<id>`). Open a sidebar-style
 anchored menu with `openMenu({ anchor, cutout, quick?, items })`
@@ -266,7 +285,8 @@ Async work must capture the draft id when it starts and write back to that id.
   cheap conversation in `phone-app-test`).
 * `bun e2e/sidebar.ts [--live]` — sidebar: rows, search, long-press timing
   (lift 0.15 s / menu 0.6 s, measured in the page), cancel on movement, drag
-  preview, header menu + select mode, perf on the real sidebar, themes; `--live`
+  preview, header menu + select mode, perf on the real sidebar, text sizes (row
+  heights, no clipping, windowed scroll frame times), themes; `--live`
   pins/marks/mutes, renames, creates/moves/drags/reorders, clones, deletes +
   undoes, edits folder instructions — only inside this checkout's
   `phone-app-test` folder. Touch gestures: `e2e/touch.ts`. Screenshots in `.artifacts/sidebar/`.

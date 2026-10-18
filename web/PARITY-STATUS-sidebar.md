@@ -18,7 +18,7 @@ Evidence key:
 | PAR-053 | done | Folders expand in place and nest 14 px per level. The chevron rotates over 0.24 s; the global Reduce Motion rule disables it. The expanded set is persisted in `ui.expanded`. |
 | PAR-054 | done | Icon, name, recursive "N CHATS", aggregate indicator, red unread badge (99+, hidden when muted, accessible label) and a 44 pt "+" for a new chat in the folder. TUI rule: an *open* folder hides its aggregate indicator and badges because its children show them. |
 | PAR-055 | done | ★ in the warning colour, the mark emoji, a one-line title ("Untitled chat" when blank), and "time · N messages (· N queued)". The bell-off icon appears only for an explicit mute. The open row gets a selection background, a 3 px accent rail and a bold title. Added a small pin glyph on pinned rows inside folders and in search. |
-| PAR-056 | done | One wall-clock-aligned 60 s clock (`ui/sidebar/time.ts`), resynced on foreground. Times read "now" or "5 min. ago" style. |
+| PAR-056 | done | One wall-clock-aligned 60 s clock (`ui/time.ts`, shared app-wide), resynced on foreground. Times read "now" or "5 min. ago" style (`formatAgo`, used for every relative time). |
 | PAR-057 | done | `sidebar-model.conversationActivity` ports the TUI exactly: inline long sleeps over 5 min, `chrono:wait:` ids, provider wait, global-idle queue, optimistic send, and unread hidden during model work. **unit**. |
 | PAR-058 | done | `addToFolderActivity` / `folderIndicator`: an accent count, then warning (long sleep or global idle, not provider wait), then unread unless muted. **unit**. |
 | PAR-059 | done | ◆ / ◷ / $ badges, a bare symbol for a count of 1 and 99+ above that, aggregated for folders as in the TUI. **unit**. |

@@ -10,11 +10,15 @@
   --z-toast: 60;
   --font-mono: ui-monospace, "SF Mono", SFMono-Regular, Menlo, Consolas, monospace;
   --font-ui: -apple-system, "SF Pro Text", system-ui, sans-serif;
-  --fs-body: 14.5px;
+  /* Text size setting (ui/a11y): every font size multiplies by it. */
+  --text-scale: 1;
+  /* Icons beside text grow with it, less steeply (never below their design size). */
+  --icon-scale: clamp(1, var(--text-scale), 1.5);
+  --fs-body: calc(14.5px * var(--text-scale));
   --lh-body: 1.5;
-  --fs-title: 15px;
-  --fs-meta: 11px;
-  --fs-eyebrow: 10px;
+  --fs-title: calc(15px * var(--text-scale));
+  --fs-meta: calc(11px * var(--text-scale));
+  --fs-eyebrow: calc(10px * var(--text-scale));
   --hair: 0.5px;
   --sp1: 4px;
   --sp2: 8px;
@@ -114,7 +118,7 @@ input, textarea {
   transition: opacity 0.12s, transform 0.12s;
 }
 .icon-btn:active { opacity: 0.5; transform: scale(0.94); }
-.icon-btn svg { width: 22px; height: 22px; }
+.icon-btn svg { width: calc(22px * var(--icon-scale)); height: calc(22px * var(--icon-scale)); }
 
 .spinner {
   width: 14px;
@@ -139,28 +143,51 @@ input, textarea {
 }
 
 /* ── shared utilities (used across features) ── */
-.text-btn {
-  color: var(--accent);
-  font-size: 13px;
-  font-weight: 600;
+/*
+ * Buttons: one family for sheets, panels and inline actions.
+ *   btn primary      the one confirming action (accent fill)
+ *   btn secondary    any other action (accent outline)
+ *   btn destructive  deletes / discards / stops (error outline)
+ *   btn plain        a text-only action (links in section titles, bars); combine with destructive
+ * `block` makes a button share a `.btn-row` equally. All are ≥44pt and scale with the text size.
+ */
+.btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  flex: none;
+  min-width: 44px;
   min-height: 44px;
-  padding: 10px 16px;
+  padding: 6px 16px;
+  font-size: calc(13px * var(--text-scale));
+  font-weight: 650;
+  line-height: 1.25;
+  text-align: center;
+  color: var(--accent);
   border: var(--hair) solid color-mix(in srgb, var(--accent) 50%, transparent);
+  transition: opacity 0.12s, background 0.12s;
 }
-.text-btn:active { opacity: 0.6; }
-.text-btn:disabled { opacity: 0.35; }
-.text-btn.danger { color: var(--error); border-color: color-mix(in srgb, var(--error) 50%, transparent); }
-.text-btn.small { padding: 6px 12px; font-size: calc(12px * var(--text-scale, 1)); min-height: 44px; }
+.btn svg { width: calc(16px * var(--icon-scale)); height: calc(16px * var(--icon-scale)); flex: none; }
+.btn .spinner { border-top-color: currentColor; }
+.btn:active:not(:disabled) { background: color-mix(in srgb, currentColor 12%, transparent); }
+.btn:disabled { opacity: 0.35; }
+.btn.primary { color: var(--on-accent); background: var(--accent); border-color: var(--accent); }
+.btn.primary:active:not(:disabled) { background: var(--accent); opacity: 0.75; }
+.btn.destructive { color: var(--error); border-color: color-mix(in srgb, var(--error) 50%, transparent); }
+.btn.plain { border-color: transparent; padding: 6px 10px; }
+.btn.block { flex: 1 1 0; min-width: 0; }
+.btn-row { display: flex; gap: 10px; }
+.btn-row.wrap { flex-wrap: wrap; gap: 8px; }
 .error-text { color: var(--error); }
 .warning-text { color: var(--warning); }
 .muted { color: var(--muted); }
 /* Segmented control: <div class="seg [fill]"><button class="on">…</button>…</div>. */
-.seg { display: inline-flex; border: var(--hair) solid color-mix(in srgb, var(--border) 70%, transparent); }
+.seg { display: inline-flex; max-width: 100%; border: var(--hair) solid color-mix(in srgb, var(--border) 70%, transparent); }
 .seg.fill { display: flex; }
-.seg > button { min-height: 36px; min-width: 44px; padding: 0 12px; font-size: 12.5px; color: var(--muted); position: relative; }
-.seg.fill > button { flex: 1; min-height: 44px; font-size: 13px; }
+.seg > button { min-height: 44px; min-width: 44px; padding: 0 12px; overflow-wrap: anywhere; font-size: calc(12.5px * var(--text-scale)); color: var(--muted); position: relative; }
+.seg.fill > button { flex: 1; min-height: 44px; font-size: calc(13px * var(--text-scale)); }
 .seg > button + button { border-left: var(--hair) solid color-mix(in srgb, var(--border) 70%, transparent); }
-.seg > button::after { content: ""; position: absolute; inset: -4px 0; } /* 44pt target */
 .seg > button.on { color: var(--text); background: var(--selection-background); box-shadow: inset 0 -2px 0 var(--accent); font-weight: 650; }
 .seg > button:disabled { opacity: 0.35; }
 @keyframes pulse { 50% { opacity: 0.45; } }

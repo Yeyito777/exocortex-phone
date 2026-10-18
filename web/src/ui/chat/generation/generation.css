@@ -11,7 +11,7 @@
   padding: 6px 0;
   text-align: left;
   border-bottom: var(--hair) solid color-mix(in srgb, var(--border) 28%, transparent);
-  font-size: 14px;
+  font-size: calc(14px * var(--text-scale));
 }
 .gen-label { flex: none; color: var(--text); }
 .gen-value { flex: 1; min-width: 0; text-align: right; color: var(--secondary-accent); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
@@ -22,7 +22,7 @@
   width: 100%;
   height: 100%;
   opacity: 0;
-  font-size: 16px;
+  font-size: max(16px, calc(16px * var(--text-scale)));
   -webkit-appearance: none;
   appearance: none;
 }
@@ -34,22 +34,7 @@
 .gen-switch-text { flex: 1; display: flex; flex-direction: column; gap: 2px; }
 .gen-detail { font-size: var(--fs-meta); color: var(--muted); }
 .gen-buttons { display: flex; flex-direction: column; gap: 8px; padding: 12px 0 4px; }
-.gen-primary, .gen-secondary {
-  min-height: 48px;
-  padding: 0 16px;
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  font-size: 14px;
-  font-weight: 650;
-}
-.gen-primary { background: var(--accent); color: var(--on-accent); }
-.gen-primary:disabled { background: color-mix(in srgb, var(--text) 8%, transparent); color: color-mix(in srgb, var(--text) 35%, transparent); }
-.gen-secondary { border: var(--hair) solid color-mix(in srgb, var(--border) 60%, transparent); color: var(--secondary-accent); }
-.gen-secondary.danger { color: var(--error); border-color: color-mix(in srgb, var(--error) 50%, transparent); }
-.gen-secondary:disabled { opacity: 0.35; }
-.gen-primary:active:not(:disabled), .gen-secondary:active:not(:disabled) { transform: scale(0.98); }
-.gen-note { padding: 8px 0; font-size: 12px; color: var(--muted); }
-.gen-msg { margin-top: 8px; padding: 10px 12px; font-size: 12.5px; line-height: 1.4; border: var(--hair) solid color-mix(in srgb, var(--border) 50%, transparent); white-space: pre-wrap; }
+.gen-note { padding: 8px 0; font-size: calc(12px * var(--text-scale)); color: var(--muted); }
+.gen-msg { margin-top: 8px; padding: 10px 12px; font-size: calc(12.5px * var(--text-scale)); line-height: 1.4; border: var(--hair) solid color-mix(in srgb, var(--border) 50%, transparent); white-space: pre-wrap; }
 .gen-msg.error { color: var(--error); border-color: color-mix(in srgb, var(--error) 50%, transparent); }
-.gen-defaults { margin: 4px 0 0; font-family: var(--font-mono); font-size: 12.5px; line-height: 1.55; white-space: pre-wrap; color: color-mix(in srgb, var(--text) 85%, transparent); }
+.gen-defaults { margin: 4px 0 0; font-family: var(--font-mono); font-size: calc(12.5px * var(--text-scale)); line-height: 1.55; white-space: pre-wrap; color: color-mix(in srgb, var(--text) 85%, transparent); }

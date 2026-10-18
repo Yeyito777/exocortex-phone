@@ -3,7 +3,129 @@
 Branch `feat/qa`, based on `main` at 5a020a4 (the five merged feature branches).
 The work was done on the Mac against the real daemon through the dev bridge.
 It followed AGENTS.md: mutations only inside this checkout's `phone-app-test` folder, using `claude-haiku-5-5`.
+The remaining issues it listed were then fixed by the polish pass on `feat/polish` (next section).
 Everything the suites created is deleted: `bun e2e/cleanup.ts --yes` reported 62 conversations plus the folder, and a dry run afterwards reports none.
+
+## Polish pass (`feat/polish`)
+
+Based on `main` at 2766f09. Done on the Mac against the real daemon through the dev bridge (port 5371), following AGENTS.md. Mutations stayed inside this checkout's `phone-app-test` folder with `claude-haiku-5-5`. `bun e2e/cleanup.ts --yes` deleted 14 conversations and the folder; a dry run afterwards reports none.
+
+### What changed
+
+1. **Touch targets.** Every control is at least 44×44 pt. That includes these fixes:
+   - inputs: `.find-input`, `.sbs-filter input` and `.reader-find-input`;
+   - the sidebar search field (the whole bar height is the target; the box is drawn inset) and its clear button;
+   - the emoji marks (a 5-column grid; nine at 38 pt did not fit one row);
+   - the composer's error close (was 44×32), the settings copy buttons (were 20 pt), the chat title (42 pt);
+   - segmented controls (were 36 pt with a pseudo-element);
+   - the update chip, the attachment remove button (now 44×44, ending at the next chip's edge).
+
+   The token heatmap had 182 buttons of 12 pt. It is now one surface: tap or drag across it to read a day.
+
+   The whole app was audited, not just these. `e2e/touch-targets.ts` measures the region that actually activates each visible control with `elementFromPoint`, so pseudo-element extensions count and covered edges do not. The tour runs it on every screenshot.
+2. **One button family** in `styles/base.css`:
+   - `btn primary`, `btn secondary`, `btn destructive`, `btn plain`;
+   - `block` makes a button share a `.btn-row` equally.
+
+   It replaces `sbs-btn`, `sheet-btn`, `gen-primary`/`gen-secondary`, `ops-primary`, `ops-chip-btn`, `chip-btn`, `text-btn`, `ops-link` and `reader-btn`. `.danger` is gone; `.destructive` is the only destructive modifier.
+
+   **One icon module**: `src/ui/icons.tsx`. The reader, sidebar, ops and media icon files were merged into it and the duplicates collapsed: `IconDoc` ×3 (plus `IconPrompt`), `IconShare` ×2, `IconPencil` ×2, `IconFolderSmall`, `IconEllipsis`, `IconSave`, `IconMoveUp`/`IconMoveDown` and `IconTasks`. The composer's inline warning SVG now uses `IconWarning`.
+3. **Text size everywhere.**
+   - Every font size multiplies by `--text-scale`. `test/text-scale.test.ts` fails on any fixed font size; the exceptions are the setting's two "A" glyphs and the boot error.
+   - 16 px inputs use `max(16px, …)`.
+   - Icons next to text scale with `--icon-scale` (clamped 1–1.5). This covers the composer's buttons and the topbar icons.
+   - Boxes that hold text use `min-height`.
+   - **Sidebar.** Rows and headers compute their height from the scale (`rowHeights`): rows are 58 px up to Default, 73 px at Extra large +1, and 107 px at Accessibility 3. `VirtualList` re-lays out when the height function changes. The old ×1.24 cap is gone.
+   - **Anchored menus** widen (up to the screen) and their rows grow. **Picker** rows, header and hint grow.
+   - **Dense layouts re-stack under `html.text-large`:**
+     - the accounts grid (usage columns under the name);
+     - the ops key/value rows (key above value);
+     - theme cards (auto-fit columns);
+     - the text-size row (controls wrap as one group);
+     - the new-chat header.
+4. **One relative-time format.** `formatAgo` in `src/ui/time.ts` matches the old app's sidebar: `RelativeDateTimeFormatter`, `.abbreviated`, `.numeric`, "now" under a minute. It gives "5 min. ago", "2 hr. ago", "3 days ago", "1 wk. ago".
+   - It replaces ops' "5m ago"/"just now" and the accounts sheet's duration-plus-"ago".
+   - The ops views no longer run their own intervals; they use the shared second and minute clocks.
+   - `formatRelative`, `ago` and `useTicker` were removed.
+5. **One connection wording.** `src/state/connection.ts` (`App.connection`) is used by:
+   - the sidebar's empty state and pill;
+   - the chat subtitle;
+   - the model inspector;
+   - the settings card.
+
+   `App.reconnect()` is the one Retry/Reconnect action.
+6. **`/rename`** (and `/rename` with no title, which generates one) goes through `sidebarActions.renameConversation`/`generateTitle`: optimistic, verified, and rolled back on failure. A new `throws` option sends the error to the composer label instead of a toast. It keeps the chat's emoji mark using the sidebar's `MARKS`; the command's own copy of the list was removed.
+7. **Stop slots.** `TurnOps.stopping` holds one slot per conversation (a set). "Stop subagent" no longer occupies the open chat's slot. The Activity row shows "stopping…" while a subagent stops. The composer's Stop button reads the same state instead of keeping its own.
+8. **Picker header.** It names what is being completed: Commands, Macros, Files, or the argument, e.g. "Provider" after `/model `, "Model" after `/model anthropic `, "Title" for `/rename x`, "Fast mode", "Effort". The typed prefix is shown beside it.
+   - Names come from the new `SlashCommand.argNames`, or from plain `<arg>`/`[arg]` tokens of `usage`; macro arguments read "Options".
+   - Before, `/model ` (with the trailing space) read "Commands".
+
+### Evidence
+
+| check | result |
+|---|---|
+| `bun test` (Mac, bun 1.3.14) | **256/256** (+7: text-scale guard ×2, relative time, connection wording, picker header ×2, per-conversation stop slots) |
+| `bun run typecheck` / `bun run build` | clean / ok. Main chunk 421.7 kB / 133.3 kB gzip (was 422.9 / 133.7) |
+| `e2e/run.ts` | 7/7 default, 9/9 `--live` |
+| `e2e/ops.ts` | 8/8, 16/16 `--live` |
+| `e2e/media.ts` | 5/5, 9/9 `--live` |
+| `e2e/sidebar.ts` | 10/10 (new text-size check), 20/20 `--live` |
+| `e2e/composer.ts` | 14/14, 18/18 `--live` |
+| `e2e/transcript-ui.ts` | 16/16 |
+| `e2e/transcript-live.ts` | 4/4, 5/5 `--live` |
+| `e2e/transcript-perf.ts` | 4/4 |
+| touch targets under 44 pt | **0**, across 119 default-size and 143 Accessibility 3 screenshots in all three themes (before: 199 findings on one whale default pass, mostly heatmap cells, plus the chat title and the segmented controls) |
+
+The new sidebar check runs at Extra small, Default, XXL and Accessibility 3. At each size it scrolls a flat list of about 500 rows (search "e"), dispatching a scroll event and rendering each step. It asserts:
+- no title, meta or header text is clipped by its row;
+- the window follows the scroll;
+- the DOM stays windowed.
+
+| size | row | rows in DOM | worst main-thread stall |
+|---|---|---|---|
+| Extra small | 58 px | ≤35 | 22 ms |
+| Default | 58 px | ≤35 | 18 ms |
+| XXL | 73 px | ≤28 | 32 ms |
+| Accessibility 3 | 107 px | ≤19 | 9 ms |
+
+Frame spacing is not a usable measure in headless WebKit: it throttles rAF to about 2.5 fps whatever the work. The stall is measured with run.ts's 10 ms interval probe instead.
+
+**Runs that failed first, with their causes:**
+- The first default run had `run` composer geometry 6/7, `media` voice 3/5 and the sidebar text-size check failing.
+  - The tour's text-size reset was not persisted before the page closed (it now flushes). The bridge's storage still held Accessibility 3, so `run` and `media` measured an XXL composer.
+  - The aborted media run then left the dev bridge's fake recorder busy until the bridge was restarted.
+  - The sidebar check first measured rAF spacing (see above) on a list that never scrolled: the folder tree is mostly collapsed. It now uses the flat search list and the stall probe.
+- The first `sidebar --live` was 19/20: the folder-inspector save used an old selector.
+
+All the counts in the table are re-runs on the same `src`; only e2e files changed between them.
+
+`sidebar --live` also recorded an earlier run's clone instead of the new one when run twice without cleanup. That left one clone unrecorded; it was identified (created by this run, in our folder, 0 messages) and deleted. The script now excludes recorded ids. That last e2e fix was not re-run live.
+
+### Walkthrough
+
+`bun e2e/qa-tour.ts --out=polish/default` and `--text=6 --out=polish/xxl` produced 262 screenshots in `web/.artifacts/polish/`, reviewed as contact sheets in `*/grids/`. The tour gained:
+- the rename and move sheets, the folder inspector, Accounts and Token statistics;
+- `/model anthropic ` and the `/rename x` hint;
+- the `--text` and `--out` options;
+- the touch-target audit.
+
+Found and fixed during review, all at Accessibility 3:
+- anchored menu labels truncated at 244 pt;
+- account usage numbers overlapping;
+- ops keys running into values ("Daemon connections");
+- the third theme card cut off;
+- "NEW CHAT · PHONE-APP-TEST" overflowing the left edge;
+- the "Run" label overflowing its capsule;
+- the System prompt tabs overflowing;
+- the sidebar search placeholder truncated (it is a hint, so it is capped at ×1.6);
+- icons that stayed 16–22 pt beside 30 pt text.
+
+Default size in all three themes: no regressions. Cerberus's secondary and destructive buttons look alike because its accent is red; that is the theme's palette.
+
+### Known limits
+
+- At Accessibility 3 in Playwright's 664 pt viewport with the keyboard up, the slash picker does not open: there are 86 pt between the header and the island, below its 88 pt minimum. On the phone's 844 pt web view there is about 250 pt.
+- Long words still break inside narrow controls at Accessibility 3, e.g. "Effectiv|e prompt".
 
 ## What was checked
 
@@ -173,19 +295,10 @@ All 98 screenshots were reviewed. The fixes they led to are the ones above: erro
 - safe areas (`?safe=47,34`) are respected;
 - the composer rides above the simulated keyboard and its picker stays above the island.
 
-## Remaining issues (not fixed)
+## Remaining issues
 
-- **Small touch targets.**
-  - Inputs under 44 pt: `.find-input` 40, `.sbs-filter input` 38, `.reader-find-input` 36.
-  - Controls: `.sbs-mark` 40, `.chip-btn` 34.
-- **Button families.** Seven sheet button families remain (`sbs-btn`, `sheet-btn`, `gen-primary`, `ops-primary`, `ops-chip-btn`, `chip-btn`, `text-btn`). The destructive modifier is split between `.danger` and `.destructive`. Their text colours are unified via `--on-accent`; the shapes are not.
-- **Duplicated icons.** Overlapping icon definitions across five icon files (`IconDoc` ×3, `IconShare` ×2, `IconPencil` ×2, plus near-duplicates).
-- **Text size reach.** The text-size setting scales only what `a11y/text-size.css` lists. Ops, sidebar, turns and model-inspector sheets use fixed sizes.
-- **Relative time.** The sidebar says "5 min. ago" (TUI sidebar style) while ops and settings say "5m ago". Ops views also each run their own `useTicker` interval instead of the shared clocks.
-- **Connection status.** The wording and the reconnect action are duplicated across the sidebar pill, chat subtitle and settings card.
-- **`/rename`** still patches the sidebar directly instead of going through `sidebarActions.renameConversation`. It does verify with the daemon and roll back.
-- **"Stop subagent"** uses `app.abort(childId)`, which shares `TurnOps`' single stopping slot with the open chat's Stop. It works because it resolves on the ack.
-- **Picker title.** It reads "Commands N" when completing arguments (e.g. `/model `).
+The list this report originally ended with was fixed on `feat/polish`; see "Polish pass" below. What is still open:
+
 - **Not exercised.**
   - `bun e2e/media.ts --transcribe`, which calls daemon transcription, was not run.
   - Boot time was not measured on the phone, which would need a publish.
@@ -193,5 +306,6 @@ All 98 screenshots were reviewed. The fixes they led to are the ones above: erro
 
 ## Tools added
 
-- `e2e/qa-tour.ts`: read-only screenshot walkthrough in all three themes. It opens only this checkout's `phone-app-test` chats.
+- `e2e/qa-tour.ts`: read-only screenshot walkthrough in all three themes. It opens only this checkout's `phone-app-test` chats. `--text=<step>` and `--out=<dir>` were added by the polish pass.
+- `e2e/touch-targets.ts` (polish pass): the activating region of every visible control, measured with `elementFromPoint`; the tour writes `<out>/touch-targets.txt`.
 - Throwaway measurement scripts, not committed, in `web/.artifacts/qa/scripts/`: `boot-bench.ts`, `chunk-sizes.ts` (bytes per module from sourcemaps), `dead-css.ts`, `unused-exports.ts`, `grid.ts` (contact sheets).

@@ -54,7 +54,7 @@ function ChatHeader({ convId }: { convId: string | null }) {
   const summary = convId ? app.sidebar.conversations.value.get(convId) : undefined;
   const store = convId ? app.transcripts.peek(convId) : undefined;
   const state = store?.state.value;
-  const status = app.client.status.value;
+  const conn = app.connection.value;
   const streaming = app.isStreaming(convId);
   const draftId = convId ?? newDraftId(app.ui.newChatFolderId.value);
   const g = app.generation.resolve(convId, draftId);
@@ -64,7 +64,7 @@ function ChatHeader({ convId }: { convId: string | null }) {
 
   let subtitle = generationLabel(app, g);
   let dot: "accent" | "warning" | "error" | null = null;
-  if (status !== "ready") { subtitle = status === "handshaking" ? "Syncing…" : "Connecting…"; dot = "warning"; }
+  if (!conn.connected) { subtitle = conn.label; dot = conn.phase === "failed" ? "error" : "warning"; }
   else if (store?.loadError.value) { subtitle = "Couldn't load · Retry in menu"; dot = "error"; }
   else if (state?.retry) { subtitle = `Retrying · ${label}`; dot = "warning"; }
   else if (summary?.providerWaiting || state?.connectionWait) { subtitle = `Waiting · ${label}`; dot = "warning"; }
@@ -72,7 +72,7 @@ function ChatHeader({ convId }: { convId: string | null }) {
   else if (store?.loading.value && !state?.loaded) { subtitle = "Syncing…"; dot = "accent"; }
   const ctx = state?.contextTokens;
   const goal = state?.goal ?? summary?.goal ?? null;
-  if (goal && goal.status !== "complete" && dot !== "error" && status === "ready") subtitle += ` · goal ${goal.status}`;
+  if (goal && goal.status !== "complete" && dot !== "error" && conn.connected) subtitle += ` · goal ${goal.status}`;
 
   const menu = () => {
     if (!convId) {
@@ -106,7 +106,7 @@ function ChatHeader({ convId }: { convId: string | null }) {
           <span class="chat-subtitle">
             {dot && <span class={`sub-dot ${dot}`} />}
             <span class="chat-subtitle-text">{subtitle}</span>
-            {ctx != null && status === "ready" && !streaming && <span class="chat-ctx">· {formatTokens(ctx)} ctx</span>}
+            {ctx != null && conn.connected && !streaming && <span class="chat-ctx">· {formatTokens(ctx)} ctx</span>}
           </span>
         </button>
       }

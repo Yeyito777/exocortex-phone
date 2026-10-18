@@ -175,11 +175,11 @@ function GenerationSheet({ convId, draftId, onDone }: { convId: string | null; d
       )}
       <SwitchRow label="Use as daemon default" detail="Also save this selection for new chats on the daemon" on={makeDefault} disabled={!ready || app.generation.defaultsBusy.value} onToggle={() => setMakeDefault((v) => !v)} />
       <div class="gen-buttons">
-        <button class="gen-primary" disabled={cannotApply || (unchanged && !makeDefault)} onClick={() => void apply()}>
+        <button class="btn primary" disabled={cannotApply || (unchanged && !makeDefault)} onClick={() => void apply()}>
           {busy ? <span class="spinner" /> : convId ? "Apply configuration" : "Use for this draft"}
         </button>
         {!convId && !resolved.inherited && (
-          <button class="gen-secondary" disabled={busy} onClick={() => { app.generation.inheritDefaults(draftId); app.haptic("light"); setForm(initialForm(app, convId, draftId)); }}>
+          <button class="btn secondary" disabled={busy} onClick={() => { app.generation.inheritDefaults(draftId); app.haptic("light"); setForm(initialForm(app, convId, draftId)); }}>
             Use daemon defaults for this draft
           </button>
         )}
@@ -191,7 +191,7 @@ function GenerationSheet({ convId, draftId, onDone }: { convId: string | null; d
         <>
           <pre class="gen-defaults selectable">{formatDefaults(snapshot)}</pre>
           <div class="gen-buttons">
-            <button class="gen-secondary danger" disabled={busy || !ready || app.generation.defaultsBusy.value || !snapshot.configured} onClick={resetDefaults}>
+            <button class="btn destructive" disabled={busy || !ready || app.generation.defaultsBusy.value || !snapshot.configured} onClick={resetDefaults}>
               Reset daemon default to app default
             </button>
           </div>
@@ -203,7 +203,7 @@ function GenerationSheet({ convId, draftId, onDone }: { convId: string | null; d
       {convId && (
         <>
           <div class="gen-section eyebrow">Activity</div>
-          <div class="gen-row"><span class="gen-label">Connection</span><span class="gen-value">{ready ? "Ready" : "Connecting"}</span></div>
+          <div class="gen-row"><span class="gen-label">Connection</span><span class="gen-value">{app.connection.value.label}</span></div>
           <div class="gen-row"><span class="gen-label">Context</span><span class="gen-value selectable">{fmt(ctxTokens)} / Max {fmt(maxCtx)}</span></div>
         </>
       )}

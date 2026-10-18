@@ -9,7 +9,7 @@ import type { App } from "../../state/app";
 import type { UserMsg } from "../../state/transcript/model";
 import { useApp } from "../context";
 import { openActionSheet, openSheet, type SheetAction } from "../overlay/overlay";
-import { IconBackground, IconPencil, IconRewind } from "../media/icons";
+import { IconBackground, IconPencil, IconRewind } from "../icons";
 import { registerChatMenuActions } from "../chat/menu";
 import { orderQueued } from "./QueuedRow";
 import { queueLabel } from "../../state/queue-ops";
@@ -68,9 +68,9 @@ function RewindSheet({ convId, msg, onDone, setBusy }: { convId: string; msg: Us
       {error && <div class="sheet-error selectable" role="alert">{error}</div>}
       <textarea ref={ta} class="sheet-textarea" rows={7} value={text} disabled={busy} onInput={(e) => setText((e.target as HTMLTextAreaElement).value)} aria-label="Edited message" />
       {busy && <div class="sheet-progress"><span class="spinner" /> Waiting for daemon acknowledgement…</div>}
-      <div class="sheet-buttons">
-        <button class="sheet-btn" disabled={busy} onClick={onDone}>Cancel</button>
-        <button class="sheet-btn destructive" disabled={busy || streaming} onClick={() => void rewind()}>Rewind and return to draft</button>
+      <div class="btn-row">
+        <button class="btn secondary block" disabled={busy} onClick={onDone}>Cancel</button>
+        <button class="btn destructive block rewind-confirm" disabled={busy || streaming} onClick={() => void rewind()}>Rewind and return to draft</button>
       </div>
     </div>
   );

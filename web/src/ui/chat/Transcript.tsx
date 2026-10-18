@@ -558,7 +558,7 @@ export function Transcript({ store }: { store: TranscriptStore }) {
             {lo > 0 ? null : loadingOlder ? (
               <span class="edge-loading meta"><span class="spinner" /> Loading earlier…</span>
             ) : olderError ? (
-              <button class="text-btn small" onClick={() => app.loadOlder(store.convId)}>Earlier history timed out. Retry loading.</button>
+              <button class="btn secondary" onClick={() => app.loadOlder(store.convId)}>Earlier history timed out. Retry loading.</button>
             ) : hasOlder ? <span class="meta">·</span> : state.loaded && rows.length ? <span class="meta edge-label">Beginning of conversation</span> : null}
           </div>
           <div class="vrows" ref={vrows}>
@@ -594,7 +594,7 @@ function TranscriptStatus({ store, empty }: { store: TranscriptStore; empty: boo
     return (
       <div class="transcript-status" data-key="__status" role="alert">
         <span class="error-text">{error}</span>
-        <button class="text-btn small" onClick={() => app.requestLoad(store.convId)}>Retry</button>
+        <button class="btn secondary" onClick={() => app.requestLoad(store.convId)}>Retry</button>
       </div>
     );
   }

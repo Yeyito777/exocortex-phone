@@ -25,7 +25,8 @@ function childGlyphColor(app: App, row: ActivityRow): string | null {
 function RowView({ row, onTap, onMore }: { row: ActivityRow; onTap(): void; onMore?: () => void }) {
   const app = useApp();
   const glyph = childGlyphColor(app, row);
-  const stopping = row.task ? app.ops.stopping.value.has(row.task.id) : false;
+  // Background tasks stop through stop_task; a subagent is its own conversation's Stop.
+  const stopping = row.task ? app.ops.stopping.value.has(row.task.id) || app.turns.stopping.value.has(row.task.id) : false;
   return (
     <>
       {row.divider && <div class="act-divider eyebrow"><span>{row.divider}</span></div>}
@@ -159,8 +160,8 @@ function ActivitySheet({ convId, close }: { convId: string; close(): void }) {
         <ActivityList convId={convId} close={close} />
       </div>
       <div class="ops-footer-btns">
-        <button class="ops-chip-btn" onClick={() => openGoal(app, convId)}>Goal…</button>
-        <button class="ops-chip-btn" onClick={() => openChrono(app, convId)}>Chrono…</button>
+        <button class="btn secondary" onClick={() => openGoal(app, convId)}>Goal…</button>
+        <button class="btn secondary" onClick={() => openChrono(app, convId)}>Chrono…</button>
         <span class="meta ops-footer-note">{summary?.title?.trim() || ""}</span>
       </div>
     </div>

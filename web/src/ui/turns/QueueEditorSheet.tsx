@@ -79,9 +79,9 @@ function QueueEditor({ queueId, onDone, setBusy }: { queueId: string; onDone: ()
           ))}
         </div>
       )}
-      <div class="sheet-buttons">
-        <button class="sheet-btn" disabled={busy} onClick={onDone}>Cancel</button>
-        <button class="sheet-btn primary" disabled={!canSave} onClick={() => void save()}>
+      <div class="btn-row">
+        <button class="btn secondary block" disabled={busy} onClick={onDone}>Cancel</button>
+        <button class="btn primary block" disabled={!canSave} onClick={() => void save()}>
           {busy ? <span class="spinner" /> : "Save"}
         </button>
       </div>

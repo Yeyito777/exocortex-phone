@@ -10,9 +10,8 @@ import { orderQueued, queueLabel as tuiQueueLabel } from "../chat/queue-labels";
 import type { App } from "../../state/app";
 import { ImageStrip } from "../chat/blocks";
 import { useApp } from "../context";
-import { IconCopy, IconTrash } from "../icons";
+import { IconArrowDown, IconArrowUp, IconCopy, IconPencil, IconRewind, IconTrash } from "../icons";
 import { openActionSheet } from "../overlay/overlay";
-import { IconMoveDown, IconMoveUp, IconPencil, IconRewind } from "../media/icons";
 import { openQueueEditor } from "./QueueEditorSheet";
 import "./turns.css";
 
@@ -39,8 +38,8 @@ export function openQueuedActions(app: App, q: QueuedMessageInfo): void {
       { label: "Edit…", detail: q.command ? "Arguments of the queued command" : "Text, delivery and images", icon: <IconPencil />, disabled: !editable, run: () => openQueueEditor(q.id) },
       { label: "Edit in composer", detail: "Remove from the queue and put it back in the draft", icon: <IconRewind />, disabled: !!q.command, run: () => void app.queueOps.pullBack(q) },
       ...(bounds.up || bounds.down ? [
-        { label: "Move earlier", icon: <IconMoveUp />, disabled: !bounds.up || optimistic, run: () => void app.queueOps.move(q.id, "up") },
-        { label: "Move later", icon: <IconMoveDown />, disabled: !bounds.down || optimistic, run: () => void app.queueOps.move(q.id, "down") },
+        { label: "Move earlier", icon: <IconArrowUp stroke-width="1.8" />, disabled: !bounds.up || optimistic, run: () => void app.queueOps.move(q.id, "up") },
+        { label: "Move later", icon: <IconArrowDown stroke-width="1.8" />, disabled: !bounds.down || optimistic, run: () => void app.queueOps.move(q.id, "down") },
       ] : []),
       { label: "Copy text", icon: <IconCopy />, run: () => app.copy(q.text) },
       { label: "Remove from queue", icon: <IconTrash />, destructive: true, run: () => void app.queueOps.remove(q.id) },

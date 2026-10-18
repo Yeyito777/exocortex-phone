@@ -11,8 +11,7 @@
 import { useEffect, useMemo, useRef, useState } from "preact/hooks";
 import { useApp } from "../context";
 import { openSheet } from "../overlay/overlay";
-import { IconChevronDown, IconCopy, IconSearch } from "../icons";
-import { IconChevronUp, IconShare } from "./icons";
+import { IconChevronDown, IconChevronUp, IconCopy, IconSearch, IconShare } from "../icons";
 import { findMatches, READER_MAX_MATCHES, shareText, type ReaderOptions } from "./index";
 import "./reader.css";
 
@@ -80,7 +79,7 @@ export function ReaderView({ title, text, query: initialQuery, onDone, empty }: 
   return (
     <div class="reader">
       <div class="reader-bar">
-        {onDone && <button class="reader-btn primary" onClick={onDone}>Done</button>}
+        {onDone && <button class="btn plain reader-done" onClick={onDone}>Done</button>}
         <span class="reader-meta meta">{text ? `${text.length.toLocaleString("en-US")} characters` : ""}</span>
         <button class={`reader-icon${findOpen ? " on" : ""}`} aria-label="Find in text" aria-pressed={findOpen} disabled={!text} onClick={() => setFindOpen(!findOpen)}><IconSearch /></button>
         <button class="reader-icon" aria-label="Copy full text" disabled={!text} onClick={() => app.copy(text)}><IconCopy /></button>

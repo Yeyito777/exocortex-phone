@@ -3,20 +3,27 @@
  * screen, sheet and menu in all three themes, against the real daemon through
  * the dev bridge. Read-only: the only conversations it opens are the ones this
  * checkout created in phone-app-test (`.artifacts/test-state.json`), so no
- * unread mark is cleared. Screenshots: web/.artifacts/qa/<theme>-NN-*.png
+ * unread mark is cleared. Screenshots: web/.artifacts/<out>/<theme>-NN-*.png
+ * (default out: qa). Every screen is also audited for touch targets under
+ * 44pt (e2e/touch-targets.ts); the list is written to <out>/touch-targets.txt.
  *
- *   EXO_WEB_URL=http://127.0.0.1:<bridge>/ bun e2e/qa-tour.ts [--theme=whale]
+ *   EXO_WEB_URL=http://127.0.0.1:<bridge>/ bun e2e/qa-tour.ts [--theme=whale] [--text=6] [--out=polish/xxl]
+ *
+ * --text is the text-size step relative to Default (-2 … 6; 6 = Accessibility 3).
  */
-import { mkdirSync } from "node:fs";
+import { mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import type { Page } from "playwright-core";
 import { BASE_URL, openPhone } from "./browser";
 import { ARTIFACTS, loadTestState } from "./daemon";
 import { touchDown, touchUp } from "./touch";
+import { smallTargets } from "./touch-targets";
 
-const OUT = join(ARTIFACTS, "qa");
+const arg = (name: string) => process.argv.find((a) => a.startsWith(`--${name}=`))?.slice(name.length + 3);
+const OUT = join(ARTIFACTS, arg("out") ?? "qa");
 mkdirSync(OUT, { recursive: true });
-const only = process.argv.find((a) => a.startsWith("--theme="))?.slice(8);
+const textStep = Number(arg("text") ?? 0);
+const only = arg("theme");
 const themes = only ? [only] : ["whale", "cerberus", "tonikawa"];
 const st = loadTestState();
 if (!st.conversations.length) throw new Error("no test conversations: run the --live suites first");
@@ -27,6 +34,8 @@ const app = (js: string) => p.evaluate(`(() => { const app = window.__exoApp; ${
 await p.waitForFunction(() => (window as any).__exoApp?.client.status.value === "ready", null, { timeout: 30000 });
 const issues: string[] = [];
 s.page.on("pageerror", (e) => issues.push(`pageerror: ${e.message}`));
+const targets: string[] = [];
+await app(`app.settings.update({ textSize: ${textStep} });`);
 
 async function closeSheets(page: Page) {
   for (let i = 0; i < 5 && (await page.locator(".overlay").count()); i++) {
@@ -52,7 +61,11 @@ for (const theme of themes) {
   const shot = async (name: string) => {
     // Sheets slide in after a frame (slow in headless WebKit): wait until every one is shown and settled.
     await p.waitForFunction(() => [...document.querySelectorAll(".overlay")].every((o) => o.classList.contains("shown")), null, { timeout: 5000 }).catch(() => {});
-    await p.waitForTimeout(600); await p.screenshot({ path: join(OUT, `${theme}-${String(++n).padStart(2, "0")}-${name}.png`) }); };
+    await p.waitForTimeout(600);
+    const file = `${theme}-${String(++n).padStart(2, "0")}-${name}`;
+    await p.screenshot({ path: join(OUT, `${file}.png`) });
+    for (const t of await smallTargets(p)) targets.push(`${file}: ${t.label} ${t.w}×${t.h}`);
+  };
   await app(`app.settings.update({ theme: ${JSON.stringify(theme)} }); app.setPage("sidebar"); app.sidebar.search.value = "";`);
   await p.waitForTimeout(900);
   await shot("sidebar");
@@ -82,8 +95,34 @@ for (const theme of themes) {
     await touchUp(p, pt);
     await p.waitForSelector(".am-menu", { timeout: 3000 }).catch(() => issues.push("long-press menu did not open"));
     await shot("sidebar-row-menu");
-    await closeSheets(p);
+    // The menu's sheets (opening them changes nothing; each is cancelled).
+    for (const [label, name] of [["Rename…", "sheet-rename"], ["Move to folder…", "sheet-move"]] as const) {
+      const item = p.locator(".am-item", { hasText: label });
+      if (await item.count()) { await item.click(); await p.waitForTimeout(500); await shot(name); }
+      await closeSheets(p);
+      if (name === "sheet-rename") {
+        const pt2 = await touchDown(p, sel);
+        await p.waitForTimeout(800);
+        await touchUp(p, pt2);
+        await p.waitForSelector(".am-menu", { timeout: 3000 }).catch(() => issues.push("long-press menu did not reopen"));
+      }
+    }
   } else issues.push("own row not visible for long-press");
+  // Our folder's inspector.
+  if (st.folderId) {
+    await p.locator(".search-field input").fill("phone-app-test");
+    await p.waitForTimeout(600);
+    const fsel = `[data-sb-key="f:${st.folderId}"]`;
+    if (await p.locator(fsel).count()) {
+      const pt = await touchDown(p, fsel);
+      await p.waitForTimeout(800);
+      await touchUp(p, pt);
+      await p.waitForSelector(".am-menu", { timeout: 3000 }).catch(() => {});
+      const item = p.locator(".am-item", { hasText: "Instructions & info" });
+      if (await item.count()) { await item.click(); await p.waitForTimeout(700); await shot("sheet-folder-inspector"); }
+      await closeSheets(p);
+    }
+  }
   await p.locator(".search-clear").click().catch(() => {});
 
   // A chat with content.
@@ -158,6 +197,12 @@ for (const theme of themes) {
   await p.locator(".composer textarea").fill("/model ");
   await p.waitForTimeout(400);
   await shot("composer-slash-args");
+  await p.locator(".composer textarea").fill("/model anthropic ");
+  await p.waitForTimeout(400);
+  await shot("composer-slash-args-2");
+  await p.locator(".composer textarea").fill("/rename x");
+  await p.waitForTimeout(400);
+  await shot("composer-slash-hint");
   await p.locator(".composer textarea").fill("");
   await p.locator(".composer textarea").blur();
   await fetch(new URL("/__dev/keyboard?height=0", BASE_URL), { method: "POST" });
@@ -184,7 +229,7 @@ for (const theme of themes) {
     await p.evaluate((y) => document.querySelector(".settings-scroll")!.scrollTo(0, y), y);
     await shot(`settings-${i}`);
   }
-  for (const [label, name] of [["Connection diagnostics", "diagnostics"], ["Update history", "update-history"]] as const) {
+  for (const [label, name] of [["Connection diagnostics", "diagnostics"], ["Update history", "update-history"], ["Token statistics", "tokens"], ["Accounts", "accounts"]] as const) {
     const row = p.locator(".ops-nav-row", { hasText: label }).first();
     if (await row.count()) { await row.scrollIntoViewIfNeeded(); await row.click(); await p.waitForTimeout(900); await shot(`sheet-${name}`); await closeSheets(p); }
   }
@@ -202,7 +247,11 @@ await p.waitForTimeout(300);
 await p.screenshot({ path: join(OUT, "state-02-toast.png") });
 await p.waitForFunction(() => (window as any).__exoApp.client.status.value === "ready", null, { timeout: 30000 });
 
+// Persist the reset before closing: the next suite reuses this bridge's storage.
+await p.evaluate(() => { const a = (window as any).__exoApp; a.settings.update({ textSize: 0 }); return a.flush(); });
+writeFileSync(join(OUT, "touch-targets.txt"), targets.join("\n") + "\n");
 const errors = s.logs.filter((l) => l.startsWith("[pageerror]") || l.startsWith("[error]"));
 console.log(`screenshots in ${OUT}`);
+console.log(`${targets.length} touch targets under 44pt (${join(OUT, "touch-targets.txt")})`);
 console.log(issues.length || errors.length ? `issues:\n${[...issues, ...errors].join("\n")}` : "no issues");
 await s.close();

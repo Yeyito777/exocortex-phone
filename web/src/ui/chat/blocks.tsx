@@ -13,9 +13,8 @@ import type { Block, ImageAttachment, ImageRef, ThinkingBlock, ToolCallBlock, To
 import type { App } from "../../state/app";
 import type { TranscriptStore } from "../../state/transcripts";
 import { useApp } from "../context";
-import { IconChevronRight, IconCopy } from "../icons";
+import { IconChevronRight, IconCopy, IconOpen } from "../icons";
 import { openReader } from "../reader";
-import { IconOpen } from "../reader/icons";
 import { Markdown } from "./Markdown";
 import { isExpanded, toggleExpanded } from "./expansion";
 import { collapseToolCall, toolCallDisplay, type ToolCallDisplay } from "./tools/display";
@@ -217,7 +216,7 @@ function ToolOutput({ ctx, toolCallId, result, title, out }: { ctx: BlockContext
     body = (
       <div class="tool-pending">
         <span class="meta error-text">{out.error}</span>
-        <button class="text-btn small" onClick={() => ctx.app.loadToolOutputs(ctx.convId, [toolCallId])}>Retry result</button>
+        <button class="btn secondary" onClick={() => ctx.app.loadToolOutputs(ctx.convId, [toolCallId])}>Retry result</button>
       </div>
     );
   } else body = <div class="tool-pending meta"><span class="spinner" /> Loading output…</div>;

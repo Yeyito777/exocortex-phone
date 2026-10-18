@@ -7,8 +7,7 @@ import { useEffect, useLayoutEffect, useRef, useState } from "preact/hooks";
 import type { App } from "../../state/app";
 import { bytesToBase64 } from "../../util/wav";
 import { useApp } from "../context";
-import { IconClose } from "../icons";
-import { IconSave, IconShare } from "./icons";
+import { IconClose, IconDownload, IconShare } from "../icons";
 import { closeImageViewer, type ViewerImage, type ViewerState } from "./ImageViewer";
 import "./viewer.css";
 
@@ -158,7 +157,7 @@ export function Viewer({ state }: { state: ViewerState }) {
         <span class="viewer-meta meta">{metaLine(current)}</span>
         <span class="viewer-actions">
           <button class="icon-btn" aria-label="Share image" disabled={!!busy} onClick={() => void share()}>{busy === "share" ? <span class="spinner" /> : <IconShare />}</button>
-          <button class="icon-btn" aria-label="Save image" disabled={!!busy} onClick={() => void save()}>{busy === "save" ? <span class="spinner" /> : <IconSave />}</button>
+          <button class="icon-btn" aria-label="Save image" disabled={!!busy} onClick={() => void save()}>{busy === "save" ? <span class="spinner" /> : <IconDownload />}</button>
         </span>
       </div>
     </div>
@@ -312,7 +311,7 @@ function ZoomImage({ app, img, convId, active, onZoom }: { app: App; img: Viewer
         <div class="viewer-status">
           <div class="viewer-status-title">Image unavailable</div>
           <div class="meta">The image bytes are missing or could not be decoded.</div>
-          <button class="chip-btn accent" onClick={(e) => { e.stopPropagation(); setAttempt((a) => a + 1); }}>Retry</button>
+          <button class="btn secondary" onClick={(e) => { e.stopPropagation(); setAttempt((a) => a + 1); }}>Retry</button>
         </div>
       )}
     </div>

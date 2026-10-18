@@ -10,7 +10,8 @@ import { IconCopy } from "../icons";
 import { confirmAction } from "../overlay/overlay";
 import { Field, registerSettingsSection, SwitchRow, Toggle } from "../settings/sections";
 import { shareText } from "../reader";
-import { ago, NavRow, useTicker } from "./common";
+import { NavRow } from "./common";
+import { formatAgo, useMinuteTick } from "../time";
 import { confirmRollback, openDiagnostics, openUpdateHistory } from "./open";
 import { UsageLimits } from "./usage/Usage";
 
@@ -49,32 +50,14 @@ function NotificationsSection() {
   );
 }
 
-function connectionLabel(app: ReturnType<typeof useApp>): { connected: boolean; label: string } {
-  const status = app.client.status.value;
-  const ssh = app.ssh.value;
-  if (status === "ready") return { connected: true, label: "Connected" };
-  if (status === "handshaking") return { connected: false, label: "Syncing" };
-  if (ssh?.state === "connected" || status === "connecting") return { connected: false, label: "Connecting" };
-  if (ssh?.state === "waiting") return { connected: false, label: "Waiting to reconnect" };
-  if (ssh?.state === "failed") return { connected: false, label: "Connection failed" };
-  if (ssh?.state === "connecting") return { connected: false, label: "Connecting" };
-  return { connected: false, label: "Offline" };
-}
-
 function ConnectionSection() {
   const app = useApp();
-  useTicker(5_000);
+  useMinuteTick();
   const ssh = app.ssh.value;
-  const { connected, label } = connectionLabel(app);
-  const err = connected ? null : app.client.lastError.value ?? ssh?.error ?? null;
+  const { connected, label, error: err } = app.connection.value;
   const host = ssh?.host && ssh.host !== "fake" ? ssh.host.replace(/:\d+$/, "") : "yeyito.dev";
   const latency = app.client.latencyMs.value;
   const id = app.identity.value;
-  const reconnect = () => {
-    app.haptic("light");
-    void app.bridge.call("ssh.connect").catch(() => {});
-    app.client.reconnect("reconnect requested");
-  };
   return (
     <>
       <div class={`conn-card${connected ? " ok" : ""}`} role="status" aria-label={`${label}. ${err ?? `${host} · secure SSH`}`}>
@@ -85,8 +68,8 @@ function ConnectionSection() {
         </span>
         {connected && latency != null && <span class="meta">{latency} ms</span>}
       </div>
-      {!connected && <button class="ops-row-btn" onClick={reconnect}>Reconnect</button>}
-      {ssh?.connectedAt && connected && <Field label="SSH session" value={`up since ${new Date(ssh.connectedAt).toLocaleTimeString("en-GB", { hour: "2-digit", minute: "2-digit" })} (${ago(ssh.connectedAt)})`} />}
+      {!connected && <button class="ops-row-btn" onClick={() => app.reconnect()}>Reconnect</button>}
+      {ssh?.connectedAt && connected && <Field label="SSH session" value={`up since ${new Date(ssh.connectedAt).toLocaleTimeString("en-GB", { hour: "2-digit", minute: "2-digit" })} (${formatAgo(ssh.connectedAt)})`} />}
       <NavRow label="Connection diagnostics" detail={`${app.ops.diagnostics.sshDrops.value} SSH drop${app.ops.diagnostics.sshDrops.value === 1 ? "" : "s"} · ${Math.max(0, app.client.connections.value - 1)} daemon reconnects since launch`} onClick={openDiagnostics} />
 
       <div class="ops-subhead eyebrow">SSH</div>
@@ -148,17 +131,17 @@ function UpdatesSection() {
   const busy = app.updates.busy.value;
   const err = app.updates.error.value ?? st?.lastError;
   const has = (m: string) => app.bridge.has(m);
-  useTicker(30_000);
+  useMinuteTick();
   return (
     <>
       <Field label="Bundle" value={`${st?.current.version ?? hello.bundle.version} (${st?.current.source ?? hello.bundle.source})`} mono />
-      <Field label="Update state" value={`${st?.state ?? "unknown"}${st?.lastCheckAt ? ` · checked ${ago(st.lastCheckAt)}` : ""}`} />
+      <Field label="Update state" value={`${st?.state ?? "unknown"}${st?.lastCheckAt ? ` · checked ${formatAgo(st.lastCheckAt)}` : ""}`} />
       {staged && <Field label="Ready to apply" value={`${staged.version}${staged.notes ? ` — ${staged.notes}` : ""}`} mono />}
       {err && <div class="meta error-text">{err}</div>}
-      <div class="button-row">
-        <button class="text-btn" disabled={!has("updates.check") || !!busy} onClick={() => { app.haptic("light"); void app.updates.check(); }}>{busy === "checking" ? "Checking…" : "Check now"}</button>
-        <button class="text-btn" disabled={!staged || !!busy} onClick={() => void app.updates.apply()}>{busy === "applying" ? "Applying…" : "Apply"}</button>
-        <button class="text-btn danger" disabled={!has("updates.rollback") || !!busy} onClick={() => confirmRollback(app)}>Rollback</button>
+      <div class="btn-row wrap button-row">
+        <button class="btn secondary" disabled={!has("updates.check") || !!busy} onClick={() => { app.haptic("light"); void app.updates.check(); }}>{busy === "checking" ? "Checking…" : "Check now"}</button>
+        <button class="btn secondary" disabled={!staged || !!busy} onClick={() => void app.updates.apply()}>{busy === "applying" ? "Applying…" : "Apply"}</button>
+        <button class="btn destructive" disabled={!has("updates.rollback") || !!busy} onClick={() => confirmRollback(app)}>Rollback</button>
       </div>
       <NavRow label="Update history" detail="Bundles, boots and release notes" onClick={openUpdateHistory} />
     </>

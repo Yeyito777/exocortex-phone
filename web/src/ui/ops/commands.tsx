@@ -14,6 +14,7 @@ registerCommand({
   name: "goal",
   description: "Show, set, pause, resume, complete or clear a goal",
   usage: "/goal [objective|max-time <duration> <objective>|pause|resume|complete|clear]",
+  argNames: ["action"],
   rank: 36,
   choices: [
     { name: "pause", desc: "stop goal work until explicitly resumed" },
@@ -57,6 +58,7 @@ registerCommand({
   name: "chrono",
   description: "Schedule a message or shell command, once or repeating",
   usage: "/chrono <when> <message|!command> · /chrono list · /chrono cancel <id|all>",
+  argNames: (w) => (w.length === 0 ? "action" : w.length === 1 && w[0] === "cancel" ? "schedule" : w.length === 1 && w[0] === "every" ? "interval" : undefined),
   needsConversation: true,
   rank: 37,
   getArgs: (app) => {
@@ -158,6 +160,7 @@ registerCommand({
   name: "hide",
   description: "Censor emails in Accounts and usage",
   usage: "/hide [on|off]",
+  argNames: ["setting"],
   choices: [{ name: "on", desc: "Hide emails" }, { name: "off", desc: "Show emails" }],
   run(app, args, ctx) {
     const a = args.trim().toLowerCase();

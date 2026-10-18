@@ -5,9 +5,8 @@
  */
 import type { App } from "../../state/app";
 import type { SheetAction } from "../overlay/overlay";
-import { IconCopy, IconSearch } from "../icons";
+import { IconCopy, IconExport, IconSearch } from "../icons";
 import { openReader } from "../reader";
-import { IconExport } from "../reader/icons";
 import { isHiddenMsg } from "./messages";
 import { exportTranscript } from "./plaintext";
 import { lazy, openLazy } from "../lazy";

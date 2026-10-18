@@ -8,22 +8,32 @@ import { convKey, displayTitle, folderIndicator, folderKey, markPrefix, type Act
 import type { SidebarRow } from "../../state/sidebar";
 import { useApp } from "../context";
 import { badgeCount } from "../format";
-import { IconChevronRight, IconFolderOpen, IconPin, IconPlus, IconStar } from "../icons";
+import { IconBellOff, IconChat, IconCheckCircle, IconChevronRight, IconCircle, IconFolderFill, IconFolderOpen, IconPin, IconPlus, IconStar } from "../icons";
 import { openActionSheet } from "../overlay/overlay";
 import { beginDrag, cancelDrag, drag, endDrag, menu, moveDrag, closeMenu } from "./interaction";
 import { openConversationMenu, openFolderMenu, rectOf } from "./menus";
 import { DRAG_START_PX, usePress } from "./press";
-import { IconBellOff, IconChat, IconCheckCircle, IconCircle, IconFolder } from "./sidebar-icons";
-import { formatAgo, minuteClock } from "./time";
+import { formatAgo, minuteClock } from "../time";
 
-export const ROW_H = 58;
-export const HEADER_H = 32;
-export const DIVIDER_H = 11;
 const INDENT = 14;
 
-export function rowHeight(r: SidebarRow): number {
-  return r.kind === "header" ? HEADER_H : r.kind === "divider" ? DIVIDER_H : ROW_H;
+/**
+ * Row heights for the virtual list at a text scale. A row holds a 15pt title
+ * and an 11pt meta line (line height 1.5): 58pt at the default size, growing
+ * with the text above it so nothing clips. One function per scale, so the
+ * list recomputes its offsets only when the scale changes.
+ */
+export function rowHeights(scale: number): (r: SidebarRow) => number {
+  let fn = heightFns.get(scale);
+  if (!fn) {
+    const row = Math.max(58, Math.ceil((15 + 11) * 1.5 * scale + 2 + 17));
+    const header = Math.max(32, Math.ceil(10 * 1.5 * scale + 17));
+    fn = (r) => (r.kind === "header" ? header : r.kind === "divider" ? 11 : row);
+    heightFns.set(scale, fn);
+  }
+  return fn;
 }
+const heightFns = new Map<number, (r: SidebarRow) => number>();
 
 export function Row({ row, query, listRef }: { row: SidebarRow; query: string; listRef: { current: HTMLElement | null } }) {
   switch (row.kind) {
@@ -194,7 +204,7 @@ const FolderRow = memo(function FolderRow({ folder, depth, open, searching, list
     >
       {sel && <span class="sb-check">{sel.has(key) ? <IconCheckCircle /> : <IconCircle />}</span>}
       <span class="sb-chevron"><IconChevronRight /></span>
-      <span class="sb-folder-icon">{open ? <IconFolderOpen /> : <IconFolder />}</span>
+      <span class="sb-folder-icon">{open ? <IconFolderOpen /> : <IconFolderFill />}</span>
       <span class="sb-main">
         <span class="sb-title-line">
           {folder.pinned && (depth > 0 || searching) && <span class="sb-pin" aria-hidden="true"><IconPin /></span>}
