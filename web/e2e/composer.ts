@@ -67,7 +67,9 @@ await p.waitForTimeout(300);
 await check("picker: commands at the leading position, bounded, 44pt rows, tabs with counts", async () => {
   await setText("/");
   await p.waitForSelector(".picker", { timeout: 3000 });
-  await p.waitForTimeout(250); // entrance animation
+  // Entrance animation and the keyboard transition: wait for them to finish, not a fixed delay
+  // (headless WebKit runs frames irregularly).
+  await p.evaluate(() => Promise.all(document.getAnimations().map((a) => a.finished.catch(() => {}))));
   const box = await p.locator(".picker").boundingBox();
   const island = await p.locator(".composer").boundingBox();
   const header = await p.locator(".chat-page .topbar").boundingBox();
