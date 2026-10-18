@@ -14,7 +14,7 @@ export function Snackbar({ inChat = false }: { inChat?: boolean }) {
       <span class="snackbar-text">{s.text}</span>
       {s.action && (
         <button
-          class="snackbar-action"
+          class="btn plain snackbar-action"
           onClick={() => { const a = s.action!; app.sidebarActions.dismissSnackbar(); app.haptic("light"); a.run(); }}
         >
           {s.action.label}

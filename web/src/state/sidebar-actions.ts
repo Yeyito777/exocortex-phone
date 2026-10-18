@@ -73,6 +73,14 @@ interface MutateOptions {
   failure: string;
   /** Message when refused by list (move). */
   refusedMessage?: string;
+  /** Throw the failure (daemon error as is) instead of toasting it: slash commands report in the composer. */
+  throws?: boolean;
+}
+
+/** How a caller wants a failed mutation reported. */
+export interface ReportOptions {
+  /** Throw instead of showing a toast (the daemon's own error when it sent one). */
+  throws?: boolean;
 }
 
 export class SidebarActions {
@@ -167,7 +175,7 @@ export class SidebarActions {
     });
   }
 
-  async renameConversation(convId: string, title: string): Promise<boolean> {
+  async renameConversation(convId: string, title: string, report: ReportOptions = {}): Promise<boolean> {
     const conv = this.app.sidebar.conversations.peek().get(convId);
     const next = title.trim();
     if (!conv || !next || next === conv.title) return false;
@@ -175,6 +183,7 @@ export class SidebarActions {
       ack: true,
       edit: { label: displayTitle(conv), expected: new Map([[convKey(convId), { title: next }]]), answeredBy: (e) => e.type === "conversation_updated" && e.summary.id === convId },
       failure: "Could not rename",
+      ...report,
     });
   }
 
@@ -186,8 +195,8 @@ export class SidebarActions {
     return this.renameConversation(convId, title || "Untitled chat");
   }
 
-  async generateTitle(convId: string): Promise<boolean> {
-    return this.mutate({ type: "generate_title", convId }, { ack: true, failure: "Could not generate a title" });
+  async generateTitle(convId: string, report: ReportOptions = {}): Promise<boolean> {
+    return this.mutate({ type: "generate_title", convId }, { ack: true, failure: "Could not generate a title", ...report });
   }
 
   async cloneConversation(convId: string): Promise<string | null> {
@@ -594,14 +603,16 @@ export class SidebarActions {
     });
   }
 
-  /** One verified sidebar mutation (see the header). Never throws; reports failures as toasts. */
+  /** One verified sidebar mutation (see the header). Reports failures as toasts, or throws them with `throws`. */
   private async mutate(cmd: CommandInput, o: MutateOptions): Promise<boolean> {
     const sb = this.app.sidebar;
     const client = this.app.client;
-    if (client.status.peek() !== "ready") {
-      this.fail(`${o.failure}: not connected to the daemon.`);
+    const failed = (message: string, cause?: unknown): false => {
+      if (o.throws) throw cause instanceof DaemonError ? cause : new Error(message);
+      this.fail(message);
       return false;
-    }
+    };
+    if (client.status.peek() !== "ready") return failed(`${o.failure}: not connected to the daemon.`);
     const reqId = client.newReqId("sb");
     let edit: PendingEdit | null = null;
     if (o.edit) {
@@ -623,17 +634,14 @@ export class SidebarActions {
     } catch (err) {
       if (edit) { sb.pending.drop(edit.id); sb.refreshPending(); }
       if (err instanceof RequestTimeoutError) {
-        this.fail(`${o.failure}. ${NO_ACK}`);
         void this.refresh().catch(() => {});
-      } else {
-        this.fail(`${o.failure}: ${err instanceof DaemonError ? err.message : err instanceof Error ? err.message : String(err)}`);
+        return failed(`${o.failure}. ${NO_ACK}`);
       }
-      return false;
+      return failed(`${o.failure}: ${err instanceof Error ? err.message : String(err)}`, err);
     }
     if (o.refusedByList && answer.type === "conversations_list" && answer.reqId === reqId) {
       if (edit) { sb.pending.drop(edit.id); sb.refreshPending(); }
-      this.fail(o.refusedMessage ?? `${o.failure}; the sidebar was restored.`);
-      return false;
+      return failed(o.refusedMessage ?? `${o.failure}; the sidebar was restored.`);
     }
     // An ack'd command's broadcast follows the ack: give the echo a moment, then let it settle on its own.
     if (edit && !edit.acknowledged && !o.ack) {
@@ -641,15 +649,13 @@ export class SidebarActions {
       if (!edit.acknowledged) {
         sb.pending.drop(edit.id);
         sb.refreshPending();
-        this.fail(NOT_APPLIED);
         void this.refresh().catch(() => {});
-        return false;
+        return failed(NOT_APPLIED);
       }
     }
     if (!edit && o.verify && !o.verify()) {
-      this.fail(NOT_APPLIED);
       void this.refresh().catch(() => {});
-      return false;
+      return failed(NOT_APPLIED);
     }
     return true;
   }

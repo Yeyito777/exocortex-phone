@@ -14,9 +14,10 @@ export interface PickerProps {
   macros: readonly CompletionItem[];
   showMacros: boolean;
   onTab(macros: boolean): void;
+  /** What is being completed: "Commands", "Macros", "Files" or the argument's name (commands/syntax.ts completionHeading). */
+  title: string;
   /** Typed words already complete (shown once in the header, dropped from rows). */
   prefix: string;
-  title?: string;
   hint: { text: string; warning: boolean } | null;
   height: number;
   loading?: boolean;
@@ -48,8 +49,9 @@ export function Picker(p: PickerProps) {
           </>
         ) : (
           <span class="picker-title">
-            {p.title ?? (p.prefix || (p.macros.length && !p.commands.length ? "Macros" : "Commands"))}
+            <span class="picker-title-text">{p.title}</span>
             {visible.length > 0 && <span class="picker-count">{visible.length}</span>}
+            {p.prefix && <span class="picker-prefix">{p.prefix}</span>}
             {p.loading && <span class="spinner picker-spinner" />}
           </span>
         )}

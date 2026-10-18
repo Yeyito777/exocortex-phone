@@ -13,15 +13,16 @@ import { INLINE_COMMANDS } from "../../commands/inline";
 import type { CompletionItem } from "../../commands/macros";
 import { getCommand } from "../../commands/registry";
 import { completionInsertText, type SlashCompletion } from "../../commands/slashsearch";
-import { completionContext, highlightSpans, invocation, isCommandSuggestion, suggestionsFor, type CompletionContext } from "../../commands/syntax";
+import { completionContext, completionHeading, highlightSpans, invocation, isCommandSuggestion, suggestionsFor, type CompletionContext } from "../../commands/syntax";
 import { useApp } from "../context";
-import { IconArrowUp, IconBolt, IconClock, IconClose, IconQueue, IconStop } from "../icons";
+import { IconArrowUp, IconBolt, IconClock, IconClose, IconQueue, IconStop, IconWarning } from "../icons";
 import { openActionSheet } from "../overlay/overlay";
 import { Editor, type EditorHandle, type EditorState } from "./composer/Editor";
 import { Picker } from "./composer/Picker";
 import { DraftNotices } from "./composer/DraftNotices";
 import { clearComposerError, composerError, composerExtensions, extensionBusy, extensionContentCount, extensionReplacingRow, registerComposerExtension, type ComposerSlotProps } from "./composer/slots";
 import { MEDIA_COMPOSER_EXTENSION } from "../media/extension";
+import { useTextScale } from "../a11y/textsize";
 import "./composer/composer.css";
 
 const MAX_MESSAGE_BYTES = 12 * 1024 * 1024;
@@ -40,11 +41,12 @@ export function Composer({ draftId, convId }: { draftId: string; convId: string 
   const wrap = useRef<HTMLDivElement>(null);
   const anchor = useRef<HTMLDivElement>(null);
   const draft = app.drafts.signalFor(draftId);
+  const scale = useTextScale();
   const [edit, setEdit] = useState<EditorState>(() => ({ text: draft.peek(), caret: draft.peek().length, selectionEnd: draft.peek().length, composing: false, focused: false }));
   const [dismissedFor, setDismissedFor] = useState<string | null>(null);
   const [showMacros, setShowMacros] = useState(false);
   const [avail, setAvail] = useState(MAX_PICKER_H);
-  const [stopping, setStopping] = useState(false);
+  const stopping = !!convId && app.turns.stopping.value.has(convId);
   const inFlight = useRef(false);
 
   const env = slashEnvSignal(app, { convId, draftId }).value;
@@ -82,7 +84,7 @@ export function Composer({ draftId, convId }: { draftId: string; convId: string 
     for (const it of slashItems) (isCommandSuggestion(env, it) ? commands : macros).push(it);
     return { commands, macros };
   }, [slashItems, env]);
-  const prefix = ctx?.kind === "slash" && /\s/.test(ctx.query.trim()) ? ctx.query.trim().split(/\s+/).slice(0, ctx.query.endsWith(" ") ? undefined : -1).join(" ") : "";
+  const heading = ctx ? completionHeading(env, ctx, { commands: split.commands.length, macros: split.macros.length }) : { title: "Commands", prefix: "" };
 
   const hint = useMemo(() => {
     if (error || !inv || !isCommand) return null;
@@ -93,8 +95,11 @@ export function Composer({ draftId, convId }: { draftId: string; convId: string 
     return { text: `${command.usage ?? `/${command.name}${command.args ? ` ${command.args}` : ""}`}\n${command.description} · Tap Run to execute.`, warning: false };
   }, [error, inv, isCommand, extCount, items.length, unknownCommand, command]);
 
-  const desired = (items.length ? HEAD_H + Math.min(items.length, 3) * ROW_H : HEAD_H) + (hint ? hintHeight(hint.text) : 0);
-  const pickerHeight = Math.min(avail, MAX_PICKER_H, desired);
+  // Picker rows grow with the text size.
+  const rowH = Math.round(ROW_H * Math.max(1, scale));
+  const headH = Math.max(HEAD_H, Math.ceil(12 * 1.5 * scale + 8));
+  const desired = (items.length ? headH + Math.min(items.length, 3) * rowH : headH) + (hint ? hintHeight(hint.text, scale) : 0);
+  const pickerHeight = Math.min(avail, MAX_PICKER_H * Math.max(1, Math.min(scale, 1.6)), desired);
   const pickerOpen = edit.focused && pageVisible && !replacing && !edit.composing && edit.caret === edit.selectionEnd
     && dismissedFor !== text && (items.length > 0 || !!hint || (ctx?.kind === "path" && pathItems === null)) && pickerHeight >= MIN_PICKER_H;
 
@@ -203,11 +208,7 @@ export function Composer({ draftId, convId }: { draftId: string; convId: string 
     await submit(app.isStreaming(convId) ? timing : undefined);
   };
 
-  const stop = async () => {
-    if (!convId || stopping) return;
-    setStopping(true);
-    try { await app.abort(convId); } finally { setStopping(false); }
-  };
+  const stop = () => { if (convId && !stopping) void app.abort(convId); };
 
   const canSubmit = hasContent && !submitting && !busy && ready && (!isCommand || extCount === 0 || command?.name === "queue");
   const idleTrailing = exts.filter((x) => x.IdleTrailing);
@@ -225,8 +226,9 @@ export function Composer({ draftId, convId }: { draftId: string; convId: string 
           macros={split.macros}
           showMacros={showMacros || split.commands.length === 0}
           onTab={(m) => { app.haptic("selection"); setShowMacros(m); }}
-          prefix={prefix}
-          {...(ctx?.kind === "path" ? { title: "Files", loading: pathItems === null } : !items.length && command ? { title: `/${command.name}` } : {})}
+          title={heading.title}
+          prefix={heading.prefix}
+          loading={ctx?.kind === "path" && pathItems === null}
           hint={hint}
           height={Math.max(MIN_PICKER_H, pickerHeight)}
           onSelect={select}
@@ -235,7 +237,7 @@ export function Composer({ draftId, convId }: { draftId: string; convId: string 
       )}
       {error && (
         <div class="composer-error" role="alert">
-          <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3.5L22 20.5H2z" fill="currentColor" /><path d="M12 10v4.5M12 17.2v.3" stroke="var(--app-background)" stroke-width="2" stroke-linecap="round" /></svg>
+          <IconWarning />
           <span class="composer-error-text">{error}</span>
           <button class="composer-error-close" aria-label="Dismiss" onPointerDown={(e) => e.preventDefault()} onClick={() => { app.haptic("selection"); clearComposerError(app, draftId); }}><IconClose /></button>
         </div>
@@ -270,7 +272,7 @@ export function Composer({ draftId, convId }: { draftId: string; convId: string 
               </button>
             ) : idleTrailing.map((x) => (x.IdleTrailing ? <x.IdleTrailing key={x.id} {...slotProps} /> : null))}
             {streaming && (
-              <button class="cbtn stop" aria-label="Stop generation" disabled={stopping} onPointerDown={(e) => e.preventDefault()} onClick={() => void stop()}>
+              <button class="cbtn stop" aria-label="Stop generation" disabled={stopping} onPointerDown={(e) => e.preventDefault()} onClick={stop}>
                 <span class="cbtn-face">{stopping ? <span class="spinner" /> : <IconStop />}</span>
               </button>
             )}
@@ -283,7 +285,8 @@ export function Composer({ draftId, convId }: { draftId: string; convId: string 
 }
 
 /** Height of the hint footer: ~44 monospace chars per 12px line on a 390pt phone. */
-function hintHeight(text: string): number {
-  const lines = text.split("\n").reduce((n, l) => n + Math.max(1, Math.ceil(l.length / 44)), 0);
-  return 20 + lines * 17;
+function hintHeight(text: string, scale: number): number {
+  const perLine = Math.max(12, Math.floor(44 / scale));
+  const lines = text.split("\n").reduce((n, l) => n + Math.max(1, Math.ceil(l.length / perLine)), 0);
+  return 20 + lines * Math.ceil(17 * scale);
 }

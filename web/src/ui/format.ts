@@ -15,17 +15,6 @@ export function formatDuration(ms: number): string {
   return `${s}s`;
 }
 
-/** "now", "5m", "3h", "2d", "4w", "Mar 3" — compact sidebar times. */
-export function formatRelative(ts: number, now = Date.now()): string {
-  const diff = Math.max(0, now - ts);
-  if (diff < 60_000) return "now";
-  if (diff < 3_600_000) return `${Math.floor(diff / 60_000)}m`;
-  if (diff < 86_400_000) return `${Math.floor(diff / 3_600_000)}h`;
-  if (diff < 7 * 86_400_000) return `${Math.floor(diff / 86_400_000)}d`;
-  if (diff < 30 * 86_400_000) return `${Math.floor(diff / (7 * 86_400_000))}w`;
-  return new Date(ts).toLocaleDateString(undefined, { month: "short", day: "numeric" });
-}
-
 export function formatTokens(n: number | null | undefined): string {
   if (n == null) return "—";
   if (n >= 1_000_000) return `${(n / 1_000_000).toFixed(n >= 10_000_000 ? 0 : 1)}M`;

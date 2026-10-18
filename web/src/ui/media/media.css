@@ -1,7 +1,7 @@
 /* Composer attachments + voice (ComposerMedia.tsx). Theme tokens only. */
 
 .cbtn.attach { color: color-mix(in srgb, var(--text) 75%, transparent); }
-.cbtn.attach svg { width: 21px; height: 21px; }
+.cbtn.attach svg { width: calc(21px * var(--icon-scale)); height: calc(21px * var(--icon-scale)); }
 .cbtn.mic { color: color-mix(in srgb, var(--text) 80%, transparent); }
 
 /* ── tray ─────────────────────────────────────────────── */
@@ -21,7 +21,7 @@
   display: flex;
   align-items: center;
   gap: 7px;
-  height: 43px;
+  min-height: 43px;
   padding: 0 6px 0 5px;
   background: color-mix(in srgb, var(--secondary-accent) 4%, transparent);
   border: 1px solid color-mix(in srgb, var(--secondary-accent) 15%, transparent);
@@ -38,7 +38,7 @@
   background: color-mix(in srgb, var(--secondary-accent) 6%, transparent);
   border: var(--hair) solid color-mix(in srgb, var(--secondary-accent) 34%, transparent);
 }
-.att-icon svg { width: 18px; height: 18px; }
+.att-icon svg { width: calc(18px * var(--icon-scale)); height: calc(18px * var(--icon-scale)); }
 .att-text { display: flex; flex-direction: column; min-width: 0; max-width: 118px; gap: 1px; }
 .att-name { font-size: var(--fs-meta); font-weight: 650; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .att-size { font-size: var(--fs-meta); color: var(--muted); white-space: nowrap; font-variant-numeric: tabular-nums; }
@@ -55,8 +55,8 @@
   color: var(--muted);
   background: color-mix(in srgb, var(--text) 7%, transparent);
 }
-.att-remove::before { content: ""; position: absolute; inset: -13px -8px; }
-.att-remove svg { width: 10px; height: 10px; stroke-width: 2.6; }
+.att-remove::before { content: ""; position: absolute; inset: -13px; } /* 44×44: reaches the next chip's edge, never over it */
+.att-remove svg { width: calc(10px * var(--icon-scale)); height: calc(10px * var(--icon-scale)); stroke-width: 2.6; }
 .att-remove:active { color: var(--text); }
 
 /* ── notices above the island ─────────────────────────── */
@@ -76,19 +76,6 @@
 }
 .saved-voice-text { font-size: var(--fs-meta); color: var(--muted); }
 .saved-voice-actions { display: flex; gap: 8px; margin-left: auto; }
-.chip-btn {
-  min-height: 34px;
-  padding: 0 12px;
-  font-size: 12px;
-  font-weight: 650;
-  border: var(--hair) solid color-mix(in srgb, var(--border) 70%, transparent);
-  position: relative;
-}
-.chip-btn::before { content: ""; position: absolute; inset: -5px 0; }
-.chip-btn.accent { color: var(--accent); border-color: color-mix(in srgb, var(--accent) 50%, transparent); }
-.chip-btn.destructive { color: var(--error); border-color: color-mix(in srgb, var(--error) 40%, transparent); }
-.chip-btn:active:not(:disabled) { background: var(--selection-background); }
-.chip-btn:disabled { opacity: 0.4; }
 
 /* ── recording strip (fixed 40px row inside the 48px island) ── */
 .voice-strip {
@@ -97,7 +84,7 @@
   display: flex;
   align-items: center;
   gap: 4px;
-  height: 40px;
+  min-height: 40px;
   animation: voice-in 0.2s ease;
 }
 @keyframes voice-in { from { opacity: 0; } }
@@ -108,14 +95,14 @@
   display: inline-flex;
   align-items: center;
   gap: 6px;
-  font-size: 13px;
+  font-size: calc(13px * var(--text-scale));
   font-variant-numeric: tabular-nums;
   flex: none;
   padding: 0 2px;
 }
 .rec-dot { width: 6px; height: 6px; border-radius: 50%; background: var(--error); animation: rec-pulse 1.2s ease-in-out infinite; }
 @keyframes rec-pulse { 50% { opacity: 0.35; } }
-.voice-label { font-size: 13px; padding: 0 4px; white-space: nowrap; font-variant-numeric: tabular-nums; }
+.voice-label { font-size: calc(13px * var(--text-scale)); padding: 0 4px; white-space: nowrap; font-variant-numeric: tabular-nums; }
 .voice-label.muted { color: var(--muted); }
 .voice-spin { margin-left: 6px; }
 .voice-spacer { flex: 1; }

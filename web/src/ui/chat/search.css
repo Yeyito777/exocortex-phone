@@ -4,9 +4,9 @@
 .find-input {
   flex: 1;
   min-width: 0;
-  height: 40px;
+  min-height: 44px;
   padding: 0 10px;
-  font-size: 16px;
+  font-size: max(16px, calc(16px * var(--text-scale)));
   background: var(--surface-background);
   border: var(--hair) solid color-mix(in srgb, var(--border) 50%, transparent);
   -webkit-appearance: none;
@@ -29,6 +29,6 @@
 }
 .find-hit:active { background: var(--selection-background); }
 .find-role { color: var(--muted); }
-.find-preview { font-size: calc(12.5px * var(--text-scale, 1)); line-height: 1.45; overflow-wrap: anywhere; color: color-mix(in srgb, var(--text) 85%, transparent); }
+.find-preview { font-size: calc(12.5px * var(--text-scale)); line-height: 1.45; overflow-wrap: anywhere; color: color-mix(in srgb, var(--text) 85%, transparent); }
 .find-preview mark { background: var(--search-background); color: var(--search-foreground); }
 .find-empty { padding: 24px 14px; text-align: center; }

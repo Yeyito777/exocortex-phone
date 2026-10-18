@@ -44,8 +44,8 @@ export interface PendingRewind {
 export type RewindCheck = { ok: true; userMessageIndex: number } | { ok: false; reason: string };
 
 export class TurnOps {
-  /** Conversation whose Stop is in flight. */
-  readonly stopping = signal<string | null>(null);
+  /** Conversations whose Stop is in flight: one slot each, so stopping a subagent never blocks the open chat's Stop. */
+  readonly stopping = signal<ReadonlySet<string>>(new Set());
   readonly rewinding = signal<PendingRewind | null>(null);
 
   constructor(private readonly app: App) {}
@@ -54,12 +54,12 @@ export class TurnOps {
 
   /** `abort {expectedStartedAt}` bound to the visible turn, so a queued follow-up is never killed. */
   async stop(convId: string): Promise<void> {
-    if (this.stopping.peek() === convId) {
+    if (this.stopping.peek().has(convId)) {
       this.app.ui.toast(TURN_TEXT.stopping, "warning");
       return;
     }
     const pending = this.app.transcripts.peek(convId)?.current.pending;
-    this.stopping.value = convId;
+    this.stopping.value = new Set([...this.stopping.peek(), convId]);
     this.app.haptic("medium");
     try {
       await this.app.client.request(
@@ -75,7 +75,9 @@ export class TurnOps {
     } catch (err) {
       this.app.ui.toast(`Stop failed: ${err instanceof Error ? err.message : String(err)}`, "error");
     } finally {
-      if (this.stopping.peek() === convId) this.stopping.value = null;
+      const next = new Set(this.stopping.peek());
+      next.delete(convId);
+      this.stopping.value = next;
     }
   }
 

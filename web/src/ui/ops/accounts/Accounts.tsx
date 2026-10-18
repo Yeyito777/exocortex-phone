@@ -2,10 +2,10 @@
 import { useEffect } from "preact/hooks";
 import type { App } from "../../../state/app";
 import { ACCOUNTS_PROXIED_HINT, ACCOUNTS_UNAVAILABLE_HINT, accountsLikelyAvailable, accountsView, maybeCensorEmail, type AccountRow, type UsageCell } from "../../../state/ops/accounts-view";
-import { formatAccountDuration } from "../../../state/ops/time";
 import { useApp } from "../../context";
 import { openActionSheet, openSheet } from "../../overlay/overlay";
-import { Bar, Segments, showNotice, toneVar, useTicker } from "../common";
+import { Bar, Segments, showNotice, toneVar } from "../common";
+import { formatAgo, useMinuteTick } from "../../time";
 
 function Cell({ cell }: { cell: UsageCell | null }) {
   if (!cell) return <span class="acct-cell" />;
@@ -39,7 +39,7 @@ function rowDetail(app: App, row: AccountRow, close?: () => void): void {
         d.plan ? `plan ${d.plan}` : null,
         d.configDir,
         `${d.activeTurns} running turn${d.activeTurns === 1 ? "" : "s"}`,
-        d.usageUpdatedAt ? `usage reported ${formatAccountDuration(Date.now() - d.usageUpdatedAt)} ago` : null,
+        d.usageUpdatedAt ? `usage reported ${formatAgo(d.usageUpdatedAt)}` : null,
       ].filter(Boolean).join(" · ")
     : undefined;
   const convs = row.conversations ?? [];
@@ -50,7 +50,7 @@ function rowDetail(app: App, row: AccountRow, close?: () => void): void {
       const title = app.sidebar.conversations.value.get(c.convId)?.title?.trim() || c.convId;
       return {
         label: c.remote ? `${title} (remote)` : title,
-        detail: `${c.running ? "running" : c.warm ? "warm cache" : "idle"} · ${formatAccountDuration(Date.now() - c.lastUsedAt)} ago`,
+        detail: `${c.running ? "running" : c.warm ? "warm cache" : "idle"} · last used ${formatAgo(c.lastUsedAt)}`,
         disabled: !!c.remote,
         run: () => { close?.(); app.openConversation(c.convId); },
       };
@@ -60,7 +60,7 @@ function rowDetail(app: App, row: AccountRow, close?: () => void): void {
 
 export function AccountsView({ close }: { close?: () => void }) {
   const app = useApp();
-  const now = useTicker(30_000);
+  const now = useMinuteTick();
   const store = app.ops.accounts;
   const view = accountsView(store.snapshot.value, app.ops.usage.get("openai"), app.settings.value.value.hideSensitiveInfo, now);
   const err = store.error.value;
@@ -84,7 +84,7 @@ export function AccountsView({ close }: { close?: () => void }) {
             {view.notes.map((n, i) => <div key={i} class="acct-note-line"><Segments parts={n} /></div>)}
           </div>
         )}
-        {store.snapshot.value && <div class="meta acct-updated">Updated {formatAccountDuration(now - store.snapshot.value.generatedAt)} ago · live while open</div>}
+        {store.snapshot.value && <div class="meta acct-updated">Updated {formatAgo(store.snapshot.value.generatedAt, now)} · live while open</div>}
       </div>
     </div>
   );

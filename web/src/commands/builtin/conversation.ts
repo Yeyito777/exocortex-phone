@@ -6,12 +6,12 @@
  */
 import type { TrimMode } from "../../daemon/types";
 import type { App } from "../../state/app";
+import { markPrefix } from "../../state/sidebar-model";
 import { queueTargetItems } from "../queuetargets";
 import { registerCommand, type SlashCommand } from "../registry";
 
 const fallback = (cmd: SlashCommand) => registerCommand(cmd, { fallback: true });
 const ack = { accept: (e: { type: string }) => e.type === "ack" };
-const MARK_EMOJIS = ["🕐", "🔥", "🧪", "📝", "🐛", "💡", "🔒", "✅", "📡"];
 
 fallback({
   name: "new",
@@ -44,24 +44,20 @@ fallback({
   usage: "/rename [title]",
   needsConversation: true,
   rank: 30,
+  // Through the verified sidebar path (optimistic, rolled back on failure); errors land in the composer.
   async run(app, args, ctx) {
     const id = ctx.requireConversation();
     const raw = args.trim();
     if (!raw) {
-      await app.client.request({ type: "generate_title", convId: id }, ack);
+      await app.sidebarActions.generateTitle(id, { throws: true });
       ctx.notice("Generating a title…");
       return;
     }
-    const prev = app.sidebar.conversations.value.get(id)?.title ?? "";
-    const mark = MARK_EMOJIS.find((e) => prev.startsWith(`${e} `));
-    const title = mark ? `${mark} ${raw}` : raw;
-    app.sidebar.patch(id, { title });
-    try {
-      await app.client.request({ type: "rename_conversation", convId: id, title }, ack);
-    } catch (err) {
-      app.sidebar.patch(id, { title: prev });
-      throw err;
-    }
+    const prev = app.sidebar.conversations.value.get(id)?.title;
+    if (prev === undefined) return ctx.fail("This chat is not in the sidebar yet; try again in a moment.");
+    // A rename keeps the chat's emoji mark.
+    const mark = markPrefix(prev);
+    await app.sidebarActions.renameConversation(id, mark ? `${mark} ${raw}` : raw, { throws: true });
   },
 });
 
@@ -105,6 +101,7 @@ fallback({
   name: "trim",
   description: "Trim messages, thinking, or toolresults",
   usage: "/trim messages|thinking|toolresults <count>",
+  argNames: ["mode", "count"],
   needsConversation: true,
   rank: 33,
   choices: [
@@ -128,6 +125,7 @@ fallback({
   name: "instructions",
   description: "Show, set, or clear instructions",
   usage: "/instructions [text|clear]",
+  argNames: ["instructions"],
   rank: 34,
   choices: [{ name: "clear", desc: "Clear instructions" }],
   async run(app, args, ctx) {
@@ -156,6 +154,7 @@ fallback({
   name: "queue",
   description: "Queue a message or /replay, /compact until idle or after a delay",
   usage: "/queue [conversation|📁 folder|duration] <message>",
+  argNames: ["target"],
   rank: 38,
   getArgs: (app) => ({ "/queue": queueTargetItems({ conversations: app.sidebar.conversations.value, folders: app.sidebar.folders.value }) }),
   // Inside a message, /queue is a delivery modifier.

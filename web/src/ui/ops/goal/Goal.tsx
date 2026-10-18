@@ -56,10 +56,10 @@ function GoalView({ convId, close }: { convId: string; close(): void }) {
             <KV k="Set" v={new Date(goal.createdAt).toLocaleString("en-US", { month: "short", day: "numeric", hour: "numeric", minute: "2-digit" })} />
             {msg && msg.convId === convId && <div class="meta goal-msg">{msg.text}</div>}
             <div class="goal-actions">
-              {goal.status === "active" && <button class="ops-chip-btn" disabled={!!busy} onClick={() => void run("pause")}>{busy === "pause" ? "Pausing…" : "Pause"}</button>}
-              {(goal.status === "paused" || goal.status === "blocked") && <button class="ops-chip-btn" disabled={!!busy} onClick={() => void run("resume")}>{busy === "resume" ? "Resuming…" : "Resume"}</button>}
-              {goal.status !== "complete" && <button class="ops-chip-btn" disabled={!!busy} onClick={() => void run("complete")}>{busy === "complete" ? "Completing…" : "Complete"}</button>}
-              <button class="ops-chip-btn danger" disabled={!!busy} onClick={() => confirmAction({ title: "Clear this goal?", message: goal.objective, confirm: "Clear goal", run: () => void run("clear") })}>Clear</button>
+              {goal.status === "active" && <button class="btn secondary" disabled={!!busy} onClick={() => void run("pause")}>{busy === "pause" ? "Pausing…" : "Pause"}</button>}
+              {(goal.status === "paused" || goal.status === "blocked") && <button class="btn secondary" disabled={!!busy} onClick={() => void run("resume")}>{busy === "resume" ? "Resuming…" : "Resume"}</button>}
+              {goal.status !== "complete" && <button class="btn secondary" disabled={!!busy} onClick={() => void run("complete")}>{busy === "complete" ? "Completing…" : "Complete"}</button>}
+              <button class="btn destructive" disabled={!!busy} onClick={() => confirmAction({ title: "Clear this goal?", message: goal.objective, confirm: "Clear goal", run: () => void run("clear") })}>Clear</button>
             </div>
           </div>
         ) : (
@@ -69,7 +69,7 @@ function GoalView({ convId, close }: { convId: string; close(): void }) {
         <textarea class="ops-input ops-textarea" rows={3} placeholder="Objective" value={objective} onInput={(e) => setObjective((e.target as HTMLTextAreaElement).value)} />
         <div class="goal-form-row">
           <input class="ops-input" placeholder="Max time, e.g. 2h30m" aria-label="Max active time (optional)" value={maxTime} autocapitalize="off" autocorrect="off" onInput={(e) => setMaxTime((e.target as HTMLInputElement).value)} />
-          <button class="ops-primary" disabled={!!busy || !objective.trim()} onClick={submit}>{busy === "set" ? "Setting…" : "Set goal"}</button>
+          <button class="btn primary" disabled={!!busy || !objective.trim()} onClick={submit}>{busy === "set" ? "Setting…" : "Set goal"}</button>
         </div>
         {error && <div class="meta error-text ops-error">{error}</div>}
       </div>

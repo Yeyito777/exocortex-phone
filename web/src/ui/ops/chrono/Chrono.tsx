@@ -9,7 +9,8 @@ import type { App } from "../../../state/app";
 import { chronoPayloadLabel, chronoRepeatLabel, chronoShortId, CHRONO_USAGE, formatChronoDue, formatChronoResult, parseChronoArgs, type ChronoRequest } from "../../../state/ops/chrono";
 import { useApp } from "../../context";
 import { confirmAction, openSheet } from "../../overlay/overlay";
-import { showNotice, useTicker } from "../common";
+import { showNotice } from "../common";
+import { useMinuteTick } from "../../time";
 
 type Weekday = NonNullable<ChronoRepeat["weekdays"]>[number];
 const DAYS: Weekday[] = ["mon", "tue", "wed", "thu", "fri", "sat", "sun"];
@@ -62,7 +63,7 @@ function ScheduleRow({ s, now, onCancel }: { s: ChronoScheduleSummary; now: numb
         <div class="meta">{chronoRepeatLabel(s)}{s.status !== "scheduled" ? ` · ${s.status}` : ""}</div>
         <div class={`chrono-payload selectable${s.kind === "command" ? " cmd" : ""}`}>{chronoPayloadLabel(s, 200)}</div>
       </div>
-      <button class="ops-chip-btn danger" onClick={onCancel} aria-label={`Cancel schedule ${chronoShortId(s.id)}`}>Cancel</button>
+      <button class="btn destructive" onClick={onCancel} aria-label={`Cancel schedule ${chronoShortId(s.id)}`}>Cancel</button>
     </div>
   );
 }
@@ -79,7 +80,7 @@ function NewSchedule({ convId, onDone }: { convId: string; onDone(): void }) {
   const [command, setCommand] = useState(false);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  const now = useTicker(30_000);
+  const now = useMinuteTick();
 
   const parsed = mode === "text" ? (text.trim() ? parseChronoArgs(text, now) : null) : formRequest({ when, unit, interval, weekdays, payload, command }, now);
   const preview = parsed && !("error" in parsed) && parsed.action === "create"
@@ -155,7 +156,7 @@ function NewSchedule({ convId, onDone }: { convId: string; onDone(): void }) {
       )}
       <div class="chrono-submit">
         <span class="meta chrono-preview">{preview ?? ""}</span>
-        <button class="ops-primary" disabled={busy || !parsed || "error" in parsed} onClick={() => void submit()}>{busy ? "Scheduling…" : "Schedule"}</button>
+        <button class="btn primary" disabled={busy || !parsed || "error" in parsed} onClick={() => void submit()}>{busy ? "Scheduling…" : "Schedule"}</button>
       </div>
       {error && <div class="meta error-text ops-error">{error}</div>}
     </div>
@@ -165,7 +166,7 @@ function NewSchedule({ convId, onDone }: { convId: string; onDone(): void }) {
 function ChronoView({ convId }: { convId: string }) {
   const app = useApp();
   const state = app.ops.chronoState(convId).value;
-  const now = useTicker(30_000);
+  const now = useMinuteTick();
   const list = () => void app.ops.chronoRequest(convId, { action: "list" }).catch(() => {});
   useEffect(list, [convId]);
   const cancel = (id: string, title: string) => confirmAction({
@@ -181,8 +182,8 @@ function ChronoView({ convId }: { convId: string }) {
           <span class="eyebrow">Schedules{state.at ? ` (${state.schedules.length})` : ""}</span>
           <span class="ops-title-actions">
             {state.loading && <span class="spinner" />}
-            {state.schedules.length > 1 && <button class="ops-link danger" onClick={() => cancel("all", `${state.schedules.length} schedules`)}>Cancel all</button>}
-            <button class="ops-link" onClick={list}>Refresh</button>
+            {state.schedules.length > 1 && <button class="btn plain destructive" onClick={() => cancel("all", `${state.schedules.length} schedules`)}>Cancel all</button>}
+            <button class="btn plain" onClick={list}>Refresh</button>
           </span>
         </div>
         {state.error && <div class="meta error-text">{state.error}</div>}

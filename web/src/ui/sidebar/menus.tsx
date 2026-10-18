@@ -5,7 +5,7 @@
  */
 import type { App } from "../../state/app";
 import { convKey, folderKey, type ItemKey } from "../../state/sidebar-model";
-import { IconPin, IconPlus, IconTrash } from "../icons";
+import { IconBell, IconBellOff, IconChecklist, IconClone, IconDoc, IconFolderMove, IconFolderPlus, IconGearSmall, IconHash, IconJump, IconPencil, IconPin, IconPinOff, IconPlus, IconRedo, IconStarLine, IconStarOff, IconTrash, IconUndo } from "../icons";
 import { openMenu, type MenuItem, type Rect } from "./interaction";
 import {
   confirmDeleteConversation,
@@ -16,24 +16,6 @@ import {
   openRenameConversation,
   openRenameFolder,
 } from "./open-sheets";
-import {
-  IconBell,
-  IconBellOff,
-  IconChecklist,
-  IconClone,
-  IconDoc,
-  IconFolderMove,
-  IconFolderPlus,
-  IconGearSmall,
-  IconHash,
-  IconJump,
-  IconPencil,
-  IconPinOff,
-  IconRedo,
-  IconStarLine,
-  IconStarOff,
-  IconUndo,
-} from "./sidebar-icons";
 
 export function openConversationMenu(app: App, convId: string, anchor: Rect): boolean {
   const conv = app.sidebar.conversations.peek().get(convId);

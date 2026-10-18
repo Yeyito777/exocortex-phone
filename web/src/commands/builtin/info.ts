@@ -31,6 +31,7 @@ fallback({
   name: "theme",
   description: "Show or change phone theme",
   usage: `/theme ${Object.keys(THEMES).join("|")}`,
+  argNames: ["theme"],
   rank: 15,
   choices: Object.keys(THEMES).map((name) => ({ name, desc: `${name[0]!.toUpperCase()}${name.slice(1)} theme` })),
   run(app, _args, ctx) {
@@ -48,6 +49,7 @@ fallback({
   name: "ping",
   description: "Daemon round-trip time; /ping notif|off sets the finish notification",
   usage: "/ping [notif|off]",
+  argNames: ["option"],
   rank: 51,
   choices: [
     { name: "notif", desc: "Notify when a response finishes in the background" },

@@ -440,14 +440,35 @@ describe("turns", () => {
     daemon.on("abort", (cmd) => { held = cmd; });
     const p = app.abort("c1");
     await until(() => held !== null);
-    expect(app.turns.stopping.value).toBe("c1");
+    expect([...app.turns.stopping.value]).toEqual(["c1"]);
     await app.abort("c1");
     expect(app.ui.toasts.value.at(-1)?.text).toBe(TURN_TEXT.stopping);
     expect(daemon.received.filter((c) => c.type === "abort")).toHaveLength(1);
     daemon.push({ type: "streaming_stopped", convId: "c1" } as Event);
     await p;
-    expect(app.turns.stopping.value).toBeNull();
+    expect(app.turns.stopping.value.size).toBe(0);
     expect(held).toMatchObject({ expectedStartedAt: 77 });
+  });
+
+  test("stop: each conversation has its own slot (a subagent's Stop never blocks the open chat's)", async () => {
+    const { app, daemon } = await ready();
+    daemon.push({ type: "streaming_started", convId: "c1", startedAt: 77, model: "m" } as Event);
+    await until(() => app.isStreaming("c1"));
+    const aborts: { convId?: string }[] = [];
+    daemon.on("abort", (cmd) => { aborts.push(cmd as { convId?: string }); });
+    const child = app.abort("child-1");
+    await until(() => aborts.length === 1);
+    const open = app.abort("c1");
+    await until(() => aborts.length === 2);
+    expect(aborts.map((a) => a.convId)).toEqual(["child-1", "c1"]);
+    expect([...app.turns.stopping.value].sort()).toEqual(["c1", "child-1"]);
+    expect(app.ui.toasts.value.some((t) => t.text === TURN_TEXT.stopping)).toBe(false);
+    daemon.push({ type: "streaming_stopped", convId: "c1" } as Event);
+    await open;
+    expect([...app.turns.stopping.value]).toEqual(["child-1"]);
+    daemon.push({ type: "streaming_stopped", convId: "child-1" } as Event);
+    await child;
+    expect(app.turns.stopping.value.size).toBe(0);
   });
 
   test("rewind eligibility: fingerprint, compaction lock, missing image bytes, streaming", async () => {

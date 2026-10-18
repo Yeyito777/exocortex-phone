@@ -8,16 +8,15 @@ import { noticeColor } from "../../theme/themes";
 import { useApp } from "../context";
 import { formatDuration } from "../format";
 import { openReader, shareText } from "../reader";
-import { IconDoc, IconInfo, IconShare } from "../reader/icons";
+import { IconChevronRight, IconCopy, IconDoc, IconInfo, IconShare } from "../icons";
 import { BlockView, ImageStrip, type BlockContext } from "./blocks";
 import { isExpanded, toggleExpanded } from "./expansion";
 import { formatBytes, splitUserText } from "./fileenvelope";
-import { IconChevronRight, IconCopy } from "../icons";
 import { Markdown } from "./Markdown";
 import { metadataLabel, metadataParts, metadataText } from "./metadata";
 import { openMessageActions, registerMessageAction, type MessageActionContext } from "./message-actions";
 import { msgPlainText } from "./plaintext";
-import { useSecondTick } from "./ticker";
+import { useSecondTick } from "../time";
 import { userMessageActions } from "../turns/RewindSheet";
 
 /** Assistant messages show at most this many blocks before "Open all N blocks" (PAR-134). */

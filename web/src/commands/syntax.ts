@@ -5,6 +5,7 @@
  */
 import type { CompletionItem, MacroCatalog } from "./macros";
 import { INLINE_COMMANDS } from "./inline";
+import { argumentName, getCommand } from "./registry";
 import { findSlashShorthands, searchSlash, type ArgRegistry, type SlashCompletion } from "./slashsearch";
 
 export interface SlashEnv {
@@ -106,6 +107,22 @@ export function inlineSuggestions(env: SlashEnv, query: string): SlashCompletion
 export function suggestionsFor(env: SlashEnv, ctx: CompletionContext): SlashCompletion[] {
   if (ctx.kind !== "slash") return [];
   return ctx.leading ? leadingSuggestions(env, ctx.query) : inlineSuggestions(env, ctx.query);
+}
+
+/**
+ * The picker header: what the caret is completing ("Files", "Commands",
+ * "Macros", or the argument's name, e.g. "Provider" after `/model `) and the
+ * words already typed before it (`prefix`, shown once and dropped from rows).
+ */
+export function completionHeading(env: SlashEnv, ctx: CompletionContext, counts: { commands: number; macros: number }): { title: string; prefix: string } {
+  if (ctx.kind === "path") return { title: "Files", prefix: "" };
+  const parts = ctx.query.split(/\s+/);
+  if (parts.length === 1) return { title: counts.macros > 0 && counts.commands === 0 ? "Macros" : "Commands", prefix: "" };
+  const root = parts[0]!;
+  const typed = parts.slice(1, -1);
+  const command = env.macros.items.some((m) => m.name === root) ? undefined : getCommand(root);
+  const name = command ? argumentName(command, typed) : undefined;
+  return { title: name ? name[0]!.toUpperCase() + name.slice(1) : "Options", prefix: [root, ...typed].join(" ") };
 }
 
 /** Whether a suggestion belongs on the Commands tab (its root is a command, not a macro). */

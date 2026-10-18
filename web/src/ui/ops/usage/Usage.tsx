@@ -5,7 +5,8 @@ import { useApp } from "../../context";
 import { closeOverlay, openSheet } from "../../overlay/overlay";
 import { formatTokens } from "../../format";
 import { openAccounts, openTokens } from "../open";
-import { Bar, NavRow, toneVar, useTicker } from "../common";
+import { Bar, NavRow, toneVar } from "../common";
+import { useMinuteTick } from "../../time";
 
 function WindowRow({ w }: { w: UsageWindowView }) {
   const color = toneVar(w.tone);
@@ -64,7 +65,7 @@ function CapacityWaits() {
 /** Every provider's windows, refreshed every 60 s. */
 export function UsageLimits({ withAccounts = true }: { withAccounts?: boolean }) {
   const app = useApp();
-  const now = useTicker(60_000);
+  const now = useMinuteTick();
   const entries = [...app.ops.usage.byProvider.value.entries()].filter(([, e]) => e.usage).sort(([a], [b]) => (a < b ? -1 : 1));
   const connected = app.client.status.value === "ready";
   const cached = app.ops.accounts.snapshot.value;
@@ -90,7 +91,7 @@ export function openUsage(): void {
  */
 export function UsageChip({ provider }: { provider: string }) {
   const app = useApp();
-  useTicker(60_000);
+  useMinuteTick();
   const c = compactUsage(app.ops.usage.get(provider));
   if (!c) return null;
   const color = toneVar(c.tone);

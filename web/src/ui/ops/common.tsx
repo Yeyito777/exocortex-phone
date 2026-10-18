@@ -4,14 +4,7 @@ import { useEffect, useState } from "preact/hooks";
 import { showNotice as showCommandNotice } from "../../commands/run";
 import type { App } from "../../state/app";
 import type { Segment, Tone } from "../../state/ops/accounts-view";
-import { formatRelative } from "../format";
 import "./ops.css";
-
-/** "just now", "5m ago", "3h ago", "Mar 3". */
-export function ago(ts: number, now = Date.now()): string {
-  const r = formatRelative(ts, now);
-  return r === "now" ? "just now" : /^\d+[mhdw]$/.test(r) ? `${r} ago` : r;
-}
 
 export function toneVar(t: Tone | "accent" | "warning" | "error"): string {
   switch (t) {
@@ -37,16 +30,6 @@ export function Bar({ fraction, color, height = 3 }: { fraction: number; color: 
       <span style={{ width: `${w}%`, background: color }} />
     </span>
   );
-}
-
-/** Re-render every `ms` while mounted (one timer per view). */
-export function useTicker(ms: number): number {
-  const [now, setNow] = useState(Date.now());
-  useEffect(() => {
-    const t = setInterval(() => setNow(Date.now()), ms);
-    return () => clearInterval(t);
-  }, [ms]);
-  return now;
 }
 
 /** Re-render once after `ms` (null = never); for unit-boundary repaints. */

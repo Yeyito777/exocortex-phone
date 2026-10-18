@@ -10,14 +10,14 @@ import { itemRef, type ItemKey } from "../../state/sidebar-model";
 import { useApp } from "../context";
 import { TopBar } from "../common/TopBar";
 import { VirtualList } from "../common/VirtualList";
-import { IconClose, IconPin, IconPlus, IconRefresh, IconSearch, IconTrash } from "../icons";
+import { IconClose, IconFolderMove, IconFolderPlus, IconMore, IconPin, IconPinOff, IconPlus, IconRefresh, IconSearch, IconTrash } from "../icons";
 import { closeMenu, drag, menu } from "./interaction";
 import { MenuHost } from "./MenuHost";
 import { openSidebarMenu, rectOf } from "./menus";
-import { Row, rowHeight } from "./rows";
+import { Row, rowHeights } from "./rows";
+import { useTextScale } from "../a11y/textsize";
 import { confirmDeleteMany, openMovePicker, openNewFolder } from "./open-sheets";
-import { IconEllipsis, IconFolderMove, IconFolderPlus, IconPinOff } from "./sidebar-icons";
-import { minuteClock, startMinuteClock } from "./time";
+import { refreshClocks, useMinuteTick } from "../time";
 import "./sidebar.css";
 
 export function Sidebar() {
@@ -29,13 +29,11 @@ export function Sidebar() {
   const listRef = useRef<HTMLDivElement | null>(null);
   const selecting = app.sidebarActions.selection.value !== null;
   const activeQuery = app.sidebar.search.value.trim();
+  const rowHeight = rowHeights(useTextScale());
 
-  // One 60 s clock for every relative timestamp; resync on foreground.
-  useEffect(() => {
-    const stop = startMinuteClock();
-    const off = app.bridge.on("app.state", (e) => { if (e.state === "active") minuteClock.value = Date.now(); });
-    return () => { stop(); off(); };
-  }, []);
+  // The minute clock runs for the rows' relative times; resync on foreground.
+  useMinuteTick();
+  useEffect(() => app.bridge.on("app.state", (e) => { if (e.state === "active") refreshClocks(); }), []);
 
   // Search cleared elsewhere (a folder hit opened in place): clear the field too.
   useEffect(() => app.sidebar.search.subscribe((v) => { if (!v && searchRef.current?.value) setQuery(""); }), []);
@@ -55,14 +53,14 @@ export function Sidebar() {
       if (!el) return;
       const list = app.sidebar.rows.peek();
       let top = 0;
-      let found = false;
+      let found: SidebarRow | null = null;
       for (const r of list) {
-        if (r.key === reveal.key) { found = true; break; }
+        if (r.key === reveal.key) { found = r; break; }
         top += rowHeight(r);
       }
       if (!found) return;
       const view = el.clientHeight;
-      if (top < el.scrollTop + 8 || top + 58 > el.scrollTop + view - 60) {
+      if (top < el.scrollTop + 8 || top + rowHeight(found) > el.scrollTop + view - 60) {
         el.scrollTo({ top: Math.max(0, top - view / 3), behavior: matchMedia("(prefers-reduced-motion: reduce)").matches ? "auto" : "smooth" });
       }
     });
@@ -85,7 +83,7 @@ export function Sidebar() {
     <div class={`sidebar-page${selecting ? " selecting" : ""}`}>
       <TopBar
         page={1}
-        left={selecting ? <button class="sb-bar-text" onClick={() => app.sidebarActions.endSelection()}>Done</button> : undefined}
+        left={selecting ? <button class="btn plain sb-bar-text" onClick={() => app.sidebarActions.endSelection()}>Done</button> : undefined}
         center={
           <label class="search-field">
             <IconSearch />
@@ -107,7 +105,7 @@ export function Sidebar() {
         }
         right={selecting ? undefined : (
           <>
-            <button class="icon-btn" aria-label="Sidebar actions" onClick={(e) => openSidebarMenu(app, rectOf(e.currentTarget as Element))}><IconEllipsis /></button>
+            <button class="icon-btn" aria-label="Sidebar actions" onClick={(e) => openSidebarMenu(app, rectOf(e.currentTarget as Element))}><IconMore /></button>
             <button class="icon-btn" aria-label="New folder" onClick={() => openNewFolder(app)}><IconFolderPlus /></button>
             <button class="icon-btn" aria-label="New chat" onClick={() => { app.haptic("light"); app.openConversation(null, { folderId: null }); }}><IconPlus /></button>
           </>
@@ -122,7 +120,7 @@ export function Sidebar() {
         ) : empty && app.sidebar.loaded.value ? (
           <div class="sidebar-empty">
             <span class="sidebar-empty-title">No conversations</span>
-            <button class="text-btn" onClick={() => app.openConversation(null)}>New chat</button>
+            <button class="btn secondary" onClick={() => app.openConversation(null)}>New chat</button>
           </div>
         ) : (
           <>
@@ -156,23 +154,20 @@ export function Sidebar() {
 
 function LoadingState() {
   const app = useApp();
-  const status = app.client.status.value;
-  const ssh = app.ssh.value;
-  const error = app.client.lastError.value;
-  const sshDown = !!ssh && (ssh.state === "failed" || ssh.state === "waiting");
-  if (error && (sshDown || status === "offline")) {
+  const c = app.connection.value;
+  if (c.error && !c.pending) {
     return (
       <div class="sidebar-empty" role="alert">
-        <span class="sidebar-empty-error">{ssh?.state === "failed" && ssh.error ? ssh.error : error}</span>
-        <button class="text-btn" onClick={() => { app.haptic("light"); app.bridge.send("ssh.connect"); app.client.reconnect("retry"); }}>Retry</button>
+        <span class="sidebar-empty-title">{c.label}</span>
+        <span class="sidebar-empty-error">{c.error}</span>
+        <button class="btn secondary" onClick={() => app.reconnect("retry")}>Retry</button>
       </div>
     );
   }
-  const connected = !ssh || ssh.state === "connected";
   return (
     <div class="sidebar-empty" role="status">
       <span class="spinner" />
-      <span>{connected && (status === "ready" || status === "handshaking") ? "Loading chats…" : connected ? "Connecting to the daemon…" : "Connecting to SSH…"}</span>
+      <span>{c.connected || c.phase === "syncing" ? "Loading chats…" : c.label}</span>
     </div>
   );
 }
@@ -214,18 +209,14 @@ function SelectionBar() {
 
 function ConnectionPill() {
   const app = useApp();
-  const status = app.client.status.value;
-  const ssh = app.ssh.value;
-  if (status === "ready") return null;
+  const c = app.connection.value;
+  if (c.connected) return null;
   // The empty list shows its own state; the pill is for a populated (cached) list.
   if (!app.sidebar.loaded.value && !app.sidebar.fromCache.value) return null;
-  const text = ssh && ssh.state !== "connected"
-    ? ssh.state === "waiting" ? `Offline · retrying${ssh.error ? ` · ${ssh.error}` : ""}` : ssh.state === "failed" ? `SSH failed${ssh.error ? ` · ${ssh.error}` : ""}` : "Connecting to whale…"
-    : status === "handshaking" ? "Syncing…" : app.client.lastError.value ? `Reconnecting · ${app.client.lastError.value}` : "Connecting…";
   return (
     <div class="connection-pill" role="status">
       <span class="spinner" />
-      <span class="connection-pill-text">{text}</span>
+      <span class="connection-pill-text">{c.error ? `${c.label} · ${c.error}` : c.label}</span>
     </div>
   );
 }

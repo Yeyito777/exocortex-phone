@@ -71,6 +71,12 @@ function TokensView() {
     .sort((a, b) => b[1].totalTokens - a[1].totalTokens);
   const label = (k: string) => (tab === "models" ? formatModelDisplayName(k) : tab === "providers" ? providerDisplayName(k) : k.replace(/_/g, " "));
   const weeks = heatmapCells(stats);
+  const byDay = new Map(weeks.flat().map((c) => [c.day, c]));
+  const pick = (e: PointerEvent) => {
+    const day = (document.elementFromPoint(e.clientX, e.clientY) as HTMLElement | null)?.dataset.day;
+    const c = day ? byDay.get(day) : undefined;
+    if (c && c.tokens >= 0 && c.day !== picked?.day) { setPicked(c); app.haptic("selection"); }
+  };
   return (
     <div class="ops-sheet">
       <div class="ops-scroll ops-pad">
@@ -83,10 +89,11 @@ function TokensView() {
         <KV k="Active days" v={String(stats.days.length)} />
 
         <SectionTitle right={<span class="meta">{picked ? `${picked.day} · ${formatTokens(picked.tokens)}` : "last 26 weeks"}</span>}>Daily</SectionTitle>
-        <div class="tok-heat" role="img" aria-label="Daily token heatmap">
+        {/* One touch surface (cells are far below 44pt): tap or drag across it to read a day. */}
+        <div class="tok-heat" role="img" aria-label="Daily token heatmap, last 26 weeks. Tap or drag to read a day." onPointerDown={pick} onPointerMove={(e) => { if (e.buttons || e.pointerType === "touch") pick(e); }}>
           {weeks.map((col, i) => (
             <div key={i} class="tok-col">
-              {col.map((c) => <button key={c.day} class={`tok-cell l${c.level}${c.tokens < 0 ? " future" : ""}`} aria-label={`${c.day}: ${Math.max(0, c.tokens)} tokens`} onClick={() => c.tokens >= 0 && setPicked(c)} />)}
+              {col.map((c) => <span key={c.day} data-day={c.day} class={`tok-cell l${c.level}${c.tokens < 0 ? " future" : ""}${picked?.day === c.day ? " picked" : ""}`} />)}
             </div>
           ))}
         </div>

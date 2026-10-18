@@ -6,7 +6,7 @@
  */
 import { dlog } from "../util/debug";
 import { newConversationId, uuid } from "../util/id";
-import { batch, effect, signal } from "@preact/signals";
+import { batch, computed, effect, signal, type ReadonlySignal } from "@preact/signals";
 import type { Bridge, Hello, SSHState } from "../bridge/types";
 import { DaemonClient, DaemonError, type ConnectedContext } from "../daemon/client";
 import type {
@@ -38,6 +38,7 @@ import { applyTheme } from "../theme/apply";
 import "../commands/builtin";
 import { submitPrompt, type Delivery, type SubmitOptions } from "../commands/submit";
 import { ComposerStore } from "./composer";
+import { connectionView, type ConnectionView } from "./connection";
 import { GenerationStore, type DraftConfig } from "./generation";
 import { PathCompletionStore } from "./paths";
 import { Prewarmer } from "./prewarm";
@@ -91,6 +92,8 @@ export class App {
   /** Accounts/usage, goals/Chrono/tasks/BTW, notifications, diagnostics (src/state/ops). */
   readonly ops: Ops;
   readonly ssh = signal<SSHState | null>(null);
+  /** SSH + daemon state in the app's one wording (state/connection.ts). */
+  readonly connection: ReadonlySignal<ConnectionView>;
   readonly appState = signal<"active" | "inactive" | "background">("active");
   readonly identity = signal<{ publicKey: string; fingerprint: string } | null>(null);
   /** Last time the user typed into a composer (ms). */
@@ -126,6 +129,14 @@ export class App {
       flush: () => this.flush(),
     });
     this.ops = new Ops(this);
+    this.connection = computed(() => connectionView(this.client.status.value, this.ssh.value, this.client.lastError.value));
+  }
+
+  /** The one Retry/Reconnect: bring the SSH tunnel up (if it is down) and reopen the daemon channel now. */
+  reconnect(reason = "reconnect requested"): void {
+    this.haptic("light");
+    this.bridge.send("ssh.connect");
+    this.client.reconnect(reason);
   }
 
   get hello(): Hello {

@@ -118,7 +118,7 @@ function FindSheet({ store, onPick }: { store: TranscriptStore; onPick(key: stri
       {hasOlder && (
         <div class="find-note meta">
           <span>Search covers loaded history. Load earlier messages to search further.</span>
-          <button class="text-btn small" disabled={loadingAll} onClick={() => void loadAll()}>{loadingAll ? "Loading…" : "Load all & search"}</button>
+          <button class="btn secondary" disabled={loadingAll} onClick={() => void loadAll()}>{loadingAll ? "Loading…" : "Load all & search"}</button>
         </div>
       )}
       <div class="find-results">

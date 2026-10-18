@@ -14,9 +14,8 @@ import { useEffect, useRef } from "preact/hooks";
 import { ATTACH_ERRORS, fromMediaFile, MAX_ATTACHMENTS, type ComposerAttachment } from "../../state/attachments";
 import { VOICE_TEXT } from "../../state/voice";
 import { useApp } from "../context";
-import { IconCheck, IconClose, IconPlus } from "../icons";
+import { IconCamera, IconCheck, IconClose, IconDoc, IconMic, IconPaste, IconPause, IconPhoto, IconPlay, IconPlus, IconWarning } from "../icons";
 import { openActionSheet } from "../overlay/overlay";
-import { IconCamera, IconDoc, IconMic, IconPause, IconPaste, IconPhoto, IconPlay, IconWarning } from "./icons";
 import "./media.css";
 
 export function formatBytes(n: number): string {
@@ -149,8 +148,8 @@ export function SavedRecordingBar({ draftId }: { draftId: string }) {
       <div class="saved-voice" role="group" aria-label="Saved voice recording">
         <span class="saved-voice-text">{VOICE_TEXT.saved}</span>
         <span class="saved-voice-actions">
-          <button class="chip-btn accent" disabled={!ready} onClick={() => void app.voice.finish(draftId)}>Retry voice</button>
-          <button class="chip-btn destructive" onClick={() => app.voice.discard(draftId)}>Discard recording</button>
+          <button class="btn secondary" disabled={!ready} onClick={() => void app.voice.finish(draftId)}>Retry voice</button>
+          <button class="btn destructive" onClick={() => app.voice.discard(draftId)}>Discard recording</button>
         </span>
       </div>
     </div>

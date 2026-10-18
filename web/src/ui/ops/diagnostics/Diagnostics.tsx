@@ -9,7 +9,8 @@ import { fetchReports, type DeviceReport } from "../../../state/ops/update-serve
 import { formatDuration } from "../../format";
 import { useApp } from "../../context";
 import { openSheet } from "../../overlay/overlay";
-import { ago, KV, SectionTitle, useTicker } from "../common";
+import { KV, SectionTitle } from "../common";
+import { formatAgo, useMinuteTick, useSecondTick } from "../../time";
 
 export function diagnosticsText(app: App): string {
   const d = app.ops.diagnostics;
@@ -26,7 +27,7 @@ export function diagnosticsText(app: App): string {
 
 function Connection() {
   const app = useApp();
-  const now = useTicker(1000);
+  const now = useSecondTick();
   const d = app.ops.diagnostics;
   const ssh = app.ssh.value;
   const status = app.client.status.value;
@@ -41,7 +42,7 @@ function Connection() {
       <KV k="SSH" v={`${ssh?.state ?? "unknown"}${ssh && ssh.state !== "connected" && ssh.attempt ? ` · attempt ${ssh.attempt}` : ""}${ssh?.nextRetryAt && ssh.nextRetryAt > now ? ` · retry in ${Math.ceil((ssh.nextRetryAt - now) / 1000)}s` : ""}`} tone={ssh?.state === "connected" ? "success" : ssh?.state === "failed" ? "error" : "warning"} />
       {ssh?.connectedAt && <KV k="SSH up for" v={formatDuration(now - ssh.connectedAt)} />}
       <KV k="SSH sessions" v={`${d.sshConnects.value} connect${d.sshConnects.value === 1 ? "" : "s"} · ${d.sshDrops.value} drop${d.sshDrops.value === 1 ? "" : "s"} since launch`} />
-      {d.sshLastError.value && <KV k="Last SSH error" v={`${d.sshLastError.value.error} · ${ago(d.sshLastError.value.at, now)}`} tone="error" />}
+      {d.sshLastError.value && <KV k="Last SSH error" v={`${d.sshLastError.value.error} · ${formatAgo(d.sshLastError.value.at, now)}`} tone="error" />}
       {net && <KV k="Network" v={`${net.status}${net.interface ? ` · ${net.interface}` : ""}${net.expensive ? " · expensive" : ""}${net.constrained ? " · low data" : ""}`} />}
       {app.daemon.connectivity.value && !app.daemon.connectivity.value.online && <KV k="Daemon network" v="offline (turns wait for the network)" tone="warning" />}
       <KV k="App running" v={formatDuration(now - d.launchedAt)} />
@@ -56,7 +57,7 @@ function Connection() {
 
 function Logs() {
   const app = useApp();
-  const now = useTicker(30_000);
+  const now = useMinuteTick();
   const log = app.ops.diagnostics.log.value;
   const [open, setOpen] = useState<number | null>(null);
   if (!log.length) return <div class="ops-empty-row meta">No warnings or errors logged.</div>;
@@ -64,7 +65,7 @@ function Logs() {
     <div class="diag-log">
       {[...log].reverse().map((l, i) => (
         <button key={`${l.at}-${i}`} class={`diag-entry ${l.level}`} onClick={() => setOpen(open === i ? null : i)}>
-          <span class="diag-entry-head"><span class="eyebrow">{l.level}</span><span class="meta">{ago(l.at, now)}</span></span>
+          <span class="diag-entry-head"><span class="eyebrow">{l.level}</span><span class="meta">{formatAgo(l.at, now)}</span></span>
           <span class="diag-msg selectable">{l.message}</span>
           {open === i && l.data && <pre class="diag-data selectable">{l.data}</pre>}
         </button>
@@ -87,7 +88,7 @@ function Reports() {
   const mine = reports?.filter((r) => !r.device || r.device.includes(device)) ?? null;
   return (
     <>
-      {!reports && <button class="ops-chip-btn" disabled={loading} onClick={load}>{loading ? "Loading…" : "Load update-server reports"}</button>}
+      {!reports && <button class="btn secondary" disabled={loading} onClick={load}>{loading ? "Loading…" : "Load update-server reports"}</button>}
       {error && <div class="meta error-text">{error}</div>}
       {mine && !mine.length && <div class="ops-empty-row meta">No reports from this device yet.</div>}
       {mine?.slice(0, 30).map((r, i) => (
@@ -107,9 +108,9 @@ function DiagnosticsView() {
   return (
     <div class="ops-sheet">
       <div class="ops-scroll ops-pad">
-        <SectionTitle right={<button class="ops-link" onClick={() => app.copy(diagnosticsText(app))}>Copy all</button>}>Connection</SectionTitle>
+        <SectionTitle right={<button class="btn plain" onClick={() => app.copy(diagnosticsText(app))}>Copy all</button>}>Connection</SectionTitle>
         <Connection />
-        <SectionTitle right={n ? <button class="ops-link" onClick={() => app.ops.diagnostics.clearLog()}>Clear</button> : undefined}>Recent errors{n ? ` (${n})` : ""}</SectionTitle>
+        <SectionTitle right={n ? <button class="btn plain" onClick={() => app.ops.diagnostics.clearLog()}>Clear</button> : undefined}>Recent errors{n ? ` (${n})` : ""}</SectionTitle>
         <Logs />
         <SectionTitle>Update server reports</SectionTitle>
         <Reports />

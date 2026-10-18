@@ -16,13 +16,15 @@
   align-items: center;
   justify-content: center;
   gap: 1px;
+  align-self: stretch;
+  min-height: 44px;
   padding: 2px 4px;
   text-align: center;
 }
 .chat-title:active { opacity: 0.6; }
 .chat-title-text {
   max-width: 100%;
-  font-size: 14px;
+  font-size: calc(14px * var(--text-scale));
   font-weight: 650;
   white-space: nowrap;
   overflow: hidden;
@@ -33,7 +35,7 @@
   align-items: center;
   gap: 5px;
   max-width: 100%;
-  font-size: 10.5px;
+  font-size: calc(10.5px * var(--text-scale));
   color: color-mix(in srgb, var(--text) 60%, transparent);
   white-space: nowrap;
 }
@@ -47,9 +49,9 @@
 /* transcript styles: transcript.css (imported by Transcript.tsx) */
 
 /* new chat */
-.new-chat { flex: 1; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 8px; padding-bottom: 12%; }
+.new-chat { flex: 1; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 8px; padding: 0 16px 12%; text-align: center; overflow-wrap: anywhere; }
 .new-chat-eyebrow { color: var(--accent); letter-spacing: 0.12em; }
-.new-chat-model { font-size: 12px; color: var(--muted); min-height: 44px; padding: 0 14px; border: var(--hair) solid color-mix(in srgb, var(--border) 40%, transparent); }
+.new-chat-model { font-size: calc(12px * var(--text-scale)); color: var(--muted); min-height: 44px; padding: 0 14px; border: var(--hair) solid color-mix(in srgb, var(--border) 40%, transparent); }
 .new-chat-model:active { background: var(--selection-background); }
 
 /* ── composer: see composer/composer.css ─────────────────── */
