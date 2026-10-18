@@ -474,7 +474,7 @@ if (args.has("--live")) {
     await shot(p, "21-inspector");
     await p.locator(".sbs-edit-btn").click();
     await p.locator(".sbs-textarea").fill("Phone e2e test instructions.");
-    await p.locator('.sbs-instructions-edit .sbs-btn.primary').click();
+    await p.locator('.sbs-instructions-edit .btn.primary').click();
     await p.waitForSelector(".sbs-instructions-text", { timeout: 40000 });
     await shot(p, "22-instructions-saved");
     // Read back on the script's own channel (the app's may queue behind multi-MB snapshots).
@@ -489,7 +489,7 @@ if (args.has("--live")) {
     // Clear the document again.
     await p.locator(".sbs-edit-btn").click();
     await p.locator(".sbs-textarea").fill("");
-    await p.locator('.sbs-instructions-edit .sbs-btn.primary').click();
+    await p.locator('.sbs-instructions-edit .btn.primary').click();
     await p.waitForSelector(".sbs-empty-note", { timeout: 40000 });
     await closeSheets(p);
     await menuOn(`f:${sub}`);
