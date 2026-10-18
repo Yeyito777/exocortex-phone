@@ -15,7 +15,7 @@ import {
   openNewFolder,
   openRenameConversation,
   openRenameFolder,
-} from "./sheets";
+} from "./open-sheets";
 import {
   IconBell,
   IconBellOff,

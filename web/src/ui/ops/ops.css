@@ -287,9 +287,6 @@ select.ops-input { background-image: linear-gradient(45deg, transparent 50%, var
 .btw-send:disabled { opacity: 0.3; }
 
 /* ── reader / system prompt ─────────────────────────────── */
-.ops-reader-actions { display: flex; align-items: center; gap: 8px; padding: 4px 16px 8px; }
-.ops-reader-count { flex: 1; text-align: right; }
-.ops-reader-text { margin: 0; padding: 4px 16px 24px; font-size: 12px; line-height: 1.5; white-space: pre-wrap; overflow-wrap: anywhere; }
 .sp-tabs { display: flex; align-items: center; gap: 10px; padding-top: 2px; padding-bottom: 8px; }
 
 /* ── diagnostics / updates ──────────────────────────────── */

@@ -3,9 +3,8 @@ import { accountsLikelyAvailable } from "../../../state/ops/accounts-view";
 import { compactUsage, providerUsageView, type ProviderUsageView, type UsageWindowView } from "../../../state/ops/usage-view";
 import { useApp } from "../../context";
 import { closeOverlay, openSheet } from "../../overlay/overlay";
-import { openAccounts } from "../accounts/Accounts";
 import { formatTokens } from "../../format";
-import { openTokens } from "../tokens/Tokens";
+import { openAccounts, openTokens } from "../open";
 import { Bar, NavRow, toneVar, useTicker } from "../common";
 
 function WindowRow({ w }: { w: UsageWindowView }) {

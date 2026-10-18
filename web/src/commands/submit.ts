@@ -9,9 +9,8 @@
  * Errors land in the originating draft's composer error label and keep (or
  * restore) the typed text. Unknown commands are never sent to the model.
  */
-import type { ImageAttachment, QueueTiming, QueueWaitTarget } from "../daemon/types";
+import type { ImageAttachment, QueuedCommandInvocation, QueueTiming, QueueWaitTarget } from "../daemon/types";
 import type { App, SendOrigin } from "../state/app";
-import { newConversationId, uuid } from "../util/id";
 import { QUEUEABLE } from "./builtin/conversation";
 import { NOT_ON_PHONE } from "./builtin/info";
 import { slashEnv, type CommandScope } from "./env";
@@ -19,21 +18,28 @@ import { INLINE_COMMANDS, parseInline } from "./inline";
 import { expandMacros } from "./macros";
 import { modelInfo } from "../state/models";
 import { getCommand } from "./registry";
-import { CommandError, runCommand, showNotice } from "./run";
+import { runCommand, showNotice } from "./run";
 import { invocation, resolveShorthands, unescapeLiteral } from "./syntax";
 
 export interface SubmitOptions {
   timing?: QueueTiming;
   images?: ImageAttachment[];
-  /** Attachments of any kind in the draft (commands cannot carry them). */
+  /** Attachments of any kind (commands cannot carry them); default: the draft's. */
   attachmentCount?: number;
-  /** Image attachments (checked against the model's vision support, PAR-193). */
+  /** Image attachments (checked against the model's vision support, PAR-193); default: the draft's. */
   imageCount?: number;
-  /**
-   * Override the final delivery (new chat / send / queue), e.g. to add
-   * attachments. `origin` carries the draft id and the text to restore on failure.
-   */
-  deliver?: (convId: string | null, body: string, timing: QueueTiming | undefined, images: ImageAttachment[] | undefined, origin: SendOrigin) => Promise<boolean>;
+}
+
+/** What the pipeline hands to `App.deliver` (which adds the draft's attachments). */
+export interface Delivery {
+  convId: string | null;
+  body: string;
+  timing?: QueueTiming;
+  images?: ImageAttachment[];
+  /** Draft id and the typed text to restore on failure. */
+  origin: SendOrigin;
+  /** `/queue [target]`: the daemon's idle queue instead of a send. */
+  idle?: { waitTarget: QueueWaitTarget; command?: QueuedCommandInvocation };
 }
 
 const INLINE_NAMES = new Set(INLINE_COMMANDS.map((c) => c.name));
@@ -45,7 +51,10 @@ function errorText(err: unknown): string {
 export async function submitPrompt(app: App, text: string, opts: SubmitOptions = {}): Promise<boolean> {
   const scope: CommandScope = { convId: app.ui.openConvId.value, draftId: app.currentDraftId() };
   const images = opts.images?.length ? opts.images : undefined;
-  const hasAttachments = !!images || (opts.attachmentCount ?? 0) > 0;
+  const draftAttachments = app.attachments.get(scope.draftId);
+  const attachmentCount = opts.attachmentCount ?? draftAttachments.length;
+  const imageCount = opts.imageCount ?? draftAttachments.filter((a) => a.kind === "image").length + (images?.length ?? 0);
+  const hasAttachments = !!images || attachmentCount > 0;
   if (!text.trim() && !hasAttachments) return false;
   app.composer.setError(scope.draftId, null);
   app.composer.dismissNotice(scope.draftId);
@@ -57,7 +66,7 @@ export async function submitPrompt(app: App, text: string, opts: SubmitOptions =
 
   // `//` sends one literal slash and skips commands, modifiers and macros.
   const literal = unescapeLiteral(text);
-  if (literal !== null) return deliver(app, scope, literal.trim(), text, opts);
+  if (literal !== null) return deliver(app, scope, literal.trim(), text, opts.timing, images);
 
   const env = slashEnv(app, scope);
   const resolved = resolveShorthands(env, text.trim());
@@ -74,7 +83,7 @@ export async function submitPrompt(app: App, text: string, opts: SubmitOptions =
         await runCommand(app, scope, command, inv.args);
         return true;
       } catch (err) {
-        restore(app, scope.draftId, text);
+        app.restoreDraft(scope.draftId, text);
         return fail(errorText(err));
       } finally {
         app.composer.setSubmitting(scope.draftId, false);
@@ -101,13 +110,13 @@ export async function submitPrompt(app: App, text: string, opts: SubmitOptions =
   const primaryName = /^\S+/.exec(primary)?.[0] ?? "";
   if (inline.queue && QUEUEABLE.has(primaryName) && primary === primaryName) {
     if (!scope.convId) return fail(`${primaryName} needs an existing conversation.`);
-    if (opts.attachmentCount || images) return fail("Slash commands cannot carry attachments. Remove them or send a regular message.");
-    return queueGlobalIdle(app, scope, primary, text, inline.queue, undefined, { name: primaryName });
+    if (hasAttachments) return fail("Slash commands cannot carry attachments. Remove them or send a regular message.");
+    return deliver(app, scope, primary, text, undefined, undefined, { waitTarget: inline.queue, command: { name: primaryName } });
   }
 
   // Images need a vision-capable model (after any /model modifier).
   const target = inline.selection ?? g;
-  if ((opts.imageCount ?? images?.length ?? 0) > 0 && modelInfo(app.daemon.providers.value, target.provider, target.model)?.supportsImages === false) {
+  if (imageCount > 0 && modelInfo(app.daemon.providers.value, target.provider, target.model)?.supportsImages === false) {
     return fail(`Image inputs are not supported by ${target.provider}/${target.model}. Remove the attachment or switch to a vision-capable model.`);
   }
 
@@ -130,7 +139,7 @@ export async function submitPrompt(app: App, text: string, opts: SubmitOptions =
       showNotice(app, scope, "Nothing to queue.", { level: "warning" });
       return false;
     }
-    return queueGlobalIdle(app, scope, expandMacros(body, app.daemon.macroEnvironment.value), text, inline.queue, images);
+    return deliver(app, scope, expandMacros(body, app.daemon.macroEnvironment.value), text, undefined, images, { waitTarget: inline.queue });
   }
   if (!body && !hasAttachments) {
     // Only modifiers: settings changed, nothing to send.
@@ -138,58 +147,12 @@ export async function submitPrompt(app: App, text: string, opts: SubmitOptions =
     return true;
   }
   body = expandMacros(body, app.daemon.macroEnvironment.value);
-  return deliver(app, scope, body, text, opts);
+  return deliver(app, scope, body, text, opts.timing, images);
 }
 
-function restore(app: App, draftId: string, text: string): void {
-  const cur = app.drafts.get(draftId);
-  if (!cur) app.drafts.set(draftId, text);
-  else if (cur !== text) app.drafts.set(draftId, `${text}\n${cur}`);
-}
-
-/** New chat, direct send, or (while streaming) a timed queue entry. */
-async function deliver(app: App, scope: CommandScope, body: string, original: string, opts: SubmitOptions): Promise<boolean> {
-  const images = opts.images?.length ? opts.images : undefined;
-  const send: SendOrigin = { restoreText: original, draftId: scope.draftId };
-  if (opts.deliver) return opts.deliver(scope.convId, body, opts.timing, images, send);
-  if (!scope.convId) return app.newConversation(body, app.ui.newChatFolderId.value, images, send);
-  if (app.isStreaming(scope.convId)) return app.queueMessage(scope.convId, body, opts.timing ?? "message-end", images, send);
-  return app.sendMessage(scope.convId, body, images, send);
-}
-
-/** `/queue [target]`: the daemon-owned idle queue (TUI `enqueueGlobalIdleMessage`). */
-async function queueGlobalIdle(
-  app: App, scope: CommandScope, text: string, original: string, waitTarget: QueueWaitTarget,
-  images?: ImageAttachment[], command?: { name: string },
-): Promise<boolean> {
-  const newChat = !scope.convId;
-  const convId = scope.convId ?? newConversationId();
-  const queueId = uuid().toLowerCase();
-  const folderId = app.ui.newChatFolderId.value;
-  const overrides = newChat ? app.generation.wireOverrides(scope.draftId) : {};
-  app.sidebar.addOptimisticQueue({
-    id: queueId, convId, text, timing: "message-end", source: "global-idle", createdAt: Date.now(),
-    target: newChat ? "new-conversation" : "conversation", waitTarget,
-    ...(command ? { command } : {}), ...(images ? { images } : {}),
+function deliver(app: App, scope: CommandScope, body: string, original: string, timing: QueueTiming | undefined, images: ImageAttachment[] | undefined, idle?: Delivery["idle"]): Promise<boolean> {
+  return app.deliver({
+    convId: scope.convId, body, origin: { restoreText: original, draftId: scope.draftId },
+    ...(timing ? { timing } : {}), ...(images ? { images } : {}), ...(idle ? { idle } : {}),
   });
-  app.drafts.clear(scope.draftId);
-  app.haptic("light");
-  try {
-    await app.client.request({
-      type: "queue_message", queueId, convId, text, timing: "message-end", source: "global-idle",
-      target: newChat ? "new-conversation" : "conversation", waitTarget,
-      ...(newChat ? { folderId, ...overrides } : {}),
-      ...(command ? { command } : {}), ...(images ? { images } : {}),
-    }, { accept: (e) => e.type === "ack" });
-    if (newChat) app.generation.setDraftConfig(scope.draftId, {});
-    showNotice(app, scope, `Queued: ${waitTarget.type === "global" ? "after all conversations are idle" : waitTarget.type === "delay" ? `in ${waitTarget.label}` : `after ${waitTarget.label}`}`);
-    return true;
-  } catch (err) {
-    app.sidebar.removeQueued(queueId);
-    restore(app, scope.draftId, original);
-    app.composer.setError(scope.draftId, `Not queued: ${errorText(err)}`);
-    return false;
-  }
 }
-
-export { CommandError };

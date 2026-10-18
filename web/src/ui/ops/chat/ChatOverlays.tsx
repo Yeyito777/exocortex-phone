@@ -6,8 +6,8 @@
 import { activityCount, CHRONO_FALLBACK, EXO_FALLBACK, GOAL_FALLBACK, BASH_FALLBACK } from "../../../state/ops/activity";
 import { btwBusy } from "../../../state/ops/btw";
 import { useApp } from "../../context";
-import { openActivity, useActivityRows } from "../activity/Activity";
-import { openBtw } from "../btw/Btw";
+import { useActivityRows } from "../activity/rows";
+import { openActivity, openBtw } from "../open";
 import { compactUsage } from "../../../state/ops/usage-view";
 import { UsageChip } from "../usage/Usage";
 

@@ -143,3 +143,13 @@ export function msUntilLabelChange(startedAt: number, now = Date.now(), dueAt?: 
   const remainder = elapsedMs % unitMs;
   return remainder === 0 ? unitMs : unitMs - remainder;
 }
+
+/** "◆ active · 3 turns · 12m of 1h" (/goal status, Goal sheet). */
+export function goalSummaryLine(goal: ConversationGoal, now = Date.now()): string {
+  const used = formatGoalDuration(goalActiveMs(goal, now));
+  return [
+    `${goal.status === "active" ? "◆" : "◇"} ${goal.status}`,
+    `${goal.turns} turn${goal.turns === 1 ? "" : "s"}`,
+    goal.maxTimeMs ? `${used} of ${formatGoalDuration(goal.maxTimeMs)}` : `${used} active`,
+  ].join(" · ");
+}

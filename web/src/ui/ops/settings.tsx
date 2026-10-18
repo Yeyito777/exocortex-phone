@@ -1,17 +1,16 @@
 /**
  * Settings sections owned by the ops features: usage limits (5), notifications
- * (15), connection card + SSH + security (20, replaces the built-in), local
- * storage + draft state (25, replaces "drafts"), app updates (30, replaces), privacy & diagnostics (80) and
- * about (90, replaces).
+ * (16), connection card + SSH + security (20), local storage + draft state
+ * (25), app updates (30), privacy & diagnostics (80) and about (90).
  */
 import { DENIED_MESSAGE } from "../../state/ops/notify";
 import { useApp } from "../context";
 import { IconCopy } from "../icons";
 import { confirmAction } from "../overlay/overlay";
-import { Field, registerSettingsSection } from "../settings/sections";
-import { ago, NavRow, SwitchRow, useTicker } from "./common";
-import { openDiagnostics } from "./diagnostics/Diagnostics";
-import { confirmRollback, openUpdateHistory } from "./updates/UpdateHistory";
+import { Field, registerSettingsSection, SwitchRow, Toggle } from "../settings/sections";
+import { shareText } from "../reader";
+import { ago, NavRow, useTicker } from "./common";
+import { confirmRollback, openDiagnostics, openUpdateHistory } from "./open";
 import { UsageLimits } from "./usage/Usage";
 
 const SSH_USER = "yeyito";
@@ -100,10 +99,10 @@ function ConnectionSection() {
       <Field label="Device identity" value={`Keychain-backed${id ? ` · ${id.fingerprint}` : ""}`} />
       {id?.publicKey.startsWith("ssh-ed25519 ") && (
         <>
-          <button class="ops-row-btn" onClick={() => { app.bridge.send("clipboard.writeText", { text: id.publicKey }); app.haptic("selection"); app.ui.toast("Public key copied"); }}>
+          <button class="ops-row-btn" onClick={() => app.copy(id.publicKey)}>
             <IconCopy /> Copy this iPhone’s public key
           </button>
-          <button class="ops-row-btn" onClick={() => void app.bridge.call("share.present", { text: id.publicKey }).catch(() => {})}>Share public key</button>
+          <button class="ops-row-btn" onClick={() => shareText(app, id.publicKey)}>Share public key</button>
         </>
       )}
       <div class="meta ops-settings-note">Exocortex is reachable only through the authenticated SSH tunnel. The forwarded bridge remains bound to loopback on the computer.</div>
@@ -167,11 +166,10 @@ function UpdatesSection() {
 
 function PrivacySection() {
   const app = useApp();
-  const s = app.settings.value.value;
   const errors = app.ops.diagnostics.log.value.filter((l) => l.level === "error").length;
   return (
     <>
-      <SwitchRow label="Hide sensitive info" detail="Censor emails in Accounts and usage" on={s.hideSensitiveInfo} onToggle={() => { app.haptic("selection"); app.settings.update({ hideSensitiveInfo: !s.hideSensitiveInfo }); }} />
+      <Toggle label="Hide sensitive info" detail="Censor emails in Accounts and usage" k="hideSensitiveInfo" />
       <NavRow label="Diagnostics" detail="Connection, recent errors, update-server reports" badge={errors ? <span class="ops-badge">{errors > 99 ? "99+" : errors}</span> : undefined} onClick={openDiagnostics} />
     </>
   );
@@ -193,10 +191,10 @@ function AboutSection() {
 }
 
 registerSettingsSection({ id: "usage", title: "Usage limits", order: 5, Component: UsageSection });
-registerSettingsSection({ id: "notifications", title: "Notifications", order: 15, Component: NotificationsSection });
+registerSettingsSection({ id: "notifications", title: "Notifications", order: 16, Component: NotificationsSection });
 registerSettingsSection({ id: "connection", title: "Connection", order: 20, Component: ConnectionSection });
-// Replaces the built-in "drafts" section (its draft-storage state is shown here, PAR-326).
-registerSettingsSection({ id: "drafts", title: "Local storage", order: 25, Component: StorageSection });
+// Draft-storage state is shown here (PAR-326).
+registerSettingsSection({ id: "storage", title: "Local storage", order: 25, Component: StorageSection });
 registerSettingsSection({ id: "updates", title: "App updates", order: 30, Component: UpdatesSection });
 registerSettingsSection({ id: "privacy", title: "Privacy & diagnostics", order: 80, Component: PrivacySection });
 registerSettingsSection({ id: "about", title: "About", order: 90, Component: AboutSection });

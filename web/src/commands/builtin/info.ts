@@ -1,9 +1,8 @@
 /**
- * Informational and phone-local commands: /help, /theme, /usage, /ping,
- * /time, /convo, /accounts (PAR-212, 228, 229, 231..233).
+ * Informational and phone-local commands: /help, /theme, /ping, /time,
+ * /convo (PAR-212, 228, 229, 231..233). /usage and /accounts open ops panels
+ * (ui/ops/commands.tsx).
  */
-import type { ConsumeUsageResetCommand, UsageResetResultEvent } from "../../daemon/types";
-import type { App } from "../../state/app";
 import { isThemeName, THEMES } from "../../theme/themes";
 import { macroCatalog } from "../macros";
 import { rankedCommands, registerCommand, type SlashCommand } from "../registry";
@@ -45,40 +44,6 @@ fallback({
   },
 });
 
-function usageSummary(app: App): string {
-  const usage = app.daemon.usage.value;
-  const blocks = Object.entries(usage).sort(([a], [b]) => a.localeCompare(b)).map(([provider, u]) => {
-    if (!u) return `${provider}\nUsage unavailable`;
-    const cap = u.capacity ?? 100;
-    const lines = ([["5-hour", u.fiveHour], ["Weekly", u.sevenDay]] as const).flatMap(([title, w]) => {
-      if (!w) return [];
-      const remaining = Math.max(0, Math.round(((cap - w.utilization) / cap) * 100));
-      return [`${title}: ${remaining}% remaining${w.resetsAt ? ` · resets ${new Date(w.resetsAt).toLocaleString()}` : ""}`];
-    });
-    if (u.resetCredits?.availableCount) lines.push(`Resets available: ${u.resetCredits.availableCount} (/usage reset)`);
-    return `${provider}\n${lines.length ? lines.join("\n") : "Usage unavailable"}`;
-  });
-  return blocks.length ? blocks.join("\n\n") : "Usage has not arrived yet.";
-}
-
-fallback({
-  name: "usage",
-  description: "Show remaining provider usage",
-  usage: "/usage [reset]",
-  rank: 50,
-  choices: [{ name: "reset", desc: "Use an earned OpenAI usage-limit reset" }],
-  async run(app, _args, ctx) {
-    const [arg, extra] = ctx.argv;
-    if (!arg) { ctx.notice(usageSummary(app)); return; }
-    if (arg.toLowerCase() !== "reset" || extra) ctx.fail("Usage: /usage reset");
-    const g = app.generation.complete(ctx.convId, ctx.draftId);
-    if (g.provider !== "openai") ctx.fail("Usage resets are only supported for OpenAI.");
-    const cmd: ConsumeUsageResetCommand = { type: "consume_usage_reset", provider: "openai" };
-    const e = await app.client.request<UsageResetResultEvent>(cmd, { accept: (x) => x.type === "usage_reset_result" });
-    ctx.notice(`Usage reset: ${e.outcome} · ${e.windowsReset} window${e.windowsReset === 1 ? "" : "s"} reset${e.remainingResets !== undefined ? ` · ${e.remainingResets} left` : ""}`);
-  },
-});
-
 fallback({
   name: "ping",
   description: "Daemon round-trip time; /ping notif|off sets the finish notification",
@@ -92,7 +57,8 @@ fallback({
     const [arg, extra] = ctx.argv;
     if (extra) ctx.fail("Usage: /ping [notif|off]");
     if (arg === "notif" || arg === "off") {
-      app.settings.update({ notifyOnComplete: arg === "notif" });
+      // Same path as the Settings toggle: turning on asks iOS for permission (PAR-310).
+      if (!(await app.ops.notify.setEnabled(arg === "notif"))) ctx.fail(app.ops.notify.error.peek() ?? "Notifications are not allowed for Exocortex.");
       ctx.notice(arg === "notif" ? "Stream-finished ping set to notif." : "Stream-finished ping disabled.");
       return;
     }
@@ -142,16 +108,6 @@ fallback({
     app.bridge.send("clipboard.writeText", { text: lines.join("\n") });
     app.haptic("light");
     ctx.notice("Conversation info copied to clipboard.");
-  },
-});
-
-fallback({
-  name: "accounts",
-  description: "Open accounts and usage",
-  rank: 54,
-  run(app, _args, ctx) {
-    ctx.noArgs();
-    app.setPage("settings");
   },
 });
 

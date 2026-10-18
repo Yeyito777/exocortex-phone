@@ -10,7 +10,6 @@ import type { UserMsg } from "../src/state/transcript/model";
 import { TURN_TEXT } from "../src/state/turns";
 import { VOICE_TEXT } from "../src/state/voice";
 import { base64ToBytes, concatWav, parseWav } from "../src/util/wav";
-import { parseDurationMs, parseQueueArgs } from "../src/commands/turns";
 import { FakeDaemon, summary } from "./fake-daemon";
 import { tick, until } from "./helpers";
 
@@ -356,40 +355,71 @@ describe("queue", () => {
     expect(app.sidebar.queue.value.some((q) => q.text === "third")).toBe(false);
   });
 
-  test("queue_notice: toast plus a notice row in its conversation", async () => {
+  test("queue_notice: a notice row in its conversation; a toast unless that row is on screen", async () => {
     const { app, daemon } = await ready();
+    app.openConversation("c1");
+    app.setPage("chat");
+    const rows = () => app.transcripts.peek("c1")!.current.messages.filter((m) => m.kind === "system");
+    const toasts = app.ui.toasts.value.length;
     daemon.push({ type: "queue_notice", queueId: "q9", convId: "c1", message: "Wait target was deleted; message dropped.", level: "warning" } as Event);
-    await until(() => app.transcripts.peek("c1")!.current.messages.some((m) => m.kind === "system"));
-    const row = app.transcripts.peek("c1")!.current.messages.find((m) => m.kind === "system")!;
-    expect(row).toMatchObject({ text: "✗ Wait target was deleted; message dropped.", color: "warning" });
-    expect(app.ui.toasts.value.at(-1)?.level).toBe("warning");
+    await until(() => rows().length === 1);
+    expect(rows()[0]).toMatchObject({ text: "✗ Wait target was deleted; message dropped.", color: "warning" });
+    expect(app.ui.toasts.value.length).toBe(toasts);
+    // The same notice again is a second row (never deduplicated).
+    daemon.push({ type: "queue_notice", queueId: "q9", convId: "c1", message: "Wait target was deleted; message dropped.", level: "warning" } as Event);
+    await until(() => rows().length === 2);
+    app.setPage("sidebar");
+    daemon.push({ type: "queue_notice", queueId: "q10", convId: "c1", message: "Dropped.", level: "error" } as Event);
+    await until(() => app.ui.toasts.value.length > toasts);
+    expect(app.ui.toasts.value.at(-1)).toMatchObject({ level: "error" });
   });
 
-  test("/queue parses durations before titles, then conversations and folders", async () => {
-    const { app } = await ready();
-    expect(parseDurationMs("2h30m")).toBe(9_000_000);
-    expect(parseDurationMs("soon")).toBeNull();
-    expect(parseQueueArgs(app, "2h 30m remind me").target).toEqual({ type: "delay", delayMs: 9_000_000, label: "2h 30m" });
-    expect(parseQueueArgs(app, "2h 30m remind me").rest).toBe("remind me");
-    expect(parseQueueArgs(app, "Groceries list buy milk")).toEqual({ target: { type: "conversation", convId: "c2", label: "Groceries list" }, rest: "buy milk" });
-    expect(parseQueueArgs(app, "📁 Work ship it")).toEqual({ target: { type: "folder", folderId: "f1", label: "Work" }, rest: "ship it" });
-    expect(parseQueueArgs(app, "hello world")).toEqual({ target: { type: "global" }, rest: "hello world" });
-  });
-
-  test("/queue sends a global-idle entry with its wait target", async () => {
-    await import("../src/commands/turns");
+  test("/queue sends a global-idle entry; durations win over titles, then conversations and folders", async () => {
     const { app, daemon } = await ready();
     daemon.on("queue_message", (cmd, d) => d.reply(cmd, { type: "ack" }));
+    const last = () => daemon.received.filter((c) => c.type === "queue_message").at(-1);
     app.drafts.set("c1", "/queue 30s check the oven");
     expect(await app.submit("/queue 30s check the oven")).toBe(true);
-    expect(daemon.received.find((c) => c.type === "queue_message")).toMatchObject({
+    expect(last()).toMatchObject({
       convId: "c1", text: "check the oven", timing: "message-end", source: "global-idle", target: "conversation",
       waitTarget: { type: "delay", delayMs: 30_000, label: "30s" },
     });
-    expect(await app.submit("/queue")).toBe(false);
-    expect(app.composer.error("c1")).toBe("Nothing to queue.");
+    expect(app.drafts.get("c1")).toBe("");
+    expect(await app.submit("/queue 2h 30m remind me")).toBe(true);
+    expect(last()).toMatchObject({ text: "remind me", waitTarget: { type: "delay", delayMs: 9_000_000, label: "2h 30m" } });
+    expect(await app.submit("/queue Groceries list buy milk")).toBe(true);
+    expect(last()).toMatchObject({ text: "buy milk", waitTarget: { type: "conversation", convId: "c2", label: "Groceries list" } });
+    expect(await app.submit("/queue 📁 Work ship it")).toBe(true);
+    expect(last()).toMatchObject({ text: "ship it", waitTarget: { type: "folder", folderId: "f1", label: "Work" } });
+    expect(await app.submit("hello world /queue")).toBe(true);
+    expect(last()).toMatchObject({ text: "hello world", waitTarget: { type: "global" } });
+    // A bare /queue explains itself (never sends).
+    const n = daemon.received.length;
+    expect(await app.submit("/queue")).toBe(true);
+    expect(daemon.received.length).toBe(n);
     expect(await app.submit("/compact /queue Groceries list")).toBe(true);
-    expect(daemon.received.filter((c) => c.type === "queue_message").at(-1)).toMatchObject({ text: "/compact", command: { name: "/compact" }, waitTarget: { type: "conversation", convId: "c2" } });
+    expect(last()).toMatchObject({ text: "/compact", command: { name: "/compact" }, waitTarget: { type: "conversation", convId: "c2" } });
+  });
+
+  test("/queue from a new chat carries the draft's attachments and overrides, and restores them on failure", async () => {
+    const { app, daemon } = await ready();
+    let fail = true;
+    daemon.on("queue_message", (cmd, d) => (fail ? d.reply(cmd, { type: "error", message: "nope" } as Event) : d.reply(cmd, { type: "ack" })));
+    app.openConversation(null, { folderId: null });
+    app.generation.setDraftConfig("draft:root", { model: "claude-haiku-5-5", provider: "anthropic" });
+    app.attachments.add("draft:root", [{ kind: "file", id: "a1", name: "notes.txt", text: "hello", sizeBytes: 5, truncated: false }]);
+    expect(await app.submit("/queue 5m summarise")).toBe(false);
+    expect(app.drafts.get("draft:root")).toBe("/queue 5m summarise");
+    expect(app.attachments.get("draft:root").length).toBe(1);
+    expect(app.composer.error("draft:root")).toBe("Not queued: nope");
+    fail = false;
+    expect(await app.submit("/queue 5m summarise")).toBe(true);
+    const q = daemon.received.filter((c) => c.type === "queue_message").at(-1) as unknown as Record<string, unknown>;
+    expect(q).toMatchObject({ target: "new-conversation", provider: "anthropic", model: "claude-haiku-5-5", waitTarget: { type: "delay", delayMs: 300_000 } });
+    expect(String(q.text)).toContain("summarise");
+    expect(String(q.text)).toContain("notes.txt");
+    expect(app.attachments.get("draft:root").length).toBe(0);
+    expect(app.generation.draftConfig("draft:root")).toEqual({});
   });
 });
 

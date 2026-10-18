@@ -232,7 +232,7 @@ describe("usage + diagnostics", () => {
     const { app: a1, daemon, bridge } = await ready();
     daemon.push({ type: "usage_update", provider: "anthropic", usage: { fiveHour: { utilization: 40, resetsAt: null }, sevenDay: null } } as Event);
     await until(() => !!a1.ops.usage.get("anthropic"));
-    expect(a1.daemon.usage.value.anthropic?.fiveHour?.utilization).toBe(40);
+    expect(a1.ops.usage.get("anthropic")?.fiveHour?.utilization).toBe(40);
     await a1.persist.flush();
     const cached = bridge.storage.get("cache/usage")!;
     a1.dispose();

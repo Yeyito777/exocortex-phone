@@ -118,7 +118,7 @@ function GenerationSheet({ convId, draftId, onDone }: { convId: string | null; d
       }
     } catch (err) {
       setError(err instanceof Error ? err.message : String(err));
-      app.bridge.send("haptics.notification", { kind: "error" });
+      app.notifyHaptic("error");
     } finally {
       setBusy(false);
     }

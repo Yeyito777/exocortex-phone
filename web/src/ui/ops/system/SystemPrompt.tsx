@@ -8,7 +8,7 @@ import { useEffect, useState } from "preact/hooks";
 import type { App } from "../../../state/app";
 import { useApp } from "../../context";
 import { openSheet } from "../../overlay/overlay";
-import { Reader } from "../common";
+import { ReaderView } from "../../reader/Reader";
 
 function SystemPromptView({ convId }: { convId: string | null }) {
   const app = useApp();
@@ -36,8 +36,8 @@ function SystemPromptView({ convId }: { convId: string | null }) {
       </div>
       {error && tab === "effective" && <div class="meta error-text ops-pad">{error} <button class="ops-link" onClick={load}>Retry</button></div>}
       {tab === "effective"
-        ? <Reader title="Effective system prompt" text={text} empty={loading ? "Loading the effective system prompt…" : "No system prompt."} />
-        : <Reader title="Conversation instructions" text={instructions} empty="This conversation has no instructions of its own. They are set from the TUI (/instructions)." />}
+        ? <ReaderView key="effective" title="Effective system prompt" text={text} empty={loading ? "Loading the effective system prompt…" : "No system prompt."} />
+        : <ReaderView key="instructions" title="Conversation instructions" text={instructions} empty="This conversation has no instructions of its own. They are set from the TUI (/instructions)." />}
     </div>
   );
 }

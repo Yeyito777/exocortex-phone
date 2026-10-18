@@ -5,10 +5,8 @@ import type {
   Event,
   ExternalToolStyle,
   MacroEnvironment,
-  ProviderId,
   ProviderInfo,
   ToolDisplayInfo,
-  UsageData,
   TokenStatsSnapshot,
 } from "../daemon/types";
 
@@ -29,7 +27,6 @@ export class DaemonInfoStore {
   readonly imagesEnabled = signal(false);
   /** Daemon paths for macro expansion (PAR-208); null until advertised. */
   readonly macroEnvironment = signal<MacroEnvironment | null>(null);
-  readonly usage = signal<Partial<Record<ProviderId, UsageData | null>>>({});
   readonly tokenStats = signal<TokenStatsSnapshot | null>(null);
   readonly connectivity = signal<{ online: boolean; offlineSince: number | null } | null>(null);
   readonly updateStatus = signal<string | null>(null);
@@ -56,8 +53,7 @@ export class DaemonInfoStore {
         this.defaults.value = { defaults: e.defaults, configured: e.configured };
         return true;
       case "usage_update":
-        this.usage.value = { ...this.usage.value, [e.provider]: e.usage };
-        return true;
+        return true; // kept by Ops (state/ops/stores.ts UsageStore)
       case "token_stats":
         this.tokenStats.value = e.stats;
         return true;

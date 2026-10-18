@@ -1,4 +1,3 @@
-/** Side-effect registrations of the ops features (settings sections, chat menu, slash commands). */
-import "./settings";
+/** Side-effect registrations of the ops features (chat menu, slash commands; settings sections load with the settings page). */
 import "./chat-menu";
 import "./commands";

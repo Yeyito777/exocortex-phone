@@ -1,33 +1,15 @@
 /**
- * Settings sections. Extension point: `registerSettingsSection({ id, title, order, Component })`
- * from any feature module; sections render in `order`.
+ * Settings building blocks (`Field`, `SwitchRow`, `Toggle`) and the built-in
+ * Appearance section. Feature sections register through ./registry.ts.
  */
-import type { ComponentType } from "preact";
+import type { ComponentChildren } from "preact";
 import { useApp } from "../context";
 import { THEMES, type ThemeName } from "../../theme/themes";
 import type { Settings } from "../../state/settings";
 import { IconCheck, IconCopy } from "../icons";
-import { formatRelative } from "../format";
+import { registerSettingsSection } from "./registry";
 
-export interface SettingsSection {
-  id: string;
-  title: string;
-  order: number;
-  Component: ComponentType;
-}
-
-const sections: SettingsSection[] = [];
-
-export function registerSettingsSection(s: SettingsSection): void {
-  const i = sections.findIndex((x) => x.id === s.id);
-  if (i >= 0) sections[i] = s;
-  else sections.push(s);
-  sections.sort((a, b) => a.order - b.order);
-}
-
-export function settingsSections(): readonly SettingsSection[] {
-  return sections;
-}
+export { registerSettingsSection };
 
 // ── building blocks ─────────────────────────────────────────────────
 
@@ -44,11 +26,10 @@ export function Field({ label, value, mono, copy }: { label: string; value: stri
   );
 }
 
-export function Toggle({ label, detail, k }: { label: string; detail?: string; k: keyof Settings }) {
-  const app = useApp();
-  const on = !!app.settings.value.value[k];
+/** iOS-style switch row with its own action (permission prompts etc.). */
+export function SwitchRow({ label, detail, on, onToggle, disabled }: { label: string; detail?: ComponentChildren; on: boolean; onToggle(): void; disabled?: boolean }) {
   return (
-    <button class="toggle-row" role="switch" aria-checked={on} onClick={() => { app.haptic("selection"); app.settings.update({ [k]: !on } as Partial<Settings>); }}>
+    <button class="toggle-row" role="switch" aria-checked={on} disabled={disabled} onClick={onToggle}>
       <span class="toggle-text">
         <span>{label}</span>
         {detail && <span class="meta">{detail}</span>}
@@ -56,6 +37,13 @@ export function Toggle({ label, detail, k }: { label: string; detail?: string; k
       <span class={`switch${on ? " on" : ""}`}><span /></span>
     </button>
   );
+}
+
+/** A switch bound to one boolean setting. */
+export function Toggle({ label, detail, k }: { label: string; detail?: string; k: keyof Settings }) {
+  const app = useApp();
+  const on = !!app.settings.value.value[k];
+  return <SwitchRow label={label} {...(detail ? { detail } : {})} on={on} onToggle={() => { app.haptic("selection"); app.settings.update({ [k]: !on } as Partial<Settings>); }} />;
 }
 
 // ── built-in sections ───────────────────────────────────────────────
@@ -87,86 +75,4 @@ function Appearance() {
   );
 }
 
-function Connection() {
-  const app = useApp();
-  const ssh = app.ssh.value;
-  const status = app.client.status.value;
-  const id = app.identity.value;
-  const latency = app.client.latencyMs.value;
-  const err = app.client.lastError.value;
-  const online = app.daemon.connectivity.value;
-  return (
-    <>
-      <div class="status-row">
-        <span class={`status-dot ${status === "ready" ? "ok" : ssh?.state === "failed" ? "bad" : "wait"}`} />
-        <span>{status === "ready" ? "Connected to daemon" : status === "handshaking" ? "Syncing with daemon…" : ssh?.state === "connected" ? "Connecting to daemon…" : `SSH ${ssh?.state ?? "unknown"}`}</span>
-        {latency != null && status === "ready" && <span class="meta">{latency} ms</span>}
-      </div>
-      {err && status !== "ready" && <div class="meta error-text">{err}</div>}
-      {ssh && <Field label="Host" value={ssh.host} mono />}
-      {ssh && <Field label="Host key" value={ssh.hostKeyFingerprint} mono />}
-      {ssh?.connectedAt && <Field label="SSH connected" value={`${formatRelative(ssh.connectedAt)} ago`} />}
-      {online && !online.online && <Field label="Daemon network" value="Offline (turns wait for the network)" />}
-      {id && <Field label="Device key fingerprint" value={id.fingerprint} mono copy />}
-      {id && <Field label="Device public key" value={id.publicKey} mono copy />}
-      <div class="button-row">
-        <button class="text-btn" onClick={() => { app.haptic("light"); void app.bridge.call("ssh.connect").catch(() => {}); app.client.reconnect("reconnect requested"); }}>Reconnect</button>
-      </div>
-    </>
-  );
-}
-
-function Updates() {
-  const app = useApp();
-  const hello = app.hello;
-  const st = app.updates.status.value;
-  const staged = app.updates.staged.value;
-  const busy = app.updates.busy.value;
-  const err = app.updates.error.value ?? st?.lastError;
-  const has = (m: string) => app.bridge.has(m);
-  return (
-    <>
-      <Field label="Bundle" value={`${st?.current.version ?? hello.bundle.version} (${st?.current.source ?? hello.bundle.source})`} mono />
-      <Field label="Built into this bundle" value={__BUNDLE_VERSION__} mono />
-      <Field label="Shell" value={`${hello.shell.version} (build ${hello.shell.build})`} mono />
-      <Field label="Update state" value={`${st?.state ?? "unknown"}${st?.lastCheckAt ? ` · checked ${formatRelative(st.lastCheckAt)} ago` : ""}`} />
-      {staged && <Field label="Ready to apply" value={`${staged.version}${staged.notes ? ` — ${staged.notes}` : ""}`} mono />}
-      {err && <div class="meta error-text">{err}</div>}
-      <div class="button-row">
-        <button class="text-btn" disabled={!has("updates.check") || !!busy} onClick={() => void app.updates.check()}>{busy === "checking" ? "Checking…" : "Check"}</button>
-        <button class="text-btn" disabled={!staged || !!busy} onClick={() => void app.updates.apply()}>{busy === "applying" ? "Applying…" : "Apply"}</button>
-        <button class="text-btn danger" disabled={!has("updates.rollback") || !!busy} onClick={() => void app.updates.rollback()}>Rollback</button>
-      </div>
-    </>
-  );
-}
-
-function Drafts() {
-  const app = useApp();
-  const state = app.drafts.loadState.value;
-  if (state === "ok") return <div class="meta">Drafts are saved on this iPhone as you type.</div>;
-  if (state === "loading") return <div class="meta">Reading saved drafts…</div>;
-  return (
-    <>
-      <div class="meta error-text">Saved drafts could not be read. They are left untouched; new typing is kept in memory until they load. Retry when this iPhone is unlocked.</div>
-      <div class="button-row"><button class="text-btn" onClick={() => void app.drafts.load()}>Retry</button></div>
-    </>
-  );
-}
-
-function About() {
-  const app = useApp();
-  const hello = app.hello;
-  return (
-    <>
-      <Field label="Device" value={`${hello.device.model} · iOS ${hello.device.systemVersion}`} />
-      <Field label="Bridge" value={`${app.bridge.kind} · v${hello.bridgeVersion} · ${hello.methods.length} methods`} />
-    </>
-  );
-}
-
 registerSettingsSection({ id: "appearance", title: "Appearance", order: 10, Component: Appearance });
-registerSettingsSection({ id: "connection", title: "Connection", order: 20, Component: Connection });
-registerSettingsSection({ id: "drafts", title: "Drafts", order: 25, Component: Drafts });
-registerSettingsSection({ id: "updates", title: "App updates", order: 30, Component: Updates });
-registerSettingsSection({ id: "about", title: "About", order: 90, Component: About });

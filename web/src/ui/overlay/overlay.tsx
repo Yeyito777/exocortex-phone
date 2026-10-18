@@ -90,7 +90,7 @@ export function OverlayHost() {
   const app = useApp();
   const entries = stack.value;
   useEffect(() => {
-    app.ui.sheetOpen.value = entries.length > 0;
+    app.ui.sheetsOpen.value = entries.length > 0;
   }, [entries.length]);
   return <>{entries.map((e) => <SheetFrame key={e.id} entry={e} />)}</>;
 }

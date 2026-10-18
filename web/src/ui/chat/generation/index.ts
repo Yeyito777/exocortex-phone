@@ -5,9 +5,14 @@ import { modelInfo } from "../../../state/models";
 import type { SheetAction } from "../../overlay/overlay";
 import { confirmAction } from "../../overlay/overlay";
 import { composerExtensions, extensionContentCount } from "../composer/slots";
-import { openGenerationSheet } from "./GenerationSheet";
+import { lazy, openLazy } from "../../lazy";
 
-export { openGenerationSheet };
+const sheet = lazy(() => import("./GenerationSheet"));
+
+/** The model/effort/speed inspector (a lazy chunk). */
+export function openGenerationSheet(app: App, convId: string | null, draftId: string): void {
+  openLazy(sheet, (m) => m.openGenerationSheet(app, convId, draftId));
+}
 
 /** "Opus 5.5 · high · fast": the catalog label, else the raw id (PAR-279). */
 export function generationLabel(app: App, g: ResolvedGeneration, opts: { effort?: boolean } = {}): string {

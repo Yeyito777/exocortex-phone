@@ -22,7 +22,6 @@ import { AttachmentStore, ATTACH_ERRORS, MAX_MESSAGE_BYTES, resolveText, submiss
 import { DaemonInfoStore, type DaemonInfoSnapshot } from "./daemon-info";
 import { DraftStore, newDraftId } from "./drafts";
 import { ImageStore } from "./images";
-import { importLegacy } from "./legacy-import";
 import { Persist } from "./persist";
 import { QueueOps } from "./queue-ops";
 import { SettingsStore } from "./settings";
@@ -37,9 +36,9 @@ import { VoiceStore } from "./voice";
 import { Ops } from "./ops";
 import { applyTheme } from "../theme/apply";
 import "../commands/builtin";
-import { submitPrompt, type SubmitOptions } from "../commands/submit";
+import { submitPrompt, type Delivery, type SubmitOptions } from "../commands/submit";
 import { ComposerStore } from "./composer";
-import { GenerationStore } from "./generation";
+import { GenerationStore, type DraftConfig } from "./generation";
 import { PathCompletionStore } from "./paths";
 import { Prewarmer } from "./prewarm";
 import { loadHighlight, loadKatex } from "../markdown/lazy";
@@ -263,7 +262,8 @@ export class App {
   /** Import the old native app's data if the shell left any (state/legacy-import.ts). */
   private importLegacy(): void {
     if (!this.legacyReady || this.legacyRun) return;
-    this.legacyRun = importLegacy(this)
+    // A one-time migration: its code is a lazy chunk.
+    this.legacyRun = import("./legacy-import").then((m) => m.importLegacy(this))
       .catch((e: unknown) => this.bridge.send("shell.log", { level: "warn", message: `legacy import failed: ${String(e)}` }))
       .finally(() => { this.legacyRun = null; });
   }
@@ -314,11 +314,8 @@ export class App {
         break;
       }
       case "conversation_updated": {
+        // The transcript reconciles through message_complete/history_updated.
         this.sidebar.apply(e);
-        const store = this.transcripts.peek(e.summary.id);
-        if (store && !store.current.pending && e.summary.streaming === false) {
-          // nothing: the transcript reconciles via message_complete/history_updated
-        }
         break;
       }
       case "conversation_deleted":
@@ -326,11 +323,14 @@ export class App {
         this.transcripts.forget(e.convId);
         if (this.ui.openConvId.value === e.convId) this.ui.openConvId.value = null;
         break;
-      case "queue_notice":
-        if (!convId || convId === this.ui.openConvId.value) this.ui.toast(e.message, e.level === "error" ? "error" : "warning");
-        // PAR-263 / PAR-129: also a "✗ …" notice row in the conversation it concerns (TUI wording).
-        if (convId) this.transcripts.peek(convId)?.dispatch({ type: "system_message", convId, text: `✗ ${e.message}`, color: e.level === "error" ? "error" : "warning" });
+      case "queue_notice": {
+        // PAR-263 / PAR-129: a "✗ …" notice row in the conversation it concerns (TUI wording),
+        // and a toast unless that row is on screen. Each notice is its own row (no dedupe).
+        const color = e.level === "error" ? "error" : "warning";
+        if (convId) this.transcripts.peek(convId)?.dispatch({ type: "local_notice", text: `✗ ${e.message}`, color, id: `queue:${e.queueId}:${++this.noticeSeq}` });
+        if (!convId || convId !== this.ui.openConvId.value || this.ui.page.value !== "chat") this.ui.toast(e.message, color);
         break;
+      }
       case "error":
         if (!e.reqId && (!convId || convId === this.ui.openConvId.value)) this.notice(`✗ ${e.message}`, "error");
         break;
@@ -478,44 +478,66 @@ export class App {
    * Submit the composer text for the open chat: a slash command, a new
    * conversation, a direct send, or (while a turn runs) a queued message.
    */
-  async submit(text: string, opts: SubmitOptions = {}): Promise<boolean> {
-    const draftId = this.currentDraftId();
-    const attachments = this.attachments.get(draftId);
-    return submitPrompt(this, text, {
-      ...opts,
-      attachmentCount: attachments.length,
-      imageCount: attachments.filter((a) => a.kind === "image").length + (opts.images?.length ?? 0),
-      deliver: (convId, body, timing, images, origin) => this.deliverWithAttachments(convId, body, timing, images, origin),
-    });
+  submit(text: string, opts: SubmitOptions = {}): Promise<boolean> {
+    return submitPrompt(this, text, opts);
   }
 
-  /** Final delivery with the draft's attachments (images inline, documents as text envelopes). */
-  private async deliverWithAttachments(convId: string | null, text: string, timing: QueueTiming | undefined, images: ImageAttachment[] | undefined, origin: SendOrigin): Promise<boolean> {
-    const draftId = origin.draftId ?? this.currentDraftId();
-    if (this.turns.isRewinding(convId)) {
+  /**
+   * Final delivery of a submission (commands/submit.ts) with the draft's
+   * attachments (images inline, documents as text envelopes): new chat,
+   * direct send, timed queue while streaming, or the daemon's idle queue.
+   */
+  async deliver(d: Delivery): Promise<boolean> {
+    const draftId = d.origin.draftId ?? this.currentDraftId();
+    if (this.turns.isRewinding(d.convId)) {
       this.ui.toast(TURN_TEXT.rewinding, "warning");
       return false;
     }
     const attachments = this.attachments.get(draftId);
-    if (!attachments.length) return this.deliver(convId, text, timing, images, origin);
+    if (!attachments.length) return this.deliverNow(d);
     if (this.attachments.importingFor(draftId).peek() > 0) return false;
-    if (submissionBytes(text, attachments) > MAX_MESSAGE_BYTES) {
+    if (submissionBytes(d.body, attachments) > MAX_MESSAGE_BYTES) {
       this.attachments.errorFor(draftId).value = ATTACH_ERRORS.budget;
       return false;
     }
-    const wire = attachments.some((a) => a.kind === "file") ? resolveText(text, attachments) : text;
-    const all = [...(images ?? []), ...toImageAttachments(attachments)];
+    const body = attachments.some((a) => a.kind === "file") ? resolveText(d.body, attachments) : d.body;
+    const images = [...(d.images ?? []), ...toImageAttachments(attachments)];
     this.attachments.clear(draftId);
-    const ok = await this.deliver(convId, wire, timing, all.length ? all : undefined, origin);
+    const ok = await this.deliverNow({ ...d, body, ...(images.length ? { images } : {}) });
     // Failed: the typed text came back through failSend; the attachments come back here.
     if (!ok) this.attachments.restore(draftId, attachments);
     return ok;
   }
 
-  private deliver(convId: string | null, text: string, timing: QueueTiming | undefined, images: ImageAttachment[] | undefined, origin: SendOrigin = {}): Promise<boolean> {
-    if (!convId) return this.newConversation(text, this.ui.newChatFolderId.value, images, origin);
-    if (this.isStreaming(convId)) return this.queueMessage(convId, text, timing ?? "message-end", images, origin);
-    return this.sendMessage(convId, text, images, origin);
+  private deliverNow({ convId, body, timing, images, origin, idle }: Delivery): Promise<boolean> {
+    if (idle) return this.queueOps.queueIdle({ convId, text: body, waitTarget: idle.waitTarget, origin, ...(images ? { images } : {}), ...(idle.command ? { command: idle.command } : {}) });
+    if (!convId) return this.newConversation(body, this.ui.newChatFolderId.value, images, origin);
+    if (this.isStreaming(convId)) return this.queueMessage(convId, body, timing ?? "message-end", images, origin);
+    return this.sendMessage(convId, body, images, origin);
+  }
+
+  /**
+   * Model settings a new chat from this draft carries on the wire: only the
+   * draft's explicit overrides (PAR-277), then the test/e2e pick
+   * (`ui.newChatModel`, AGENTS.md: cheapest model).
+   */
+  newChatOverrides(draftId: string): DraftConfig {
+    const pick = this.ui.newChatModel.value;
+    return { ...this.generation.wireOverrides(draftId), ...(pick ? { provider: pick.provider, model: pick.model, ...(pick.effort ? { effort: pick.effort } : {}) } : {}) };
+  }
+
+  /**
+   * Create a conversation without a first message (/goal, /instructions from
+   * a draft) with the draft's overrides; opens it if that draft is still shown.
+   */
+  async createConversation(draftId: string, extra: { title?: string; goalObjective?: string; goalMaxTimeMs?: number } = {}): Promise<string> {
+    const convId = newConversationId();
+    await this.client.request<ConversationCreatedEvent>({
+      type: "new_conversation", convId, folderId: this.ui.newChatFolderId.value, ...this.newChatOverrides(draftId), ...extra,
+    }, { accept: (e) => e.type === "conversation_created" });
+    this.generation.setDraftConfig(draftId, {});
+    if (this.ui.openConvId.value === null && this.currentDraftId() === draftId) this.openConversation(convId);
+    return convId;
   }
 
   /**
@@ -574,18 +596,13 @@ export class App {
     }
   }
 
-  unqueue(queueId: string): void {
-    void this.queueOps.remove(queueId);
-  }
-
   async newConversation(text: string, folderId: string | null, images?: ImageAttachment[], send: SendOrigin = {}): Promise<boolean> {
     const startedAt = Date.now();
     const draftId = send.draftId ?? newDraftId(folderId);
     // A prewarmed draft already reserved its conversation id.
     const convId = this.prewarm.takeDraftId(draftId) ?? newConversationId();
     // Only explicit overrides go on the wire; the daemon applies its own defaults (PAR-277).
-    const pick = this.ui.newChatModel.value;
-    const overrides = { ...this.generation.wireOverrides(draftId), ...(pick ? { provider: pick.provider, model: pick.model, ...(pick.effort ? { effort: pick.effort } : {}) } : {}) };
+    const overrides = this.newChatOverrides(draftId);
     const resolved = this.generation.forDraft(draftId);
     const defaults = { ...resolved, ...overrides };
     const now = Date.now();
@@ -637,10 +654,8 @@ export class App {
    * A send failed: restore the text into its originating draft (after the
    * draft's newer text, if any) and show the error there (PAR-185/189).
    */
-  private failSend(draftId: string, text: string, message: string): void {
-    const cur = this.drafts.get(draftId);
-    if (!cur) this.drafts.set(draftId, text);
-    else if (cur !== text) this.drafts.set(draftId, `${text}\n${cur}`);
+  failSend(draftId: string, text: string, message: string): void {
+    this.restoreDraft(draftId, text);
     this.composer.setError(draftId, message);
     if (draftId !== this.currentDraftId()) this.ui.toast(message, "error");
   }
@@ -651,6 +666,7 @@ export class App {
   }
 
   /** A "✗ …" notice in the open chat's transcript (TUI pushSystemMessage), or a toast without one. */
+  private noticeSeq = 0;
   notice(text: string, color: "error" | "warning", id = `${Date.now()}:${text}`): void {
     const open = this.ui.openConvId.value;
     const store = open ? this.transcripts.peek(open) : undefined;

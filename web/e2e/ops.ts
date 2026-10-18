@@ -92,7 +92,7 @@ await check("settings: notifications toggle asks permission; push token shown", 
 });
 
 await check("settings: connection card, SSH, security, storage, updates, privacy, about", async () => {
-  for (const id of ["connection", "drafts", "updates", "privacy", "about"]) {
+  for (const id of ["connection", "storage", "updates", "privacy", "about"]) {
     const sec = p.locator(`[data-section="${id}"]`);
     assert(await sec.count(), `missing section ${id}`);
   }
@@ -230,8 +230,8 @@ if (args.has("--live")) {
 
   await check("system prompt (read-only) via get_system_prompt", async () => {
     await appEval(p, `void app.submit("/system");`);
-    await p.waitForSelector(".overlay.shown .ops-reader-text", { timeout: 15000 });
-    const n = (await p.locator(".overlay.shown .ops-reader-text").innerText()).length;
+    await p.waitForSelector(".overlay.shown .reader-text", { timeout: 15000 });
+    const n = (await p.locator(".overlay.shown .reader-text").innerText()).length;
     await themed("system-prompt");
     await closeSheets();
     assert(n > 100, "prompt too short");

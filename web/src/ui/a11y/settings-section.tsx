@@ -37,4 +37,4 @@ function TextAndTranscript() {
   );
 }
 
-registerSettingsSection({ id: "text", title: "Text & transcript", order: 15, Component: TextAndTranscript });
+registerSettingsSection({ id: "text", title: "Text & transcript", order: 12, Component: TextAndTranscript });

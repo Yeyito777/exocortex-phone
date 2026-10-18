@@ -10,8 +10,8 @@ import { detectBridge } from "./bridge";
 import type { Bridge } from "./bridge/types";
 import { App } from "./state/app";
 import { AppContext } from "./ui/context";
+import { preloadLazyChunks, setLazyFailureReporter } from "./ui/lazy";
 import { Root } from "./ui/Root";
-import "./commands/turns";
 import "./styles/base.css";
 import "./styles/markdown.css";
 
@@ -63,12 +63,15 @@ function devSafeAreas(): void {
 }
 
 async function boot(): Promise<void> {
+  // Boot timing (Diagnostics, e2e): module evaluated → first render.
+  performance.mark("exo:boot");
   devSafeAreas();
-  const bridge = detectBridge();
+  const bridge = await detectBridge();
   installErrorForwarding(bridge);
   await bridge.start();
   const app = new App(bridge);
   (window as unknown as { __exoApp?: App }).__exoApp = app;
+  setLazyFailureReporter((message) => app.ui.toast(message, "error"));
   installGestureTracking(app);
   installKeyboardLayout(app);
   try {
@@ -79,6 +82,7 @@ async function boot(): Promise<void> {
   }
   const mount = document.getElementById("app")!;
   render(<AppContext.Provider value={app}><Root /></AppContext.Provider>, mount);
+  performance.mark("exo:first-render");
   // After the first frame — but never depend on rAF alone: a web view launched in
   // the background may not paint, and a missing shell.ready rolls the bundle back.
   let started = false;
@@ -87,6 +91,8 @@ async function boot(): Promise<void> {
     started = true;
     bridge.send("shell.ready", { version: bridge.hello.bundle.version });
     app.start();
+    // Lazy screens (ui/lazy.ts) load in idle time once the bootstrap has settled.
+    setTimeout(preloadLazyChunks, 3000);
   };
   requestAnimationFrame(ready);
   setTimeout(ready, 150);

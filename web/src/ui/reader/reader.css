@@ -59,5 +59,7 @@
   overflow-wrap: anywhere;
   font-family: var(--font-mono);
 }
-::highlight(reader-match) { background-color: color-mix(in srgb, var(--warning) 35%, transparent); color: inherit; }
-::highlight(reader-current) { background-color: var(--warning); color: #000; }
+.reader-empty { padding: 20px 16px; line-height: 1.45; }
+/* Same tokens as sidebar search hits (theme searchBackground/searchForeground). */
+::highlight(reader-match) { background-color: color-mix(in srgb, var(--search-background) 40%, transparent); color: inherit; }
+::highlight(reader-current) { background-color: var(--search-background); color: var(--search-foreground); }

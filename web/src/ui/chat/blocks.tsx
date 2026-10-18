@@ -14,12 +14,11 @@ import type { App } from "../../state/app";
 import type { TranscriptStore } from "../../state/transcripts";
 import { useApp } from "../context";
 import { IconChevronRight, IconCopy } from "../icons";
-import { openReader } from "../reader/Reader";
+import { openReader } from "../reader";
 import { IconOpen } from "../reader/icons";
 import { Markdown } from "./Markdown";
 import { isExpanded, toggleExpanded } from "./expansion";
 import { collapseToolCall, toolCallDisplay, type ToolCallDisplay } from "./tools/display";
-import { openSheet } from "../overlay/overlay";
 import { openImageViewer } from "../media/ImageViewer";
 
 export interface BlockContext {
