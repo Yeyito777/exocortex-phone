@@ -19,6 +19,7 @@
  */
 import { Marked, type Tokens, type TokenizerAndRendererExtension } from "marked";
 import { getHljs, getKatex, libsVersion, loadHighlight, loadKatex } from "./lazy";
+import { linearBlockTokenizer } from "./linear";
 
 export interface RenderedBlock {
   /** Stable for unchanged source: `${index}:${hash}`. */
@@ -152,6 +153,8 @@ const marked = new Marked({
   // renderer below: marked's own `breaks` option is quadratic in line count.
   breaks: false,
   extensions: math,
+  // marked's lheading/paragraph regexes fall off JavaScriptCore's JIT on long paragraphs (linear.ts).
+  tokenizer: linearBlockTokenizer,
   renderer: {
     text(token) {
       if ("tokens" in token && token.tokens) return this.parser.parseInline(token.tokens);
