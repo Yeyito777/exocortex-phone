@@ -324,6 +324,8 @@ function AssistantRow({ msg, store, meta, fold, live = false }: { msg: Assistant
   const visible = all.some(({ block: b }) => (b.type !== "text" && b.type !== "thinking") || b.text.trim());
   const status = s ? !!(s.retry || s.compactionStartedAt || s.connectionWait) : false;
   const ctx: MessageActionContext = { app, store, convId: store.convId };
+  // Wholly folded (the live turn's earlier rounds): no row, so no gap where it was.
+  if (!live && fold?.hidden && !all.length && !fold.summary && !images.length && (!meta || (fold as AssistantFold).metaHidden)) return <div data-key={msg.key} class="row-hidden" />;
   return (
     <div class={`row-assistant${live ? " live" : ""}${msg.suspended ? " suspended" : ""}`} data-key={msg.key} data-fold={fold?.summary ? fold.turn : undefined}>
       {capped && (
@@ -332,6 +334,7 @@ function AssistantRow({ msg, store, meta, fold, live = false }: { msg: Assistant
         </button>
       )}
       {fold && (live ? !status : !!fold.summary) && <TurnFoldRow fold={fold} store={store} working={live} />}
+      {live && fold && "revealed" in fold && fold.revealed && <RevealedStep step={fold.revealed} store={store} />}
       {blocks.map(({ block, index }, i) => {
         const bctx: BlockContext = { app, store, convId: store.convId, key: `${msg.key}/${base + index}`, live, growing: live && first + i === all.length - 1, results, calls };
         return <BlockView key={base + index} block={block} ctx={bctx} />;
@@ -342,6 +345,16 @@ function AssistantRow({ msg, store, meta, fold, live = false }: { msg: Assistant
       {meta && !(fold as AssistantFold | null)?.metaHidden && <MetaLine meta={meta} live={live} onTap={() => openMessageActions(msg, ctx)} />}
     </div>
   );
+}
+
+/** The live turn's newest step, already committed: it shows under the working row (its key matches the committed row's). */
+function RevealedStep({ step, store }: { step: { msg: AssistantMsg; block: number }; store: TranscriptStore }) {
+  const app = useApp();
+  const { results, calls } = collectResults(step.msg.blocks);
+  const block = step.msg.blocks[step.block];
+  if (!block) return null;
+  const bctx: BlockContext = { app, store, convId: store.convId, key: `${step.msg.key}/${(step.msg.blockStart ?? 0) + step.block}`, live: true, growing: false, results, calls };
+  return <BlockView block={block} ctx={bctx} />;
 }
 
 /** The live assistant tail (rendered from a rAF-throttled snapshot, see Transcript). */

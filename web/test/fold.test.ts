@@ -51,9 +51,11 @@ test("the live turn keeps only its newest step and counts the rest on its workin
 test("between rounds the live turn keeps its newest committed step in view", () => {
   const msgs: Msg[] = [user("u:1", "run"), ai("a:1", [...call("c1"), text("Round done.")])];
   const plan = planFold(msgs, [], closed);
-  expect([...plan.byKey.get("a:1")!.hidden!]).toEqual([0, 1]);
+  // Every committed step folds; the newest ("Round done.") shows under the working row.
+  expect([...plan.byKey.get("a:1")!.hidden!]).toEqual([0, 1, 2]);
   expect(plan.byKey.get("a:1")!.summary).toBeNull();
   expect(plan.live!.summary).toBe("1 tool call");
+  expect(plan.live!.revealed).toEqual({ msg: msgs[1] as AssistantMsg, block: 2 });
 });
 
 test("notifications are told apart by metadata, or by the prefixes untagged history used", () => {
@@ -167,4 +169,40 @@ test("rows: an opened turn's row leads it, above its first notification (one del
   // A turn a prompt started keeps its row on its work, below the prompt.
   const prompt: Msg[] = [user("u:0", "go"), ai("a:0", [...call("p"), text("done")])];
   expect(planFold(prompt, null, (key) => key === "turn:u:0").byKey.get("a:0")!.summary).toBe("1 tool call");
+});
+
+// ── Notices and the live turn (TUI parity) ──────────────────────────
+
+const notice = (key: string, text: string): Msg => ({ kind: "system", key, text, metadata: null });
+
+test("informational notices fold with the turn's work; errors and warnings stay", () => {
+  const msgs: Msg[] = [
+    user("u:0", "check the VM"), ai("a:0", [text("On it."), ...call("x")]), notice("s:1", "✗ Daemon restarted"), ai("a:1", [...call("y"), text("All healthy.")]),
+    user("u:2", "again"), ai("a:2", [text("Partial")]), notice("s:3", "✗ OpenAI API error (500): server error"),
+    user("u:4", "more"), ai("a:4", [text("ok")]), notice("s:5", "⟳ Overloaded — retrying in 5s (1/3)…"), notice("s:6", "⚠ Automatic context compaction failed; continuing without it."),
+  ];
+  for (const style of ["gutter", "rows"] as const) {
+    const plan = planAny(msgs, null, closed, style);
+    const hidden = (key: string) => (plan.merged.get(key) && !plan.merged.get(key)!.open) || plan.gutter.get(key)?.role === "hidden";
+    expect(hidden("s:1")).toBe(true);
+    expect(hidden("s:5")).toBe(true);
+    expect(hidden("s:3")).toBe(false);
+    expect(hidden("s:6")).toBe(false);
+  }
+  // Gutter: the restart joins the reply's mark, and opening it shows it.
+  expect(planAny(msgs, null, closed).gutter.get("a:1")).toMatchObject({ role: "host" });
+  const open = planAny(msgs, null, (key) => key === "group:u:0");
+  expect(open.merged.get("s:1")).toEqual({ turn: "group:u:0", open: true });
+});
+
+test("the live turn: committed steps all fold; the newest committed one renders under the working row", () => {
+  const msgs: Msg[] = [user("u:0", "run the checks"), ai("a:0", [...call("c1"), ...call("c2")])];
+  const plan = planAny(msgs, [], closed);
+  expect(plan.byKey.get("a:0")!.hidden!.size).toBe(4);
+  expect(plan.live!.revealed).toEqual({ msg: msgs[1] as AssistantMsg, block: 2 });
+  expect(plan.live!.summary).toBe("1 tool call");
+  // Once the next step streams, it is what shows.
+  const streaming = planAny(msgs, [{ type: "tool_call", toolCallId: "c3", toolName: "bash", input: {}, summary: "run c3" }], closed);
+  expect(streaming.live!.revealed).toBeNull();
+  expect(streaming.live!.hidden!.has(0)).toBe(false);
 });
