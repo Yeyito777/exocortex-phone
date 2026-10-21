@@ -2,7 +2,10 @@
 import { expect, test } from "bun:test";
 import type { Block } from "../src/daemon/types";
 import type { AssistantMsg, Msg, UserMsg } from "../src/state/transcript/model";
-import { notificationLabel, notificationPreview, planFold, sameFold, turnKey } from "../src/ui/chat/fold";
+import { notificationLabel, notificationPreview, planFold as planAny, sameFold, turnKey } from "../src/ui/chat/fold";
+
+// The earlier rows look (kept behind the hidden `foldStyle: "rows"` setting); gutter tests at the end.
+const planFold = (msgs: readonly Msg[], live: Block[] | null, isOpen: (key: string) => boolean) => planAny(msgs, live, isOpen, "rows");
 
 const user = (key: string, text: string, automation?: UserMsg["automation"]): UserMsg => ({ kind: "user", key, text, metadata: null, ...(automation ? { automation } : {}) });
 const ai = (key: string, blocks: Block[]): AssistantMsg => ({ kind: "assistant", key, blocks, metadata: null });
@@ -116,4 +119,37 @@ test("a notification leads its turn's work row; one delivered mid-turn joins the
 
 test("a parent conversation's prompt is not a notification", () => {
   expect(notificationLabel(user("u", "Fix vimbrowser input.", { kind: "exo_send", sourceId: "p" }))).toBeNull();
+});
+
+// ── Gutter style, the default (PAR-407) ─────────────────────────────
+
+const wakeMsg = (key: string) => user(key, `[chrono hard wake: chrono:${key}] Scheduled command failed`, { kind: "chrono_hard_wake" });
+const silentMsg = (key: string) => ai(key, [text("checking"), ...call(`${key}a`)]);
+
+test("gutter: notifications and silent turns leave no row; the next reply carries the mark and opens them", () => {
+  const msgs: Msg[] = [
+    user("u:0", "start"), ai("a:0", [text("ok")]),
+    wakeMsg("u:1"), silentMsg("a:1"),
+    wakeMsg("u:2"), ai("a:2", [...call("r"), text("Restarted.")]),
+  ];
+  const plan = planAny(msgs, null, closed);
+  expect(plan.runs.size).toBe(0);
+  for (const key of ["u:1", "a:1", "u:2"]) expect(plan.gutter.get(key)).toEqual({ group: "group:u:1", open: false, role: "hidden", mark: true });
+  expect(plan.gutter.get("a:2")).toEqual({ group: "group:u:1", open: false, role: "host", mark: true });
+  expect(plan.byKey.get("a:2")).toMatchObject({ summary: null });
+  expect(plan.byKey.get("a:2")!.hidden!.size).toBeGreaterThan(0);
+  // A plain prompt-and-reply turn with no folded work has no mark.
+  expect(plan.gutter.has("a:0")).toBe(false);
+  // Opened: every member shows (notifications as full blocks) and carries the mark.
+  const open = planAny(msgs, null, (key) => key === "group:u:1");
+  expect(open.gutter.get("u:1")).toMatchObject({ open: true });
+  expect(open.merged.get("u:1")).toEqual({ turn: "group:u:1", open: true });
+  expect(open.byKey.get("a:2")!.hidden).toBeNull();
+});
+
+test("gutter: a stretch with no reply after it leaves one marker line; marks off leaves nothing", () => {
+  const msgs: Msg[] = [user("u:0", "start"), ai("a:0", [text("ok")]), wakeMsg("u:1"), silentMsg("a:1")];
+  expect(planAny(msgs, null, closed).gutter.get("u:1")).toMatchObject({ role: "line", mark: true });
+  const off = planAny(msgs, null, closed, "gutter", false);
+  expect(off.gutter.get("u:1")).toMatchObject({ role: "hidden", mark: false });
 });

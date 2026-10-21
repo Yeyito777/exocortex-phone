@@ -177,6 +177,18 @@
   overflow-wrap: anywhere;
 }
 
+/* Gutter style (PAR-407): a hairline in the left padding where work is folded; tapping it opens that spot. */
+.gutter-host { position: relative; display: flex; flex-direction: column; min-width: 0; }
+.gutter-host > [data-key] { min-width: 0; }
+.gutter-line { position: relative; height: 0; overflow: visible; }
+.vrows > .gutter-line:not(:first-child) { margin-top: -14px; }
+.gutter-mark { position: absolute; left: -14px; top: 0; bottom: 0; width: 14px; padding: 0; min-height: 0; }
+.gutter-line > .gutter-mark { top: -8px; bottom: auto; height: 30px; }
+.gutter-mark::before { content: ""; position: absolute; left: 5px; top: 3px; bottom: 3px; width: 2px; border-radius: 1px; background: color-mix(in srgb, var(--muted) 30%, transparent); }
+.gutter-line > .gutter-mark::before { top: 9px; bottom: 9px; }
+.gutter-mark.open::before { background: color-mix(in srgb, var(--muted) 45%, transparent); }
+.gutter-mark:active::before { background: var(--muted); }
+
 /* ── system notices (PAR-128) ─────────────────────────── */
 .row-system {
   --notice-color: var(--muted);

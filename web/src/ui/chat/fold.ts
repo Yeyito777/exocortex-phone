@@ -108,9 +108,27 @@ export interface RunFold {
   preview: string | null;
 }
 
+/**
+ * Gutter style (default): a message folded into a group stays out of sight;
+ * the group's thin left-edge marker sits on the next reply (`host`) or, with
+ * no reply to carry it, on a zero-height row of its own (`line`).
+ */
+export interface GutterEntry {
+  /** Disclosure key of the fold group (`group:<first message key>`). */
+  group: string;
+  open: boolean;
+  role: "hidden" | "host" | "line";
+  /** Draw the marker (Settings → fold marks); off, it only lets Find in chat open the group. */
+  mark: boolean;
+}
+
+export type FoldStyle = "gutter" | "rows";
+
 export interface FoldPlan {
   byKey: Map<string, AssistantFold>;
   live: LiveFold | null;
+  /** Gutter style: messages in fold groups, by key. */
+  gutter: Map<string, GutterEntry>;
   /**
    * Notifications folded into their turn's work row, by key: no row of their
    * own; shown in full while that turn (`turn`) is open.
@@ -149,7 +167,7 @@ export const turnKey = (head: Msg): string => `turn:${head.key}`;
  * Plan every assistant row of `msgs` (plus the live tail's blocks when a turn
  * is streaming). Pure; `isOpen(turnKey)` reads the disclosure store.
  */
-export function planFold(msgs: readonly Msg[], liveBlocks: readonly Block[] | null, isOpen: (turn: string) => boolean): FoldPlan {
+export function planFold(msgs: readonly Msg[], liveBlocks: readonly Block[] | null, isOpen: (turn: string) => boolean, style: FoldStyle = "gutter", marks = true): FoldPlan {
   const byKey = new Map<string, AssistantFold>();
   const merged = new Map<string, { turn: string; open: boolean }>();
   let live: LiveFold | null = null;
@@ -244,7 +262,112 @@ export function planFold(msgs: readonly Msg[], liveBlocks: readonly Block[] | nu
     orphans.length = 0;
     start = i;
   }
-  return { byKey, live, merged, runs: planRuns(msgs, finished, byKey, isOpen) };
+  if (style === "rows") return { byKey, live, merged, runs: planRuns(msgs, finished, byKey, isOpen), gutter: new Map() };
+  const liveFrom = liveBlocks === null ? msgs.length : liveTurnStart(msgs);
+  return { byKey, live, merged, runs: new Map(), gutter: planGutter(msgs, liveFrom, byKey, merged, isOpen, marks) };
+}
+
+function liveTurnStart(msgs: readonly Msg[]): number {
+  for (let i = msgs.length - 1; i > 0; i--) if (msgs[i]!.kind === "user") return i;
+  return 0;
+}
+
+// ── Gutter style (TUI: turncollapse.ts planGutter) ──────────────────
+
+interface Segment { from: number; to: number; head: "owner" | "note" | "none"; reply: boolean; folded: boolean; host: number }
+
+function planGutter(
+  msgs: readonly Msg[],
+  liveFrom: number,
+  byKey: Map<string, AssistantFold>,
+  merged: Map<string, { turn: string; open: boolean }>,
+  isOpen: (key: string) => boolean,
+  marks: boolean,
+): Map<string, GutterEntry> {
+  const out = new Map<string, GutterEntry>();
+  const isNote = (m: Msg) => m.kind === "user" && !m.metadata?.system && notificationLabel(m) !== null;
+  const segment = (from: number, to: number): Segment => {
+    const first = msgs[from]!;
+    const head = first.kind !== "user" ? "none" : isNote(first) ? "note" : "owner";
+    let reply = false, folded = head === "note", host = -1;
+    for (let j = from; j < to; j++) {
+      const m = msgs[j]!;
+      if (m.kind !== "assistant") continue;
+      const hidden = byKey.get(m.key)?.hidden;
+      let shows = false;
+      m.blocks.forEach((b, i) => {
+        if (hidden?.has(i)) { if (b.type === "tool_call" || hasText(b)) folded = true; }
+        else if (hasText(b) || (b.type === "tool_result" && b.images?.length)) shows = true;
+      });
+      if (shows) { reply = true; if (host < 0) host = j; }
+    }
+    return { from, to, head, reply, folded, host };
+  };
+  /** Members as the opened group shows them (like Show all work), or out of sight. */
+  const members = (list: readonly Segment[], group: string, open: boolean, keep: Segment | null) => {
+    for (const seg of list) {
+      for (let j = seg.from; j < seg.to; j++) {
+        const m = msgs[j]!;
+        if (m.kind === "user" && isNote(m)) {
+          if (open) merged.set(m.key, { turn: group, open: true });
+          out.set(m.key, { group, open, role: "hidden", mark: marks });
+        } else if (m.kind === "assistant") {
+          const fold = byKey.get(m.key);
+          if (!fold) continue;
+          if (open) byKey.set(m.key, { ...fold, hidden: null, summary: null, metaHidden: false });
+          else if (seg === keep) byKey.set(m.key, { ...fold, summary: null });
+          // Open, every member carries the marker (one line down the opened stretch; a tap closes it).
+          if (open || seg !== keep) out.set(m.key, { group, open, role: "hidden", mark: marks });
+        }
+      }
+    }
+  };
+  const anchored = (list: readonly Segment[]) => {
+    if (!list.some((seg) => seg.folded)) {
+      for (const seg of list) for (let j = seg.from; j < seg.to; j++) { const f = byKey.get(msgs[j]!.key); if (f?.summary) byKey.set(msgs[j]!.key, { ...f, summary: null }); }
+      return;
+    }
+    const reply = list[list.length - 1]!;
+    const group = `group:${msgs[list[0]!.from]!.key}`;
+    const open = isOpen(group);
+    members(list, group, open, reply);
+    out.set(msgs[reply.host]!.key, { group, open, role: "host", mark: marks });
+  };
+  const unanchored = (list: readonly Segment[]) => {
+    if (!list.some((seg) => seg.folded)) return;
+    const group = `group:${msgs[list[0]!.from]!.key}`;
+    const open = isOpen(group);
+    members(list, group, open, null);
+    const first = list[0]!;
+    // A prompt that only got tool calls keeps its bubble: the marker goes on its first answer.
+    let at = first.from;
+    if (first.head === "owner") for (let j = first.from + 1; j < first.to; j++) if (msgs[j]!.kind === "assistant") { at = j; break; }
+    if (marks || open) out.set(msgs[at]!.key, { group, open, role: "line", mark: marks });
+  };
+  let stretch: Segment[] = [];
+  let from = 0;
+  for (let i = 1; i <= liveFrom; i++) {
+    if (i < liveFrom && msgs[i]!.kind !== "user") continue;
+    if (from >= i) continue;
+    const seg = segment(from, i);
+    from = i;
+    if (seg.head === "owner") {
+      unanchored(stretch);
+      stretch = [];
+      if (seg.reply) anchored([seg]);
+      else if (seg.folded) stretch.push(seg);
+      continue;
+    }
+    stretch.push(seg);
+    if (seg.reply) { anchored(stretch); stretch = []; }
+  }
+  unanchored(stretch);
+  return out;
+}
+
+/** Same gutter entry: keeps memoised rows from re-rendering. */
+export function sameGutter(a: GutterEntry | null | undefined, b: GutterEntry | null | undefined): boolean {
+  return a === b || (!!a && !!b && a.group === b.group && a.open === b.open && a.role === b.role && a.mark === b.mark);
 }
 
 /** `Subagent completion`, `Chrono ×2`, or `3 notifications`. */

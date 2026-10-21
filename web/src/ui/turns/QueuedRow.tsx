@@ -3,7 +3,8 @@
  * composer, Move earlier/later, Copy, Remove. Optimistic entries show a
  * spinner; a removal stays visible ("Removing…") until acknowledged.
  */
-import type { QueuedMessageInfo } from "../../daemon/types";
+import { ownerRelayedText, type QueuedMessageInfo } from "../../daemon/types";
+import { AUTOMATION_LABELS } from "../chat/fold";
 import { splitEnvelopes } from "../../state/attachments";
 import { queueLabel } from "../../state/queue-ops";
 import { orderQueued, queueLabel as tuiQueueLabel } from "../chat/queue-labels";
@@ -54,6 +55,19 @@ export function QueuedRow({ q }: { q: QueuedMessageInfo }) {
   const error = app.queueOps.errors.value.get(q.id);
   const { text, files } = splitEnvelopes(q.text);
   const onLong = (e: Event) => { e.preventDefault(); openQueuedActions(app, q); };
+  // A queued notification (shown only with Show all work) sits on the left like delivered ones, never as your bubble.
+  if (q.automation && ownerRelayedText(q.text, { automation: q.automation }) === null) {
+    const label = AUTOMATION_LABELS[q.automation.kind] ?? q.automation.kind;
+    return (
+      <div class={`row-notification open queued${removing ? " removing" : ""}`} data-key={`q:${q.id}`}>
+        <button class="queued-hit" aria-label={`Queued notification, ${label}: actions`} onClick={() => openQueuedActions(app, q)} onContextMenu={onLong}>
+          <span class="eyebrow notif-label">{label}</span>
+          <span class="queued-label meta">{removing ? "Removing…" : error ? error : tuiQueueLabel(q, app.sidebar.conversations.value.get(q.convId)?.provider)}</span>
+          <div class="notif-body">{q.text}</div>
+        </button>
+      </div>
+    );
+  }
   return (
     <div class={`row-user queued${removing ? " removing" : ""}`} data-key={`q:${q.id}`}>
       <button class="queued-hit" aria-label="Queued message actions" onClick={() => openQueuedActions(app, q)} onContextMenu={onLong}>

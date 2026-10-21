@@ -6,6 +6,7 @@
  * following. "Load all & search" pages in the rest of the history first.
  */
 import { useEffect, useMemo, useState } from "preact/hooks";
+import type { Block } from "../../daemon/types";
 import type { App } from "../../state/app";
 import type { Msg } from "../../state/transcript/model";
 import type { TranscriptStore } from "../../state/transcripts";
@@ -83,24 +84,39 @@ export function openFoldedHit(app: App, store: TranscriptStore, key: string, que
   const msgs = [...s.messages, ...s.tail];
   const msg = msgs.find((m) => m.key === key);
   if (!msg) return;
+  const settings = app.settings.value.peek();
+  if ((settings.foldStyle ?? "gutter") === "gutter") {
+    // Gutter style: open the folded stretch holding the hit (a reply's own words already show).
+    const toggledNow = disclosureSet(store.convId).peek();
+    const plan = planFold(msgs, null, (k) => toggledNow.has(k), "gutter", settings.foldMarks !== false);
+    const entry = plan.gutter.get(key);
+    if (!entry || entry.open) return;
+    const own = msg.kind === "assistant" ? plan.byKey.get(key) : null;
+    if (entry.role !== "host" || (msg.kind === "assistant" && own?.hidden?.size && hiddenHas(msg.blocks, own.hidden, query))) toggleExpanded(store.convId, entry.group);
+    return;
+  }
   // A hit inside a closed run of background turns opens the run first.
-  const run = planFold(msgs, null, (k) => disclosureSet(store.convId).peek().has(k)).runs.get(key);
+  const run = planFold(msgs, null, (k) => disclosureSet(store.convId).peek().has(k), "rows").runs.get(key);
   if (run && !run.open) toggleExpanded(store.convId, run.run);
   const toggled = disclosureSet(store.convId).peek();
   if (msg.kind === "user") {
     // A notification folded into its turn's work row opens with that turn.
-    const merged = planFold(msgs, null, (k) => toggled.has(k)).merged.get(key);
+    const merged = planFold(msgs, null, (k) => toggled.has(k), "rows").merged.get(key);
     if (merged) { if (!merged.open) toggleExpanded(store.convId, merged.turn); return; }
     if (notificationLabel(msg) && !toggled.has(msg.key)) toggleExpanded(store.convId, msg.key);
     return;
   }
   if (msg.kind !== "assistant") return;
-  const plan = planFold(msgs, null, (turn) => toggled.has(turn)).byKey.get(key);
+  const plan = planFold(msgs, null, (turn) => toggled.has(turn), "rows").byKey.get(key);
   if (!plan?.hidden?.size || plan.open) return;
-  const hidden = msg.blocks.filter((_, i) => plan.hidden!.has(i)).map((b) =>
+  if (hiddenHas(msg.blocks, plan.hidden, query)) toggleExpanded(store.convId, plan.turn);
+}
+
+function hiddenHas(blocks: readonly Block[], hidden: ReadonlySet<number>, query: string): boolean {
+  const text = blocks.filter((_, i) => hidden.has(i)).map((b) =>
     b.type === "text" || b.type === "thinking" ? b.text : b.type === "tool_call" ? `${b.toolName} ${b.summary ?? ""}` : "").join("\n");
   const q = fold(query.trim()).folded;
-  if (q && fold(hidden).folded.includes(q)) toggleExpanded(store.convId, plan.turn);
+  return !!q && fold(text).folded.includes(q);
 }
 
 export function openFindInChat(app: App, store: TranscriptStore): void {

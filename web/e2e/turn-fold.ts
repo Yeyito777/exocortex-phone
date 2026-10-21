@@ -1,8 +1,9 @@
 /**
  * Folded turns and notifications (PAR-402…PAR-405), with the fake bridge (no
- * daemon): a finished turn folds its work behind one tappable row, a
- * notification is one line on the assistant's side, "Show all work" opens
- * everything, and the live turn shows only its newest step under "Working".
+ * daemon): history reads as a plain chat (PAR-407): a finished turn's work and
+ * the notifications it answered leave only a thin mark at the left edge (tap to
+ * open), "Show all work" opens everything, and the live turn shows only its
+ * newest step under "Working".
  *
  *   bun run build && bun run serve:dist &   # then:
  *   bun e2e/turn-fold.ts [--entries=<display entries .json>]
@@ -90,59 +91,98 @@ async function show(id: string, entries: unknown[]) {
 }
 const shot = (name: string) => p.screenshot({ path: join(OUT, `${name}.png`) });
 const count = (sel: string) => p.locator(sel).count();
+const toBottom = async () => { await p.evaluate(() => { const t = document.querySelector(".transcript")!; t.scrollTop = t.scrollHeight; }); await p.waitForTimeout(400); };
 const scrollTo = (sel: string) => p.evaluate((sel) => document.querySelector(sel)?.scrollIntoView({ block: "center" }), sel);
 
-// 1. Folded by default.
+// 1. Folded by default (gutter style, PAR-407): a plain chat, a thin mark where work is folded.
 await show("fold", synthetic);
 assert(await count(".row-user.automated") === 0, "a notification still renders as the user's bubble");
-assert(await count(".row-notification") === 0, "notifications have no rows of their own: they lead their turn's work row");
+assert(await count(".row-notification") === 0, "notifications leave no row");
+assert(await count(".turn-fold") === 0, "turns leave no work row");
 assert((await p.locator(".row-user .bubble-text").allTextContents()).some((t) => t === "yo did the tasks panel thing land? also remind me to email my TA tonight"), "the owner's relayed DM is their bubble");
-assert(await count(".row-notification.open") === 0, "notifications start folded");
 assert(await count(".blk-tool") === 0, "finished turns show no tool calls");
-assert(await count(".turn-fold") === 6, "one folded row per turn with work or a notification");
-assert((await p.locator(".turn-fold").allTextContents()).some((t) => /Subagent completion · 1 tool call/i.test(t)), "the notification's label leads its work row");
+assert(await count(".gutter-mark") === 6, "one mark per reply with folded work or a notification");
 await shot("01-folded-bottom");
 await scrollTo(".row-user");
 await shot("02-folded-top");
 
-// 2. Tap one turn's work open.
-await p.locator(".turn-fold").first().click();
+// 2. Tap a mark: that spot opens.
+await p.locator(".gutter-mark").first().click();
 await p.waitForTimeout(300);
 assert(await count(".blk-tool") === 2, "the tapped turn shows its two tool calls");
-assert(await count(".turn-fold.open") === 1, "only that turn opens");
+assert(await count(".gutter-mark.open") === 1, "only that spot opens");
 await shot("03-turn-tapped-open");
-await p.locator(".turn-fold").first().click();
+await p.locator(".gutter-mark.open").first().click();
+await p.waitForTimeout(200);
 
-// 3. Tap a notification's turn open: the notification and its work.
-await p.locator(".turn-fold", { hasText: /Subagent completion/i }).first().click();
+// 3. The notification's spot: the notification (in full, on the left) and its work.
+await p.locator(".gutter-mark").nth(1).click();
 await p.waitForTimeout(300);
-assert(await count(".row-notification.open") === 1, "the tapped turn shows its notification");
+assert(await count(".row-notification.open") === 1, "the tapped spot shows its notification");
 assert(await count(".blk-tool") === 1, "and its work");
+assert(await count(".gutter-mark.open") === 2, "the mark runs down everything that opened");
 await scrollTo(".row-notification.open");
 await shot("04-notification-tapped-open");
-await p.locator(".turn-fold", { hasText: /Subagent completion/i }).first().click();
+await p.locator(".gutter-mark.open").first().click();
+await p.waitForTimeout(200);
+assert(await count(".row-notification") === 0, "a tap closes it again");
+
+// 3b. With marks off nothing shows at all.
+await p.evaluate(() => (window as any).__exoApp.settings.update({ foldMarks: false }));
+await p.waitForTimeout(300);
+assert(await count(".gutter-mark") === 0, "marks off: no marks");
+assert(await count(".blk-tool") === 0 && await count(".row-notification") === 0, "and still no work");
+await shot("04b-marks-off");
+await p.evaluate(() => (window as any).__exoApp.settings.update({ foldMarks: true }));
 
 // 4. Show all work (the TUI's Ctrl+O), from the chat menu or Settings.
 await p.evaluate(() => (window as any).__exoApp.settings.update({ showTurnWork: true }));
 await p.waitForTimeout(400);
 assert(await count(".row-notification.open") === 3, "Show all work opens every notification");
 assert(await count(".blk-tool") === 8, "Show all work shows every tool call");
+assert(await count(".gutter-mark") === 0, "no marks when everything shows");
 await shot("05-show-all-bottom");
 await scrollTo(".row-notification");
 await shot("06-show-all-top");
 await p.evaluate(() => (window as any).__exoApp.settings.update({ showTurnWork: false }));
 
-// 4b. Find in chat opens the folded turn holding the hit.
+// 4b. Find in chat opens the folded spot holding the hit.
 await p.locator('[aria-label="Conversation menu"]').click();
 await p.locator(".action-item", { hasText: "Find in chat" }).click();
 await p.locator(".find-input").fill("TTC line 1");
 await p.waitForTimeout(400);
 await p.locator(".find-hit").first().click();
 await p.waitForTimeout(800);
-assert(await count(".turn-fold.open") === 1, "Find in chat opened the folded turn holding its hit");
+assert(await count(".gutter-mark.open") === 1, "Find in chat opened the folded spot holding its hit");
 assert((await p.locator(".blk-tool").allTextContents()).some((t) => t.includes("TTC line 1")), "the hit is visible");
 await shot("05b-find-opened-turn");
-await p.locator(".turn-fold.open").first().click();
+await p.locator(".gutter-mark.open").first().click();
+
+// 4c. The queue shows only the owner's own messages; Show all work adds notifications, on the left.
+await p.evaluate(() => {
+  const app = (window as any).__exoApp;
+  app.sidebar.queue.value = [
+    { id: "q1", convId: "fold", text: "[notification] Gmail · new mail from TA: office hours moved to 15:00", timing: "next-turn", source: "daemon", automation: { kind: "external_notification" } },
+    { id: "q2", convId: "fold", text: "also check if PS3 is still due 18:00", timing: "next-turn", source: "daemon" },
+  ];
+});
+await p.waitForTimeout(300);
+assert(await count(".row-user.queued") === 1 && await count(".row-notification.queued") === 0, "folded: only the owner's queued message shows");
+await toBottom();
+await shot("11-queue-folded");
+await p.evaluate(() => (window as any).__exoApp.settings.update({ showTurnWork: true }));
+await p.waitForTimeout(400);
+assert(await count(".row-notification.queued") === 1, "Show all work: the queued notification shows, on the left");
+await toBottom();
+await shot("12-queue-show-all");
+await p.evaluate(() => { const app = (window as any).__exoApp; app.settings.update({ showTurnWork: false }); app.sidebar.queue.value = []; });
+
+// 4d. The earlier rows look stays behind a hidden setting.
+await p.evaluate(() => (window as any).__exoApp.settings.update({ foldStyle: "rows" }));
+await p.waitForTimeout(300);
+assert(await count(".turn-fold") === 6 && await count(".gutter-mark") === 0, "foldStyle rows: one work row per turn");
+await p.evaluate(() => (window as any).__exoApp.settings.update({ foldStyle: "gutter" }));
+await p.waitForTimeout(300);
 
 // 5. The live turn: only the newest command, under a working row.
 await show("live", [user("Run ls, sleep 20, uname -a and sleep 40, one per tool call, then say done.")]);
