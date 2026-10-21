@@ -259,12 +259,58 @@ assert(await count(".turn-fold.working-row") === 0, "no working row once finishe
 assert(await count(".blk-tool") === 0, "the finished turn folds");
 await shot("08-live-turn-finished");
 
+// 7. Opening a conversation mid-turn, after a daemon restart: the notice folds, and the
+// Working row stays directly above the newest command on every update as tool calls stream.
+await show("midturn", [
+  user("Check the VM, then the disk, then the logs."),
+  ai([["ssh zurich uptime", "up 3 days"]], ""),
+  { type: "system", text: "✗ Daemon restarted", color: "error", metadata: null },
+  { ...ai([["ssh zurich df -h", "40% used"]], ""), blocks: (ai([["ssh zurich df -h", "40% used"]], "") as any).blocks.slice(0, 2) },
+]);
+await p.evaluate(() => {
+  const store = (window as any).__exoApp.transcripts.get("midturn");
+  store.dispatch({ type: "streaming_started", convId: "midturn", startedAt: Date.now() - 5_000, model: "claude-opus-5-5", provider: "anthropic", snapshotKind: "start" });
+});
+const commands = ["ssh zurich df -h"];
+const order = async (step: string) => {
+  await p.waitForTimeout(150);
+  const o = await p.evaluate(() => {
+    const visible = (el: Element) => (el as HTMLElement).getBoundingClientRect().height > 0;
+    const working = document.querySelector(".turn-fold.working-row");
+    const tools = [...document.querySelectorAll(".blk-tool")].filter(visible);
+    return {
+      working: working ? working.getBoundingClientRect().top : null,
+      tools: tools.map((t) => ({ top: t.getBoundingClientRect().top, text: t.textContent ?? "" })),
+      notice: [...document.querySelectorAll(".vrows *")].some((el) => visible(el) && el.children.length === 0 && (el.textContent ?? "").includes("Daemon restarted")),
+    };
+  });
+  assert(o.working !== null, `${step}: a working row`);
+  assert(o.tools.length === 1, `${step}: one command in view (${o.tools.length})`);
+  assert(o.tools[0]!.text.includes(commands.at(-1)!), `${step}: the newest command (${o.tools[0]!.text})`);
+  assert(o.working! < o.tools[0]!.top, `${step}: the working row above it (${o.working} vs ${o.tools[0]!.top})`);
+  assert(!o.notice, `${step}: the restart notice folds`);
+};
+await order("opened mid-turn");
+await shot("09-midturn-opened");
+for (const [id, command] of [["m3", "tail -50 live.log"], ["m4", "grep -c error live.log"], ["m5", "date -u"]] as const) {
+  await p.evaluate(({ id, command }) => {
+    (window as any).__exoApp.transcripts.get("midturn").dispatch({ type: "tool_call", convId: "midturn", toolCallId: id, toolName: "bash", input: { command }, summary: command });
+  }, { id, command });
+  commands.push(command);
+  await order(`${id} called`);
+  await p.evaluate(({ id }) => {
+    (window as any).__exoApp.transcripts.get("midturn").dispatch({ type: "tool_result", convId: "midturn", toolCallId: id, toolName: "bash", output: "ok", isError: false });
+  }, { id });
+  await order(`${id} done`);
+}
+await shot("10-midturn-streaming");
+
 if (entriesFlag) {
   await show("real", JSON.parse(readFileSync(entriesFlag, "utf8")));
-  await shot("09-real-folded");
+  await shot("11-real-folded");
   await p.evaluate(() => (window as any).__exoApp.settings.update({ showTurnWork: true }));
   await p.waitForTimeout(400);
-  await shot("10-real-show-all");
+  await shot("12-real-show-all");
   await p.evaluate(() => (window as any).__exoApp.settings.update({ showTurnWork: false }));
 }
 

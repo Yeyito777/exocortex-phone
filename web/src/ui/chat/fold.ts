@@ -11,7 +11,7 @@
  * Turn openings are disclosure keys (`turn:<first message key>`), so they
  * survive streaming, completion and reloads like every other disclosure.
  */
-import { isAutomatedUserPrompt, ownerRelayedText, type Block, type UserMessageAutomation } from "../../daemon/types";
+import { isAutomatedUserPrompt, isInformationalNotice, ownerRelayedText, type Block, type UserMessageAutomation } from "../../daemon/types";
 import type { AssistantMsg, Msg, UserMsg } from "../../state/transcript/model";
 
 export const AUTOMATION_LABELS: Record<UserMessageAutomation["kind"], string> = {
@@ -88,6 +88,12 @@ export interface LiveFold {
   summary: string | null;
   turn: string;
   open: boolean;
+  /**
+   * The newest step when it is already committed (opened mid-turn, or a new
+   * round not streaming yet): it renders under the working row, not in the
+   * committed rows above it, so the row never sits below the latest command.
+   */
+  revealed?: { msg: AssistantMsg; block: number } | null;
 }
 
 /**
@@ -174,6 +180,11 @@ function latestStep(blocks: readonly Block[]): number {
 
 export const turnKey = (head: Msg): string => `turn:${head.key}`;
 
+/** An informational transcript notice (TUI: isInformationalNotice): it folds with its turn's work. */
+export function isNotice(m: Msg): boolean {
+  return m.kind === "system" && isInformationalNotice(m);
+}
+
 /**
  * Plan every assistant row of `msgs` (plus the live tail's blocks when a turn
  * is streaming). Pure; `isOpen(turnKey)` reads the disclosure store.
@@ -224,11 +235,12 @@ export function planFold(msgs: readonly Msg[], liveBlocks: readonly Block[] | nu
       assistants.forEach(({ msg }, at) => {
         const hidden = new Set<number>();
         msg.blocks.forEach((b, bi) => {
-          const work = inProgress
-            ? !(reveal && reveal.msg === msg && reveal.block === bi)
-            : at < lastToolAt || (at === lastToolAt && bi <= lastTool!.block) || b.type === "thinking";
+          // A live turn's committed steps all fold; the newest renders under its working row.
+          const isReveal = !!reveal && reveal.msg === msg && reveal.block === bi;
+          const work = inProgress || at < lastToolAt || (at === lastToolAt && bi <= lastTool!.block) || b.type === "thinking";
           if (!work) return;
           hidden.add(bi);
+          if (isReveal) return;
           if (b.type === "tool_call") toolCalls++;
           else if (hasText(b)) texts++;
         });
@@ -257,6 +269,8 @@ export function planFold(msgs: readonly Msg[], liveBlocks: readonly Block[] | nu
       const lead = open && !inProgress && rowLabel && summary ? summary : null;
       const leadAt = absorbed ? orphanStart : start;
       if (ownMerged) merged.set(head!.key, { turn, open, ...(lead && leadAt === start ? { lead } : {}) });
+      // Informational notices (a daemon restart, a retry…) fold with the turn's work.
+      for (let j = start; j < i; j++) if (isNotice(msgs[j]!)) merged.set(msgs[j]!.key, { turn, open });
       if (absorbed) for (let j = orphanStart; j < start; j++) merged.set(msgs[j]!.key, { turn, open, ...(lead && j === leadAt ? { lead } : {}) });
       for (const { msg } of assistants) {
         byKey.set(msg.key, {
@@ -269,7 +283,7 @@ export function planFold(msgs: readonly Msg[], liveBlocks: readonly Block[] | nu
           ...(!open && !inProgress && !reply ? { metaHidden: true } : {}),
         });
       }
-      if (inProgress) live = { hidden: open ? null : liveHidden, summary, turn, open };
+      if (inProgress) live = { hidden: open ? null : liveHidden, summary, turn, open, revealed: open ? null : reveal };
       else if (head) finished.push([absorbed ? orphanStart : start, i]);
     }
     orphanStart = -1;
@@ -306,6 +320,7 @@ function planGutter(
     let reply = false, folded = head === "note", host = -1;
     for (let j = from; j < to; j++) {
       const m = msgs[j]!;
+      if (isNotice(m)) folded = true;
       if (m.kind !== "assistant") continue;
       const hidden = byKey.get(m.key)?.hidden;
       let shows = false;
@@ -322,7 +337,7 @@ function planGutter(
     for (const seg of list) {
       for (let j = seg.from; j < seg.to; j++) {
         const m = msgs[j]!;
-        if (m.kind === "user" && isNote(m)) {
+        if ((m.kind === "user" && isNote(m)) || isNotice(m)) {
           if (open) merged.set(m.key, { turn: group, open: true });
           out.set(m.key, { group, open, role: "hidden", mark: marks });
         } else if (m.kind === "assistant") {
@@ -464,6 +479,8 @@ export function sameRun(a: RunFold | null | undefined, b: RunFold | null | undef
 export function sameFold(a: AssistantFold | LiveFold | null | undefined, b: AssistantFold | LiveFold | null | undefined): boolean {
   if (a === b) return true;
   if (!a || !b || a.summary !== b.summary || a.turn !== b.turn || a.open !== b.open) return false;
+  const ra = "revealed" in a ? a.revealed : null, rb = "revealed" in b ? b.revealed : null;
+  if (ra?.msg !== rb?.msg || ra?.block !== rb?.block) return false;
   if (a.hidden === b.hidden) return true;
   if (!a.hidden || !b.hidden || a.hidden.size !== b.hidden.size) return false;
   for (const i of a.hidden) if (!b.hidden.has(i)) return false;
