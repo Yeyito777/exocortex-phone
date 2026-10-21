@@ -1,0 +1,175 @@
+/**
+ * Folded turns and notifications (PAR-402…PAR-405), with the fake bridge (no
+ * daemon): a finished turn folds its work behind one tappable row, a
+ * notification is one line on the assistant's side, "Show all work" opens
+ * everything, and the live turn shows only its newest step under "Working".
+ *
+ *   bun run build && bun run serve:dist &   # then:
+ *   bun e2e/turn-fold.ts [--entries=<display entries .json>]
+ *
+ * `--entries` also screenshots a real conversation's history (e.g. exported
+ * from an exotest instance). Screenshots: web/.artifacts/turn-fold/.
+ */
+import { mkdirSync, readFileSync } from "node:fs";
+import { join } from "node:path";
+import type { Page } from "playwright-core";
+import { openPhone } from "./browser";
+import { ARTIFACTS } from "./daemon";
+
+const OUT = join(ARTIFACTS, "turn-fold");
+mkdirSync(OUT, { recursive: true });
+const entriesFlag = process.argv.find((a) => a.startsWith("--entries="))?.slice("--entries=".length);
+
+function assert(c: unknown, m: string): asserts c { if (!c) throw new Error(m); }
+
+const MODEL = "claude-opus-5-5";
+let t = Date.UTC(2026, 9, 20, 14, 0, 0);
+let call = 0;
+const user = (text: string, automation?: { kind: string; sourceId?: string }) => {
+  t += 60_000;
+  return { type: "user", text, metadata: { startedAt: t, endedAt: t, model: MODEL, tokens: 0, ...(automation ? { automation } : {}) } };
+};
+const ai = (steps: Array<[string, string] | string>, final: string) => {
+  const blocks: unknown[] = [];
+  for (const step of steps) {
+    if (typeof step === "string") { blocks.push({ type: "text", text: step }); continue; }
+    const id = `c${++call}`;
+    blocks.push({ type: "tool_call", toolCallId: id, toolName: "bash", input: { command: step[0] }, summary: step[0] });
+    blocks.push({ type: "tool_result", toolCallId: id, toolName: "bash", output: step[1], isError: false });
+  }
+  blocks.push({ type: "text", text: final });
+  return { type: "ai", blocks, metadata: { startedAt: t + 1000, endedAt: t + 15_000, model: MODEL, tokens: 900, generationThroughput: { provider: "anthropic", model: MODEL, rates: [82] } } };
+};
+
+// The TUI demo's synthetic conversation: real prompts between every kind of notification.
+const synthetic = [
+  user("can you check whether the calendar has anything for tomorrow and tell me if I should leave earlier for MAT137?"),
+  ai(["Let me look at tomorrow's calendar and the TTC status.", ["cal events --from 2026-10-21 --to 2026-10-22", "09:10 MAT137"], ["google search 'TTC line 1 delays today'", "regular service"]],
+    "Tomorrow: **MAT137 at 09:10** in MP 102, CSC110 tutorial at 13:00, and **PS3 due 18:00**. Line 1 is running normally, so your usual 08:25 departure is fine."),
+  user("[notification] Subagent completed: exo:1792542985334-1cdtmi Task: Exocortex TUI: wider expanded Tasks panel.\n\nResult: Merged tasks-panel-wide-expand into main (3321d23a) and pushed. Tests: 412 pass, typecheck clean.", { kind: "subagent_completion" }),
+  ai([["git -C ~/Workspace/exocortex log --oneline -3", "3321d23a Merge"]], "The Tasks panel change is merged and pushed (3321d23a)."),
+  user("[notification] Discord/paramount · DM Yeyito [ch:1031060518775038003]  → Yeyito <@310543961825738754> [owner]: yo did the tasks panel thing land? also remind me to email my TA tonight", { kind: "external_notification" }),
+  ai([["discord send -a paramount 1031060518775038003 'Yes, merged and live.'", "sent"], ["cal event create --title 'Email CSC110 TA' --date 2026-10-20 --start 20:00", "created"]], "Replied on Discord and added a 20:00 deadline for the TA email."),
+  user("[chrono wake: chrono:cc58afc4-d9e9-437c-a3e4-aeb2831ef5e2] Pushy check: did Yeyito send the TA email? If not, nudge him on Discord.", { kind: "chrono_wake" }),
+  ai([["gmail search 'to:ta' --since 6h", "(no results)"]], "No TA email yet, so I nudged him on Discord."),
+  user("[notification] Background task finished: task_31 `bun test` in ~/Workspace/exocortex/tui (exit 0, 48s)", { kind: "background_task_completion" }),
+  ai([], "Background test run passed (exit 0)."),
+  user("ok thanks. what's left on my plate today?"),
+  ai(["Checking the calendar and inbox.", ["cal events --from 2026-10-20 --to 2026-10-21", "20:00 Deadline"], ["gmail list --unread --limit 5", "2 receipts"]],
+    "Left today: **email your CSC110 TA by 20:00**. Inbox only has two receipts, nothing that needs you."),
+];
+
+const s = await openPhone("bridge=fake&safe=47,34");
+const p: Page = s.page;
+await p.waitForFunction(() => !!(window as any).__exoApp, null, { timeout: 15000 });
+await p.evaluate(() => {
+  const app = (window as any).__exoApp;
+  app.daemon.tools.value = new Map([["bash", { name: "bash", label: "$", color: "#d19a66" }]]);
+  app.daemon.externalStyles.value = [
+    { cmd: "gmail", label: "Gmail", color: "#4ddbb7" },
+    { cmd: "discord", label: "Discord", color: "#5865f2" },
+    { cmd: "cal", label: "Calendar", color: "#1d9bf0" },
+    { cmd: "google", label: "Google", color: "#ea4335" },
+  ];
+  app.settings.update({ showTurnWork: false });
+});
+
+async function show(id: string, entries: unknown[]) {
+  await p.evaluate(({ id, entries }) => {
+    const app = (window as any).__exoApp;
+    const store = app.transcripts.get(id);
+    const n = entries.filter((e: any) => e.type !== "system_instructions").length;
+    store.dispatch({ type: "conversation_loaded", convId: id, provider: "anthropic", model: "claude-opus-5-5", effort: "high", fastMode: false, entries,
+      historyStartIndex: 0, historyTotalEntries: n, hasOlderHistory: false, contextTokens: 1000, toolOutputsIncluded: true });
+    app.ui.openConvId.value = id;
+    app.setPage("chat");
+  }, { id, entries });
+  await p.waitForFunction((id) => document.querySelector(".transcript.placed") && (window as any).__exoApp.ui.openConvId.value === id, id, { timeout: 10000 });
+  await p.waitForTimeout(500);
+}
+const shot = (name: string) => p.screenshot({ path: join(OUT, `${name}.png`) });
+const count = (sel: string) => p.locator(sel).count();
+const scrollTo = (sel: string) => p.evaluate((sel) => document.querySelector(sel)?.scrollIntoView({ block: "center" }), sel);
+
+// 1. Folded by default.
+await show("fold", synthetic);
+assert(await count(".row-user.automated") === 0, "a notification still renders as the user's bubble");
+assert(await count(".row-notification") === 4, "four notification rows");
+assert(await count(".row-notification.open") === 0, "notifications start folded");
+assert(await count(".blk-tool") === 0, "finished turns show no tool calls");
+assert(await count(".turn-fold") === 5, "one folded-work row per turn with tools");
+await shot("01-folded-bottom");
+await scrollTo(".row-user");
+await shot("02-folded-top");
+
+// 2. Tap one turn's work open.
+await p.locator(".turn-fold").first().click();
+await p.waitForTimeout(300);
+assert(await count(".blk-tool") === 2, "the tapped turn shows its two tool calls");
+assert(await count(".turn-fold.open") === 1, "only that turn opens");
+await shot("03-turn-tapped-open");
+await p.locator(".turn-fold").first().click();
+
+// 3. Tap one notification open.
+await p.locator(".row-notification .notif-head").first().click();
+await p.waitForTimeout(300);
+assert(await count(".row-notification.open") === 1, "the tapped notification opens");
+await scrollTo(".row-notification.open");
+await shot("04-notification-tapped-open");
+await p.locator(".row-notification .notif-head").first().click();
+
+// 4. Show all work (the TUI's Ctrl+O), from the chat menu or Settings.
+await p.evaluate(() => (window as any).__exoApp.settings.update({ showTurnWork: true }));
+await p.waitForTimeout(400);
+assert(await count(".row-notification.open") === 4, "Show all work opens every notification");
+assert(await count(".blk-tool") === 8, "Show all work shows every tool call");
+await shot("05-show-all-bottom");
+await scrollTo(".row-notification");
+await shot("06-show-all-top");
+await p.evaluate(() => (window as any).__exoApp.settings.update({ showTurnWork: false }));
+
+// 5. The live turn: only the newest command, under a working row.
+await show("live", [user("Run ls, sleep 20, uname -a and sleep 40, one per tool call, then say done.")]);
+await p.evaluate(() => {
+  const store = (window as any).__exoApp.transcripts.get("live");
+  const startedAt = Date.now() - 37_000;
+  store.dispatch({ type: "streaming_started", convId: "live", startedAt, model: "claude-opus-5-5", provider: "anthropic", snapshotKind: "start" });
+  const steps = [["ls /tmp | head -3", "a\nb\nc"], ["sleep 20 && echo first", "first"], ["uname -a", "Linux whale 7.0.2-arch1-1"]];
+  steps.forEach(([cmd, out], i) => {
+    store.dispatch({ type: "tool_call", convId: "live", toolCallId: `l${i}`, toolName: "bash", input: { command: cmd }, summary: cmd });
+    store.dispatch({ type: "tool_result", convId: "live", toolCallId: `l${i}`, toolName: "bash", output: out, isError: false });
+  });
+  store.dispatch({ type: "tool_call", convId: "live", toolCallId: "l3", toolName: "bash", input: { command: "sleep 40 && echo second" }, summary: "sleep 40 && echo second" });
+});
+await p.waitForTimeout(500);
+assert(await count(".turn-fold.working-row") === 1, "the live turn has a working row");
+assert(await count(".row-assistant.live .blk-tool") === 1, "the live turn shows only its newest command");
+await shot("07-live-turn");
+
+// 6. ...and once it finishes, a folded turn like the others.
+await p.evaluate(() => {
+  const store = (window as any).__exoApp.transcripts.get("live");
+  const blocks = store.pending.peek().blocks;
+  store.dispatch({ type: "tool_result", convId: "live", toolCallId: "l3", toolName: "bash", output: "second", isError: false });
+  store.dispatch({ type: "message_complete", convId: "live", blocks: [...blocks, { type: "tool_result", toolCallId: "l3", toolName: "bash", output: "second", isError: false }, { type: "text", text: "done." }], endedAt: Date.now(), tokens: 120 });
+});
+await p.waitForTimeout(500);
+assert(await count(".turn-fold.working-row") === 0, "no working row once finished");
+assert(await count(".blk-tool") === 0, "the finished turn folds");
+await shot("08-live-turn-finished");
+
+if (entriesFlag) {
+  await show("real", JSON.parse(readFileSync(entriesFlag, "utf8")));
+  await shot("09-real-folded");
+  await p.evaluate(() => (window as any).__exoApp.settings.update({ showTurnWork: true }));
+  await p.waitForTimeout(400);
+  await shot("10-real-show-all");
+  await p.evaluate(() => (window as any).__exoApp.settings.update({ showTurnWork: false }));
+}
+
+// Chromium (EXO_E2E_CHROMIUM) also asks for /favicon.ico, which dist does not have.
+const chromiumFavicon = (l: string) => !!process.env.EXO_E2E_CHROMIUM && l.includes("Failed to load resource");
+const errors = s.logs.filter((l) => (l.startsWith("[pageerror]") || l.startsWith("[error]")) && !chromiumFavicon(l));
+await s.close();
+if (errors.length) { console.error(errors.join("\n")); process.exit(1); }
+console.log(`✓ turn-fold: screenshots in ${OUT}`);

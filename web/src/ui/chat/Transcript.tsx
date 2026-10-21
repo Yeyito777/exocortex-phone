@@ -34,7 +34,8 @@ import { orderQueued, QueuedRow } from "../turns/QueuedRow";
 import { onTranscriptClick, onTranscriptCopy } from "./interactions";
 import { registerTranscriptControl } from "./control";
 import { openFileLink } from "./filelinks";
-import { loadDisclosures } from "./expansion";
+import { disclosureSet, loadDisclosures } from "./expansion";
+import { notificationLabel, planFold, sameFold, type AssistantFold, type LiveFold } from "./fold";
 import { textScale } from "../a11y/textsize";
 import "./transcript.css";
 
@@ -73,12 +74,54 @@ function useRafSignal<T>(sig: ReadonlySignal<T>, paused: ReadonlySignal<boolean>
 interface Row {
   msg: Msg;
   meta: MessageMetadata | null;
+  fold: AssistantFold | null;
+  /** A folded notification (one line). */
+  folded: boolean;
 }
 
-function buildRows(messages: readonly Msg[], tail: readonly Msg[], pendingFollows: boolean): Row[] {
+function buildRows(messages: readonly Msg[], tail: readonly Msg[], pendingFollows: boolean, folds: ReadonlyMap<string, AssistantFold> | null, isOpen: (key: string) => boolean): Row[] {
   const all = tail.length ? [...messages, ...tail] : messages;
   const metas = footerMetadata(all, pendingFollows && !tail.length);
-  return all.map((msg, i) => ({ msg, meta: metas.get(i) ?? null }));
+  return all.map((msg, i) => ({
+    msg,
+    meta: metas.get(i) ?? null,
+    fold: folds?.get(msg.key) ?? null,
+    folded: !!folds && msg.kind === "user" && !msg.metadata?.system && !isOpen(msg.key) && notificationLabel(msg) !== null,
+  }));
+}
+
+interface StableFolds {
+  byKey: Map<string, AssistantFold> | null;
+  live: LiveFold | null;
+}
+
+/**
+ * Fold plans keep their object while unchanged so memoised rows do not
+ * re-render on every streaming frame. `onChange` gets the keys whose plan
+ * changed (their measured heights no longer hold).
+ */
+function useStableFolds(next: ReadonlyMap<string, AssistantFold> | null, live: LiveFold | null, onChange: (keys: string[]) => void): StableFolds {
+  const prev = useRef<{ next: ReadonlyMap<string, AssistantFold> | null; live: LiveFold | null; out: StableFolds }>({ next: null, live: null, out: { byKey: null, live: null } });
+  if (prev.current.next === next && prev.current.live === live) return prev.current.out;
+  const old = prev.current.out;
+  let byKey: Map<string, AssistantFold> | null = null;
+  const changed: string[] = [];
+  if (next) {
+    byKey = new Map();
+    let same = !!old.byKey && old.byKey.size === next.size;
+    for (const [key, fold] of next) {
+      const before = old.byKey?.get(key);
+      const kept = before && sameFold(before, fold) ? before : fold;
+      if (kept !== before) { same = false; if (before) changed.push(key); }
+      byKey.set(key, kept);
+    }
+    if (same) byKey = old.byKey;
+  }
+  const stableLive = old.live && sameFold(old.live, live) ? old.live : live;
+  const out = byKey === old.byKey && stableLive === old.live ? old : { byKey, live: stableLive };
+  prev.current = { next, live, out };
+  if (changed.length) onChange(changed);
+  return out;
 }
 
 interface Win {
@@ -119,7 +162,18 @@ export function Transcript({ store }: { store: TranscriptStore }) {
   const scale = textScale(app.settings.value.value.textSize);
 
   const messages = state.messages;
-  const rows = useMemo(() => buildRows(messages, state.tail, !!pending), [messages, state.tail, !!pending]);
+  // Folding (TUI turn collapse): "Show all work" off folds finished turns and notifications.
+  const collapse = !app.settings.value.value.showTurnWork;
+  const toggled = disclosureSet(store.convId).value;
+  const isOpen = (key: string) => toggled.has(key);
+  const plan = useMemo(
+    () => (collapse ? planFold(state.tail.length ? [...messages, ...state.tail] : messages, pending && !state.tail.length ? pending.blocks : null, isOpen) : null),
+    [collapse, messages, state.tail, pending?.blocks, toggled],
+  );
+  const folds = useStableFolds(plan?.byKey ?? null, plan?.live ?? null, (keys) => { for (const key of keys) heights.current.delete(key); });
+  const lastCollapse = useRef(collapse);
+  if (lastCollapse.current !== collapse) { lastCollapse.current = collapse; heights.current.clear(); }
+  const rows = useMemo(() => buildRows(messages, state.tail, !!pending, folds.byKey, isOpen), [messages, state.tail, !!pending, folds.byKey, toggled]);
   const pendingMeta = useMemo(() => (pending ? segmentMetadata(messages, messages.length - 1, pending.metadata) : null), [pending, messages]);
   const indexByKey = useMemo(() => new Map(rows.map((r, i) => [r.msg.key, i])), [rows]);
 
@@ -128,7 +182,7 @@ export function Transcript({ store }: { store: TranscriptStore }) {
   const viewH = () => scroller.current?.clientHeight || 700;
   const est = (i: number) => {
     const r = rows[i]!;
-    return (heights.current.get(r.msg.key) ?? estimateRowHeight(r.msg, width(), scale)) + ROW_GAP;
+    return (heights.current.get(r.msg.key) ?? estimateRowHeight(r.msg, width(), scale, r.folded ? "folded" : r.fold)) + ROW_GAP;
   };
   const resolveWin = (w: Win): [number, number] => {
     // lo is always a key (null only while there are no rows) so prepended pages stay unmounted.
@@ -563,8 +617,8 @@ export function Transcript({ store }: { store: TranscriptStore }) {
           </div>
           <div class="vrows" ref={vrows}>
             {/* One keyed list: the live tail keeps its element when it completes into a history row. */}
-            {visibleRows.map((r) => <MessageRow key={r.msg.key} msg={r.msg} store={store} meta={r.meta} />)
-              .concat(atEnd && pending ? [<MessageRow key={pending.key} msg={pendingAsMsg(pending)} store={store} meta={pendingMeta} live />] : [])}
+            {visibleRows.map((r) => <MessageRow key={r.msg.key} msg={r.msg} store={store} meta={r.meta} fold={r.fold} />)
+              .concat(atEnd && pending ? [<MessageRow key={pending.key} msg={pendingAsMsg(pending)} store={store} meta={pendingMeta} live fold={folds.live} />] : [])}
             {atEnd && orderQueued(queued).map((q) => <QueuedRow key={`q:${q.id}`} q={q} />)}
           </div>
           {!atEnd && <div class="vspacer" data-key="__below" style={{ height: `${Math.round(estBelow)}px` }} />}
