@@ -29,12 +29,37 @@ describe("tool-call presentation (TUI parity)", () => {
   test("a long subagent prompt collapses to 8 rows (+N more), the input is never truncated", () => {
     const steps = Array.from({ length: 10 }, (_, i) => `Step ${i + 1}.`);
     const prompt = ["Small TUI fix.", "", "Repo: /tmp/x", ...steps, "Report back."].join("\n");
-    const block: ToolCallBlock = { type: "tool_call", toolCallId: "exo-1", toolName: "exo", input: { subagent: prompt }, summary: `subagent: ${prompt.slice(0, 40)}` };
+    const block: ToolCallBlock = { type: "tool_call", toolCallId: "exo-1", toolName: "exo", input: { subagent: prompt, args: { model: "opus" } }, summary: `subagent: ${prompt.slice(0, 40)}` };
     const d = toolCallDisplay(block, reg([{ name: "exo", label: "Exocortex", color: "#1d9bf0" }]), []);
-    expect(d.lines[0]!.text).toBe(`Exocortex subagent: ${prompt}`);
+    expect(d.lines[0]!.text).toBe(`Exocortex subagent (opus)\n${prompt}`);
     const c = collapseToolCall(d, 60);
-    expect(c.visible[0]!.text.split("\n")).toEqual(["Exocortex subagent: Small TUI fix.", "", "Repo: /tmp/x", "Step 1.", "Step 2.", "Step 3.", "Step 4.", "Step 5."]);
-    expect(c.hiddenRows).toBe(14 - 8);
+    expect(c.visible[0]!.text.split("\n")).toEqual(["Exocortex subagent (opus)", "Small TUI fix.", "", "Repo: /tmp/x", "Step 1.", "Step 2.", "Step 3.", "Step 4."]);
+    expect(c.hiddenRows).toBe(15 - 8);
+  });
+
+  test("a long exo message shows in full under its header, collapsed like a long prompt", () => {
+    const text = ["Two more from the owner for the same build (Oct 21 ~13:50Z):", "", ...Array.from({ length: 12 }, (_, i) => `${i + 1}. "We probably don't need item ${i + 1}."`)].join("\n");
+    const block: ToolCallBlock = {
+      type: "tool_call", toolCallId: "exo-m", toolName: "exo",
+      input: { message: { conversation: "1792550206710-ixtxlt", text } },
+      // What an older daemon recorded: flattened and cut at 100 characters.
+      summary: `message: 1792550206710-ixtxlt: ${text.replace(/\s+/g, " ").slice(0, 100)}`,
+    };
+    const d = toolCallDisplay(block, reg([{ name: "exo", label: "Exocortex", color: "#1d9bf0" }]), []);
+    expect(d.lines[0]!.text).toBe(`Exocortex message: 1792550206710-ixtxlt\n${text}`);
+    const c = collapseToolCall(d, 60);
+    expect(c.visible[0]!.text.split("\n")[0]).toBe("Exocortex message: 1792550206710-ixtxlt");
+    expect(c.hiddenRows).toBe(15 - 8);
+  });
+
+  test("short exo calls stay on one line", () => {
+    const one = (input: Record<string, unknown>) => toolCallDisplay(
+      { type: "tool_call", toolCallId: JSON.stringify(input), toolName: "exo", input, summary: "" },
+      reg([{ name: "exo", label: "Exocortex", color: "#1d9bf0" }]), [],
+    ).lines.map((l) => l.text);
+    expect(one({ message: { conversation: "c1", text: "Thanks, merged." } })).toEqual(["Exocortex message: c1: Thanks, merged."]);
+    expect(one({ subagent: "Fix the typo." })).toEqual(["Exocortex subagent: Fix the typo."]);
+    expect(one({ status: "c1" })).toEqual(["Exocortex status: c1"]);
   });
 
   test("shell commands always render in full", () => {
