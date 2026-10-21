@@ -83,24 +83,37 @@ test("runs of silent background turns fold into one row; a reply turn joins and 
     user("u:4", "typed"), ai("a:4", [text("fine")]),
   ];
   const plan = planFold(msgs, null, closed);
-  expect(plan.runs.get("u:1")).toMatchObject({ run: "run:u:1", open: false, header: "3 background turns · 5 tool calls", label: null });
+  expect(plan.runs.get("u:1")).toMatchObject({ run: "run:u:1", open: false, header: "3 background turns · 5 tool calls" });
   for (const key of ["a:1", "u:2", "a:2", "u:3"]) expect(plan.runs.get(key)?.header).toBeNull();
-  // The reply turn's own work row joins the run's; its reply stays.
   expect(plan.runs.has("a:3")).toBe(false);
   expect(plan.byKey.get("a:3")).toMatchObject({ summary: null });
-  expect(plan.byKey.get("a:3")!.hidden!.has(2)).toBe(false);
   expect(plan.runs.has("u:4")).toBe(false);
-  // Opened: only the first message keeps the ▾ row; every turn shows as before.
+  // Opened: each turn is its own row, the notification leading its work, silent turns without a footer.
   const open = planFold(msgs, null, (key) => key === "run:u:1");
   expect(open.runs.get("u:1")).toMatchObject({ open: true });
-  expect(open.runs.size).toBe(1);
-  expect(open.byKey.get("a:3")!.summary).toBe("1 tool call");
+  expect(open.byKey.get("a:1")).toMatchObject({ summary: "Chrono hard wake · 2 tool calls, 1 message", metaHidden: true });
+  expect(open.byKey.get("a:3")).toMatchObject({ summary: "Chrono hard wake · 1 tool call" });
+  expect(open.byKey.get("a:3")!.metaHidden).toBeUndefined();
 });
 
-test("a single silent turn is one row with its label; an unanswered notification stays a notification and ends a run", () => {
-  const msgs: Msg[] = [user("u:1", "[chrono hard wake: chrono:1] Scheduled command failed", { kind: "chrono_hard_wake" }), ai("a:1", [...call("c")]), user("u:2", "[notification] x", { kind: "subagent_completion" })];
+test("a notification leads its turn's work row; one delivered mid-turn joins the next; an unanswered one keeps its row", () => {
+  const note = (key: string, n: string) => user(key, `[notification] Subagent completed: exo:${n}`, { kind: "subagent_completion" });
+  const msgs: Msg[] = [
+    user("u:0", "go"), ai("a:0", [text("ok")]),
+    note("u:1", "1"), note("u:2", "2"), ai("a:2", [...call("c"), text("Both merged.")]),
+    user("u:3", "[chrono hard wake: chrono:1] Scheduled command failed", { kind: "chrono_hard_wake" }), ai("a:3", [...call("d")]),
+    note("u:4", "4"),
+  ];
   const plan = planFold(msgs, null, closed);
-  expect(plan.runs.get("u:1")).toMatchObject({ header: "Chrono hard wake · 1 tool call", label: "Chrono hard wake", preview: "Scheduled command failed" });
-  expect(plan.runs.get("a:1")?.header).toBeNull();
-  expect(plan.runs.has("u:2")).toBe(false);
+  expect(plan.byKey.get("a:2")!.summary).toBe("Subagent completion ×2 · 1 tool call");
+  expect(plan.merged.get("u:1")).toEqual({ turn: "turn:u:2", open: false });
+  expect(plan.merged.get("u:2")).toEqual({ turn: "turn:u:2", open: false });
+  // A single silent turn is just its work row, without a footer (not a run).
+  expect(plan.byKey.get("a:3")).toMatchObject({ summary: "Chrono hard wake · 1 tool call", metaHidden: true });
+  expect(plan.runs.size).toBe(0);
+  expect(plan.merged.has("u:4")).toBe(false);
+});
+
+test("a parent conversation's prompt is not a notification", () => {
+  expect(notificationLabel(user("u", "Fix vimbrowser input.", { kind: "exo_send", sourceId: "p" }))).toBeNull();
 });
