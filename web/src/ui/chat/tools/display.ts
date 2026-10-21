@@ -6,6 +6,7 @@
  * the tool colour, then its detail), bash segmented per executable.
  */
 import type { ExternalToolStyle, ToolCallBlock, ToolDisplayInfo } from "../../../daemon/types";
+import { exoCallDetail } from "../../../daemon/protocol/messages";
 import { sanitizeUntrustedText } from "./sanitize";
 import { renderToolCallLogicalLines, type ToolCallLogicalLine } from "./toolcalllogical";
 
@@ -44,10 +45,14 @@ export function callLocalBashStyles(block: ToolCallBlock): ExternalToolStyle[] {
   ));
 }
 
-/** An `exo` subagent call shows its full instructions (older summaries were cut at 100 chars). */
+/**
+ * An `exo` call shows its full text: a header, then a prompt or message that
+ * does not fit it on the lines below (older summaries cut a message at 100
+ * chars; the input holds all of it). blockrenderer.ts `toolCallSummary`.
+ */
 export function toolCallSummary(block: ToolCallBlock): string {
-  const prompt = block.toolName === "exo" && !block.presentation?.detail ? block.input?.subagent : undefined;
-  if (typeof prompt === "string" && prompt.trim()) return `subagent: ${prompt.trim()}`;
+  const input = block.toolName === "exo" && !block.presentation?.detail ? block.input : undefined;
+  if (input && ["subagent", "message", "status", "restart", "abort"].some((key) => input[key] !== undefined)) return exoCallDetail(input);
   return block.summary ?? "";
 }
 
