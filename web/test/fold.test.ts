@@ -153,3 +153,18 @@ test("gutter: a stretch with no reply after it leaves one marker line; marks off
   const off = planAny(msgs, null, closed, "gutter", false);
   expect(off.gutter.get("u:1")).toMatchObject({ role: "hidden", mark: false });
 });
+
+test("rows: an opened turn's row leads it, above its first notification (one delivered before the turn first)", () => {
+  const note = (key: string) => user(key, `[notification] Subagent completed: exo:${key}`, { kind: "subagent_completion" });
+  const msgs: Msg[] = [user("u:0", "go"), ai("a:0", [text("ok")]), note("u:1"), wakeMsg("u:2"), ai("a:2", [...call("c"), text("Merged.")])];
+  const closedPlan = planFold(msgs, null, closed);
+  expect(closedPlan.byKey.get("a:2")!.summary).toBeTruthy();
+  expect(closedPlan.merged.get("u:1")!.lead).toBeUndefined();
+  const open = planFold(msgs, null, (key) => key === "turn:u:2");
+  expect(open.merged.get("u:1")).toEqual({ turn: "turn:u:2", open: true, lead: closedPlan.byKey.get("a:2")!.summary! });
+  expect(open.merged.get("u:2")!.lead).toBeUndefined();
+  expect(open.byKey.get("a:2")!.summary).toBeNull();
+  // A turn a prompt started keeps its row on its work, below the prompt.
+  const prompt: Msg[] = [user("u:0", "go"), ai("a:0", [...call("p"), text("done")])];
+  expect(planFold(prompt, null, (key) => key === "turn:u:0").byKey.get("a:0")!.summary).toBe("1 tool call");
+});

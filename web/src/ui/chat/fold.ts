@@ -124,6 +124,17 @@ export interface GutterEntry {
 
 export type FoldStyle = "gutter" | "rows";
 
+/**
+ * A notification folded into its turn's work row: no row of its own; shown in
+ * full while that turn (`turn`) is open.
+ */
+export interface MergedFold {
+  turn: string;
+  open: boolean;
+  /** The opened turn's row (`5 tool calls`), on its first notification: it leads what it opened. */
+  lead?: string;
+}
+
 export interface FoldPlan {
   byKey: Map<string, AssistantFold>;
   live: LiveFold | null;
@@ -133,7 +144,7 @@ export interface FoldPlan {
    * Notifications folded into their turn's work row, by key: no row of their
    * own; shown in full while that turn (`turn`) is open.
    */
-  merged: Map<string, { turn: string; open: boolean }>;
+  merged: Map<string, MergedFold>;
   /** Messages in runs of background turns, by key. A closed run hides every member but its header. */
   runs: Map<string, RunFold>;
 }
@@ -169,7 +180,7 @@ export const turnKey = (head: Msg): string => `turn:${head.key}`;
  */
 export function planFold(msgs: readonly Msg[], liveBlocks: readonly Block[] | null, isOpen: (turn: string) => boolean, style: FoldStyle = "gutter", marks = true): FoldPlan {
   const byKey = new Map<string, AssistantFold>();
-  const merged = new Map<string, { turn: string; open: boolean }>();
+  const merged = new Map<string, MergedFold>();
   let live: LiveFold | null = null;
   const finished: Array<[number, number]> = [];
   let start = 0;
@@ -239,16 +250,19 @@ export function planFold(msgs: readonly Msg[], liveBlocks: readonly Block[] | nu
       const ownMerged = !!headLabel && answered;
       const absorbed = orphans.length > 0 && answered;
       const rowLabel = combineLabels([...(absorbed ? orphans : []), ...(ownMerged ? [headLabel!] : [])]);
-      if (ownMerged) merged.set(head!.key, { turn, open });
-      if (absorbed) for (let j = orphanStart; j < start; j++) merged.set(msgs[j]!.key, { turn, open });
       if (rowLabel && !host) host = assistants[0]?.msg ?? null;
       const reply = assistants.some(({ msg }) => msg.blocks.some((b, bi) => hasText(b) && !hiddenOf.get(msg)!.has(bi)));
       const summary = [rowLabel, workSummary(toolCalls, texts)].filter(Boolean).join(" · ") || null;
+      // Opened, the row leads what it opened: above the turn's first notification, never below them.
+      const lead = open && !inProgress && rowLabel && summary ? summary : null;
+      const leadAt = absorbed ? orphanStart : start;
+      if (ownMerged) merged.set(head!.key, { turn, open, ...(lead && leadAt === start ? { lead } : {}) });
+      if (absorbed) for (let j = orphanStart; j < start; j++) merged.set(msgs[j]!.key, { turn, open, ...(lead && j === leadAt ? { lead } : {}) });
       for (const { msg } of assistants) {
         byKey.set(msg.key, {
           hidden: open ? null : hiddenOf.get(msg)!,
           // A live turn's summary sits on its working row.
-          summary: !inProgress && msg === host ? summary : null,
+          summary: !inProgress && !lead && msg === host ? summary : null,
           turn,
           open,
           // A folded turn with nothing to read drops its footer.
@@ -280,7 +294,7 @@ function planGutter(
   msgs: readonly Msg[],
   liveFrom: number,
   byKey: Map<string, AssistantFold>,
-  merged: Map<string, { turn: string; open: boolean }>,
+  merged: Map<string, MergedFold>,
   isOpen: (key: string) => boolean,
   marks: boolean,
 ): Map<string, GutterEntry> {

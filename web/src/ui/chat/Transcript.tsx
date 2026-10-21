@@ -34,8 +34,8 @@ import { orderQueued, QueuedRow } from "../turns/QueuedRow";
 import { onTranscriptClick, onTranscriptCopy } from "./interactions";
 import { registerTranscriptControl } from "./control";
 import { openFileLink } from "./filelinks";
-import { disclosureSet, loadDisclosures } from "./expansion";
-import { notificationLabel, planFold, sameFold, sameGutter, sameRun, type GutterEntry, type AssistantFold, type LiveFold, type RunFold } from "./fold";
+import { closeFoldsOnShowAll, disclosureSet, loadDisclosures } from "./expansion";
+import { notificationLabel, planFold, sameFold, sameGutter, sameRun, type GutterEntry, type AssistantFold, type LiveFold, type MergedFold, type RunFold } from "./fold";
 import { textScale } from "../a11y/textsize";
 import "./transcript.css";
 
@@ -80,12 +80,12 @@ interface Row {
   /** Its place in a run of background turns. */
   run: RunFold | null;
   /** A notification folded into its turn's work row (shown only while the turn is open). */
-  merged: { turn: string; open: boolean } | null;
+  merged: MergedFold | null;
   /** Its place in a fold group (gutter style). */
   gutter: GutterEntry | null;
 }
 
-function buildRows(messages: readonly Msg[], tail: readonly Msg[], pendingFollows: boolean, folds: ReadonlyMap<string, AssistantFold> | null, runs: ReadonlyMap<string, RunFold>, merged: ReadonlyMap<string, { turn: string; open: boolean }>, gutter: ReadonlyMap<string, GutterEntry>, isOpen: (key: string) => boolean): Row[] {
+function buildRows(messages: readonly Msg[], tail: readonly Msg[], pendingFollows: boolean, folds: ReadonlyMap<string, AssistantFold> | null, runs: ReadonlyMap<string, RunFold>, merged: ReadonlyMap<string, MergedFold>, gutter: ReadonlyMap<string, GutterEntry>, isOpen: (key: string) => boolean): Row[] {
   const all = tail.length ? [...messages, ...tail] : messages;
   const metas = footerMetadata(all, pendingFollows && !tail.length);
   return all.map((msg, i) => ({
@@ -99,7 +99,7 @@ function buildRows(messages: readonly Msg[], tail: readonly Msg[], pendingFollow
   }));
 }
 
-type MergedMap = ReadonlyMap<string, { turn: string; open: boolean }>;
+type MergedMap = ReadonlyMap<string, MergedFold>;
 const NO_MERGED: MergedMap = new Map();
 
 /** Merged-notification entries keep their object while unchanged (memoised rows). */
@@ -126,11 +126,11 @@ function useStableMerged(next: MergedMap | null): MergedMap {
   const prev = useRef<{ next: MergedMap | null; out: MergedMap }>({ next: null, out: NO_MERGED });
   if (prev.current.next === next) return prev.current.out;
   const old = prev.current.out;
-  const out = new Map<string, { turn: string; open: boolean }>();
+  const out = new Map<string, MergedFold>();
   let same = old.size === (next?.size ?? 0);
   for (const [key, entry] of next ?? []) {
     const before = old.get(key);
-    const kept = before && before.turn === entry.turn && before.open === entry.open ? before : entry;
+    const kept = before && before.turn === entry.turn && before.open === entry.open && before.lead === entry.lead ? before : entry;
     if (kept !== before) same = false;
     out.set(key, kept);
   }
@@ -336,6 +336,7 @@ export function Transcript({ store }: { store: TranscriptStore }) {
     anchor.current = key ? { key, offset: el!.getBoundingClientRect().top - top } : null;
   };
 
+  const foldPin = useRef<{ fold: string; top: number } | null>(null);
   const lastSetTop = useRef<number | null>(null);
   const setScrollTop = (v: number) => {
     const sc = scroller.current;
@@ -486,6 +487,14 @@ export function Transcript({ store }: { store: TranscriptStore }) {
 
   useLayoutEffect(() => {
     const t0 = performance.now();
+    // A tapped fold: its toggle keeps the tapped spot, so what opened reads below it.
+    const pin = foldPin.current;
+    foldPin.current = null;
+    const pinned = pin ? vrows.current?.querySelector<HTMLElement>(`:scope > [data-fold~="${cssEscape(pin.fold)}"]`) : null;
+    if (pin && pinned?.dataset.key && scroller.current) {
+      follow.current = false;
+      anchor.current = { key: pinned.dataset.key, offset: pin.top - scroller.current.getBoundingClientRect().top };
+    }
     // Pin a provisional (tail) window to a key once rows exist, so later appends/prepends don't move it.
     if (winRef.current.lo === null && rows.length) {
       const w = { ...winRef.current, lo: rows[lo]!.msg.key };
@@ -615,9 +624,9 @@ export function Transcript({ store }: { store: TranscriptStore }) {
   };
   const revealRef = useRef(reveal);
   revealRef.current = reveal;
-  useEffect(() => registerTranscriptControl(store.convId, { reveal: (k) => revealRef.current(k) }), [store.convId]);
+  useEffect(() => registerTranscriptControl(store.convId, { reveal: (k) => revealRef.current(k), pinFold: (fold, top) => { foldPin.current = { fold, top }; } }), [store.convId]);
 
-  useEffect(() => { void loadDisclosures(app.persist); }, []);
+  useEffect(() => { void loadDisclosures(app.persist); closeFoldsOnShowAll(app.settings); }, []);
 
   // Starting a text selection pauses tail-follow (PAR-141).
   useEffect(() => {

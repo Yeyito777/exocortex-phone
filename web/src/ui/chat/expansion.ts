@@ -48,6 +48,37 @@ export function toggleExpanded(convId: string, key: string): void {
   persist?.schedule(STORAGE_KEY, 800, () => order);
 }
 
+/** A fold's key: a turn, gutter group or run of background turns, or a notification row (`u:…`). */
+function isFoldKey(key: string): boolean {
+  return /^(?:turn|group|run):/.test(key) || (key.startsWith("u:") && !key.includes("/"));
+}
+
+/** Close every fold opened one by one, in every conversation (tool/thinking disclosures stay). */
+export function closeFolds(): void {
+  for (const s of byConv.values()) {
+    if (![...s.value].some(isFoldKey)) continue;
+    s.value = new Set([...s.value].filter((key) => !isFoldKey(key)));
+  }
+  order = order.filter((id) => !isFoldKey(id.slice(id.indexOf("\u0000") + 1)));
+  persist?.schedule(STORAGE_KEY, 800, () => order);
+}
+
+let watchingShowAll = false;
+
+/**
+ * Show all work (the TUI's Ctrl+O) flips between everything shown and
+ * everything folded: either way, folds opened one by one close.
+ */
+export function closeFoldsOnShowAll(settings: { watch(f: (s: { showTurnWork: boolean }) => void): () => void }): void {
+  if (watchingShowAll) return;
+  watchingShowAll = true;
+  let showAll: boolean | null = null;
+  settings.watch((s) => {
+    if (showAll !== null && s.showTurnWork !== showAll) closeFolds();
+    showAll = s.showTurnWork;
+  });
+}
+
 /** Restore persisted disclosures once (idempotent). */
 export function loadDisclosures(p: Persist): Promise<void> {
   persist = p;

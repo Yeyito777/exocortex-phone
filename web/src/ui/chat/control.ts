@@ -2,6 +2,8 @@
 export interface TranscriptControl {
   /** Scroll the message with this key into view and pause following. False if not loaded. */
   reveal(key: string): boolean;
+  /** After the next render, put the first row carrying fold `fold`'s toggle at viewport y `top`. */
+  pinFold(fold: string, top: number): void;
 }
 
 const controls = new Map<string, TranscriptControl>();
