@@ -18,7 +18,7 @@ bun run e2e            # Playwright WebKit, iPhone 13, against the real daemon (
 bun e2e/media.ts [--transcribe] [--live]   # attachments, voice, viewer, queue, rewind, replay/compact
 bun run e2e -- --live  # + one cheap send/stream and a new chat in phone-app-test
 bun e2e/ops.ts [--live] [--only=<name>]  # ops screens (accounts, usage, diagnostics, updates; --live: goal/Chrono/BTW/notifications)
-bun e2e/suggestion.ts      # next-message suggestion chip + attached images, no daemon (EXO_E2E_CHROMIUM=<chrome> where WebKit can't run)
+bun e2e/images.ts          # model-attached images, no daemon (EXO_E2E_CHROMIUM=<chrome> where WebKit can't run)
 bun e2e/qa-tour.ts [--text=6] [--out=dir]   # screenshot walkthrough, all screens/sheets/menus × 3 themes + touch-target audit (.artifacts/qa/)
 bun e2e/turn-fold.ts [--entries=f.json]   # folded turns, notifications, live turn (PAR-402…405), no daemon (.artifacts/turn-fold/)
 bun e2e/cleanup.ts --yes   # delete what e2e/fixtures created on the daemon
@@ -96,7 +96,6 @@ App root in every build (handy in Safari Web Inspector on the phone).
 | `src/state/transcript/reducer.ts` | pure transcript reducer (daemon events + local actions) |
 | `src/state/transcripts.ts` | per-conversation `TranscriptStore` (signals, tool outputs), LRU, on-device cache |
 | `src/state/{drafts,settings,ui,updates,daemon-info,images,persist}.ts` | drafts (debounced), settings, navigation/anchors/toasts, hot-update policy, bootstrap data, `get_image` previews, storage wrapper |
-| `src/state/suggestions.ts`, `src/ui/chat/composer/suggestion.tsx` | next-message suggestions (PAR-401): per-chat store and the tap-to-use chip above the composer |
 | `src/state/connection.ts` | the one wording of the SSH + daemon connection state (`App.connection`; `App.reconnect()` is the one Retry) |
 | `src/state/{models,generation,composer,paths,prewarm}.ts` | model catalog helpers; per-chat selection + sparse draft overrides + daemon defaults (reqId-correlated); composer errors/draft notices; remote path completion cache; OpenAI prewarm |
 | `src/commands/` | `registry.ts` (slash commands), `builtin/` (model/effort/speed/defaults; conversation commands incl. /queue /replay /compact /trim; info commands), `submit.ts` (the composer submission pipeline → `App.deliver`), `run.ts` (command context, result notices), `syntax.ts` (caret completion context, `//`, invocations, highlight spans), `slashsearch.ts` (TUI fuzzy search + shorthands), `inline.ts` (inline `/model /effort /fast /ultrafast /queue`), `macros.ts` + **generated** `macros.generated.ts` (TUI macro catalog), `queuetargets.ts` |
