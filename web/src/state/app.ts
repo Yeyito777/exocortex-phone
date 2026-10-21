@@ -428,7 +428,9 @@ export class App {
     store.loading.value = true;
     const rows = Math.max(20, Math.round((globalThis.innerHeight || 844) / 22));
     const cols = Math.max(30, Math.round((globalThis.innerWidth || 390) / 8.6));
-    const cmd = { type: "load_conversation" as const, reqId, convId, requestedAt: Date.now(), turns: 10, viewport: { rows, cols } };
+    // Folded turns are a few rows each, so the daemon sends more of them (PAR-403).
+    const folded = !this.settings.value.peek().showTurnWork;
+    const cmd = { type: "load_conversation" as const, reqId, convId, requestedAt: Date.now(), turns: 10, viewport: { rows, cols, ...(folded ? { folded } : {}) } };
     const req = ctx ? ctx.request(cmd, { accept: (e) => e.type === "conversation_loaded" }) : this.client.request(cmd, { accept: (e) => e.type === "conversation_loaded" });
     req.catch((err: unknown) => {
       if (store.loadReqId !== reqId) return;
