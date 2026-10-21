@@ -14,6 +14,10 @@ export interface Settings {
   expandTools: boolean;
   /** Show every turn's work and every notification instead of folding them (TUI Ctrl+O). */
   showTurnWork: boolean;
+  /** Folded history leaves a thin left-edge marker (tap to open that spot). */
+  foldMarks: boolean;
+  /** Folded look: "gutter" (default) or the earlier "rows" (no UI; kept for comparison). */
+  foldStyle: "gutter" | "rows";
   haptics: boolean;
   /** Post a notification when a chat finishes while not on screen (opt-in: enabling asks for permission). */
   notifyOnComplete: boolean;
@@ -30,6 +34,8 @@ export const DEFAULT_SETTINGS: Settings = {
   expandThinking: false,
   expandTools: false,
   showTurnWork: false,
+  foldMarks: true,
+  foldStyle: "gutter",
   haptics: true,
   notifyOnComplete: false,
   hideSensitiveInfo: false,

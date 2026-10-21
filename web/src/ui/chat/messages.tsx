@@ -17,7 +17,7 @@ import { metadataLabel, metadataParts, metadataText } from "./metadata";
 import { openMessageActions, registerMessageAction, type MessageActionContext } from "./message-actions";
 import { msgPlainText } from "./plaintext";
 import { useSecondTick } from "../time";
-import { AUTOMATION_LABELS, notificationLabel, notificationPreview, ownerRelay, type AssistantFold, type LiveFold, type RunFold } from "./fold";
+import { AUTOMATION_LABELS, notificationLabel, notificationPreview, ownerRelay, type AssistantFold, type GutterEntry, type LiveFold, type RunFold } from "./fold";
 import { userMessageActions } from "../turns/RewindSheet";
 
 /** Assistant messages show at most this many blocks before "Open all N blocks" (PAR-134). */
@@ -44,7 +44,23 @@ registerMessageAction({
   run: (m, ctx) => { openReader({ title: m.kind === "assistant" ? "Response" : m.kind === "user" ? "Message" : "System notice", text: msgPlainText(m, plainEnv(ctx)) }); },
 });
 
-export const MessageRow = memo(function MessageRow({ msg, store, meta, live, fold, run, merged }: { msg: Msg; store: TranscriptStore; meta: MessageMetadata | null; live?: boolean; fold?: AssistantFold | LiveFold | null; run?: RunFold | null; merged?: { turn: string; open: boolean } | null }) {
+export const MessageRow = memo(function MessageRow({ msg, store, meta, live, fold, run, merged, gutter }: { msg: Msg; store: TranscriptStore; meta: MessageMetadata | null; live?: boolean; fold?: AssistantFold | LiveFold | null; run?: RunFold | null; merged?: { turn: string; open: boolean } | null; gutter?: GutterEntry | null }) {
+  // Gutter style (PAR-407): folded work and notifications leave no row, only a thin mark at the left edge.
+  if (gutter && !gutter.open && gutter.role === "hidden") return <div data-key={msg.key} class="row-hidden" />;
+  if (gutter && !gutter.open && gutter.role === "line") return <div data-key={msg.key} class="gutter-line">{gutter.mark && <GutterMark gutter={gutter} store={store} />}</div>;
+  const row = messageRow(msg, store, meta, live, fold, run, merged);
+  return gutter?.mark ? <div data-key={msg.key} class="gutter-host">{row}<GutterMark gutter={gutter} store={store} /></div> : row;
+});
+
+function GutterMark({ gutter, store }: { gutter: GutterEntry; store: TranscriptStore }) {
+  const app = useApp();
+  return (
+    <button class={`gutter-mark${gutter.open ? " open" : ""}`} aria-expanded={gutter.open} aria-label={gutter.open ? "Hide the work shown here" : "Show the work folded here"}
+      onClick={(e) => { e.stopPropagation(); app.haptic("selection"); toggleExpanded(store.convId, gutter.group); }} />
+  );
+}
+
+function messageRow(msg: Msg, store: TranscriptStore, meta: MessageMetadata | null, live: boolean | undefined, fold: AssistantFold | LiveFold | null | undefined, run: RunFold | null | undefined, merged: { turn: string; open: boolean } | null | undefined) {
   // A closed run of background turns: one row on its first message, the rest hidden.
   if (run && !run.open) return run.header === null ? <div data-key={msg.key} class="row-hidden" /> : <RunRow run={run} store={store} rowKey={msg.key} />;
   // A notification folded into its turn's work row shows only while that turn is open.
@@ -62,7 +78,7 @@ export const MessageRow = memo(function MessageRow({ msg, store, meta, live, fol
     case "instructions":
       return <InstructionsRow msg={msg} store={store} />;
   }
-});
+}
 
 /** A tap on a message (not on its links/controls) opens its actions; the first tap only dismisses the keyboard. */
 function onMessageTap(e: MouseEvent, msg: Msg, ctx: MessageActionContext): void {
