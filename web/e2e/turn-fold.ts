@@ -48,7 +48,8 @@ const synthetic = [
     "Tomorrow: **MAT137 at 09:10** in MP 102, CSC110 tutorial at 13:00, and **PS3 due 18:00**. Line 1 is running normally, so your usual 08:25 departure is fine."),
   user("[notification] Subagent completed: exo:1792542985334-1cdtmi Task: Exocortex TUI: wider expanded Tasks panel.\n\nResult: Merged tasks-panel-wide-expand into main (3321d23a) and pushed. Tests: 412 pass, typecheck clean.", { kind: "subagent_completion" }),
   ai([["git -C ~/Workspace/exocortex log --oneline -3", "3321d23a Merge"]], "The Tasks panel change is merged and pushed (3321d23a)."),
-  user("[notification] Discord/paramount · DM Yeyito [ch:1031060518775038003]  → Yeyito <@310543961825738754> [owner]: yo did the tasks panel thing land? also remind me to email my TA tonight", { kind: "external_notification" }),
+  // The owner's own DM, relayed: it reads as their message.
+  user("[notification] Discord/paramount · DM\nYeyito [ch:1031060518775038003]\n\n→ Yeyito <@310543961825738754> [owner]:\nyo did the tasks panel thing land? also remind me to email my TA tonight\n[msg:1562297770168291348]\n\nAction: Discord notification for `paramount`.\n\nFilter output:\nRoute: owner (Yeyito) · dm", { kind: "external_notification" }),
   ai([["discord send -a paramount 1031060518775038003 'Yes, merged and live.'", "sent"], ["cal event create --title 'Email CSC110 TA' --date 2026-10-20 --start 20:00", "created"]], "Replied on Discord and added a 20:00 deadline for the TA email."),
   user("[chrono wake: chrono:cc58afc4-d9e9-437c-a3e4-aeb2831ef5e2] Pushy check: did Yeyito send the TA email? If not, nudge him on Discord.", { kind: "chrono_wake" }),
   ai([["gmail search 'to:ta' --since 6h", "(no results)"]], "No TA email yet, so I nudged him on Discord."),
@@ -94,7 +95,8 @@ const scrollTo = (sel: string) => p.evaluate((sel) => document.querySelector(sel
 // 1. Folded by default.
 await show("fold", synthetic);
 assert(await count(".row-user.automated") === 0, "a notification still renders as the user's bubble");
-assert(await count(".row-notification") === 4, "four notification rows");
+assert(await count(".row-notification") === 3, "three notification rows");
+assert((await p.locator(".row-user .bubble-text").allTextContents()).some((t) => t === "yo did the tasks panel thing land? also remind me to email my TA tonight"), "the owner's relayed DM is their bubble");
 assert(await count(".row-notification.open") === 0, "notifications start folded");
 assert(await count(".blk-tool") === 0, "finished turns show no tool calls");
 assert(await count(".turn-fold") === 5, "one folded-work row per turn with tools");
@@ -121,12 +123,24 @@ await p.locator(".row-notification .notif-head").first().click();
 // 4. Show all work (the TUI's Ctrl+O), from the chat menu or Settings.
 await p.evaluate(() => (window as any).__exoApp.settings.update({ showTurnWork: true }));
 await p.waitForTimeout(400);
-assert(await count(".row-notification.open") === 4, "Show all work opens every notification");
+assert(await count(".row-notification.open") === 3, "Show all work opens every notification");
 assert(await count(".blk-tool") === 8, "Show all work shows every tool call");
 await shot("05-show-all-bottom");
 await scrollTo(".row-notification");
 await shot("06-show-all-top");
 await p.evaluate(() => (window as any).__exoApp.settings.update({ showTurnWork: false }));
+
+// 4b. Find in chat opens the folded turn holding the hit.
+await p.locator('[aria-label="Conversation menu"]').click();
+await p.locator(".action-item", { hasText: "Find in chat" }).click();
+await p.locator(".find-input").fill("TTC line 1");
+await p.waitForTimeout(400);
+await p.locator(".find-hit").first().click();
+await p.waitForTimeout(800);
+assert(await count(".turn-fold.open") === 1, "Find in chat opened the folded turn holding its hit");
+assert((await p.locator(".blk-tool").allTextContents()).some((t) => t.includes("TTC line 1")), "the hit is visible");
+await shot("05b-find-opened-turn");
+await p.locator(".turn-fold.open").first().click();
 
 // 5. The live turn: only the newest command, under a working row.
 await show("live", [user("Run ls, sleep 20, uname -a and sleep 40, one per tool call, then say done.")]);

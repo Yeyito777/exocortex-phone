@@ -11,7 +11,7 @@
  * Turn openings are disclosure keys (`turn:<first message key>`), so they
  * survive streaming, completion and reloads like every other disclosure.
  */
-import type { Block, UserMessageAutomation } from "../../daemon/types";
+import { isAutomatedUserPrompt, ownerRelayedText, type Block, type UserMessageAutomation } from "../../daemon/types";
 import type { AssistantMsg, Msg, UserMsg } from "../../state/transcript/model";
 
 export const AUTOMATION_LABELS: Record<UserMessageAutomation["kind"], string> = {
@@ -25,18 +25,34 @@ export const AUTOMATION_LABELS: Record<UserMessageAutomation["kind"], string> = 
   daemon_restart: "Daemon restart",
 };
 
+export interface OwnerRelay {
+  /** The owner's own words, shown in their bubble. */
+  text: string;
+  /** Where it came from, e.g. `Discord/paramount · DM`. */
+  source: string;
+}
+
+const relays = new WeakMap<object, OwnerRelay | null>();
+
 /**
- * Prompts delivered before the daemon tagged automated messages (Oct 2026)
- * carry only their text; these prefixes are what their producers wrote then
- * (same rule as the daemon's `isAutomatedUserPrompt`).
+ * A notification relaying the owner's own message (their Discord DM, a
+ * WhatsApp /ai command) reads as their message (shared `ownerRelayedText`:
+ * the TOOL_STANDARD `→ Name <id> [owner] …:` trigger line).
  */
-const LEGACY_AUTOMATED_PROMPT = /^\[(?:notification\]|chrono (?:hard )?wake[:\]]|external notification\b|[A-Za-z/ ]*Notification\])/;
+export function ownerRelay(m: UserMsg): OwnerRelay | null {
+  if (relays.has(m)) return relays.get(m)!;
+  const automation = m.automation ?? m.metadata?.automation;
+  const text = ownerRelayedText(m.text, automation ? { automation } : null);
+  const relay = text === null ? null : { text, source: notificationPreview(m.text.split("\n", 1)[0] ?? "") };
+  relays.set(m, relay);
+  return relay;
+}
 
 /** Label of a user-role message the user did not type, or null for their own. */
-export function notificationLabel(m: Pick<UserMsg, "text" | "automation" | "metadata">): string | null {
+export function notificationLabel(m: UserMsg): string | null {
   const automation = m.automation ?? m.metadata?.automation;
-  if (automation) return AUTOMATION_LABELS[automation.kind] ?? "Notification";
-  return LEGACY_AUTOMATED_PROMPT.test(m.text) ? "Notification" : null;
+  if (!isAutomatedUserPrompt(m.text, automation ? { automation } : null) || ownerRelay(m)) return null;
+  return automation ? AUTOMATION_LABELS[automation.kind] ?? "Notification" : "Notification";
 }
 
 const PREVIEW_NOISE = /\s*(?:↳\s*)?(?:\[(?:ch|dm|msg|thread|chat|guild|reply-to):[^\]]*\]|<@!?\d+>)/g;

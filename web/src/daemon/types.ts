@@ -12,6 +12,8 @@ export {
   PROVIDER_NOTICE_KIND,
   MAX_CONTEXT,
   combineMessageMetadata,
+  isAutomatedUserPrompt,
+  ownerRelayedText,
 } from "./protocol/messages";
 export type {
   ModelInfo,

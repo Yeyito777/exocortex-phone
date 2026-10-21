@@ -17,7 +17,7 @@ import { metadataLabel, metadataParts, metadataText } from "./metadata";
 import { openMessageActions, registerMessageAction, type MessageActionContext } from "./message-actions";
 import { msgPlainText } from "./plaintext";
 import { useSecondTick } from "../time";
-import { AUTOMATION_LABELS, notificationLabel, notificationPreview, type AssistantFold, type LiveFold } from "./fold";
+import { AUTOMATION_LABELS, notificationLabel, notificationPreview, ownerRelay, type AssistantFold, type LiveFold } from "./fold";
 import { userMessageActions } from "../turns/RewindSheet";
 
 /** Assistant messages show at most this many blocks before "Open all N blocks" (PAR-134). */
@@ -77,8 +77,10 @@ function shouldIgnoreTap(e: MouseEvent): boolean {
 
 function UserRow({ msg, store }: { msg: UserMsg; store: TranscriptStore }) {
   const app = useApp();
-  const parts = splitUserText(msg.text);
-  const automated = !!msg.automation;
+  // The owner's own relayed Discord/WhatsApp message reads as theirs.
+  const relay = ownerRelay(msg);
+  const parts = splitUserText(relay?.text ?? msg.text);
+  const automated = !!msg.automation && !relay;
   const ctx = { app, store, convId: store.convId };
   const images = msg.images ?? [];
   const viewable = images.filter((i) => i.base64 || i.imageId);
@@ -93,6 +95,7 @@ function UserRow({ msg, store }: { msg: UserMsg; store: TranscriptStore }) {
       {viewable.length > 0 && <ImageStrip images={viewable} convId={store.convId} square />}
       {images.length > viewable.length && <div class="image-count meta">{images.length - viewable.length} image attachment{images.length - viewable.length === 1 ? "" : "s"}</div>}
       {automated && <div class="automation-label meta">⚙ {AUTOMATION_LABELS[msg.automation!.kind] ?? msg.automation!.kind}</div>}
+      {relay && <div class="automation-label meta">via {relay.source}</div>}
     </div>
   );
 }

@@ -19,7 +19,9 @@ if (!exoDir || !outFile) {
 }
 
 const mod = await import(join(resolve(exoDir), "tui/src/macros.ts")) as {
-  MACRO_LIST: { name: string; desc: string }[];
+  /** Renamed BUILT_IN_MACRO_LIST when user macros arrived (Oct 2026); user macros live in the daemon. */
+  BUILT_IN_MACRO_LIST?: { name: string; desc: string }[];
+  MACRO_LIST?: { name: string; desc: string }[];
   getMacroMap(env?: unknown): Record<string, string>;
   getMacroArgs(base?: string, env?: unknown): Record<string, { name: string; desc: string }[]>;
 };
@@ -34,7 +36,7 @@ const env = {
 };
 
 const catalog = {
-  items: mod.MACRO_LIST.map(({ name, desc }) => ({ name, desc })),
+  items: (mod.BUILT_IN_MACRO_LIST ?? mod.MACRO_LIST ?? []).map(({ name, desc }) => ({ name, desc })),
   args: Object.fromEntries(Object.entries(mod.getMacroArgs(undefined, env)).map(([k, v]) => [k, v.map(({ name, desc }) => ({ name, desc }))])),
   expansions: mod.getMacroMap(env),
 };
