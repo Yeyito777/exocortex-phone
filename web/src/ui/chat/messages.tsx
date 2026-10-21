@@ -17,7 +17,7 @@ import { metadataLabel, metadataParts, metadataText } from "./metadata";
 import { openMessageActions, registerMessageAction, type MessageActionContext } from "./message-actions";
 import { msgPlainText } from "./plaintext";
 import { useSecondTick } from "../time";
-import { AUTOMATION_LABELS, notificationLabel, notificationPreview, ownerRelay, type AssistantFold, type LiveFold } from "./fold";
+import { AUTOMATION_LABELS, notificationLabel, notificationPreview, ownerRelay, type AssistantFold, type LiveFold, type RunFold } from "./fold";
 import { userMessageActions } from "../turns/RewindSheet";
 
 /** Assistant messages show at most this many blocks before "Open all N blocks" (PAR-134). */
@@ -44,12 +44,14 @@ registerMessageAction({
   run: (m, ctx) => { openReader({ title: m.kind === "assistant" ? "Response" : m.kind === "user" ? "Message" : "System notice", text: msgPlainText(m, plainEnv(ctx)) }); },
 });
 
-export const MessageRow = memo(function MessageRow({ msg, store, meta, live, fold }: { msg: Msg; store: TranscriptStore; meta: MessageMetadata | null; live?: boolean; fold?: AssistantFold | LiveFold | null }) {
+export const MessageRow = memo(function MessageRow({ msg, store, meta, live, fold, run }: { msg: Msg; store: TranscriptStore; meta: MessageMetadata | null; live?: boolean; fold?: AssistantFold | LiveFold | null; run?: RunFold | null }) {
+  // A closed run of background turns: one row on its first message, the rest hidden.
+  if (run && !run.open) return run.header === null ? <div data-key={msg.key} class="row-hidden" /> : <RunRow run={run} store={store} rowKey={msg.key} />;
   switch (msg.kind) {
     case "user": {
       if (msg.metadata?.system) return <SystemRow msg={{ kind: "system", key: msg.key, text: msg.text }} store={store} />;
       const label = notificationLabel(msg);
-      return label ? <NotificationRow msg={msg} store={store} label={label} /> : <UserRow msg={msg} store={store} />;
+      return label ? <NotificationRow msg={msg} store={store} label={label} run={run ?? null} /> : <UserRow msg={msg} store={store} />;
     }
     case "assistant":
       return <AssistantRow msg={msg} store={store} meta={meta} fold={fold ?? null} {...(live ? { live } : {})} />;
@@ -105,7 +107,28 @@ function UserRow({ msg, store }: { msg: UserMsg; store: TranscriptStore }) {
  * is never drawn as the user's bubble: on the assistant's side, one tappable
  * line when folded, its full text behind a muted rail when open.
  */
-function NotificationRow({ msg, store, label }: { msg: UserMsg; store: TranscriptStore; label: string }) {
+/**
+ * A run of background turns (PAR-406): `3 BACKGROUND TURNS · 9 TOOL CALLS`, or
+ * one turn's label and preview. Tapping opens the run into its turns.
+ */
+function RunHead({ run, store }: { run: RunFold; store: TranscriptStore }) {
+  const app = useApp();
+  return (
+    <button class={`turn-fold run-head${run.open ? " open" : ""}`} aria-expanded={run.open}
+      aria-label={`${run.header}${run.preview ? `: ${run.preview.slice(0, 200)}` : ""}, ${run.open ? "shown" : "folded"}`}
+      onClick={() => { app.haptic("selection"); toggleExpanded(store.convId, run.run); }}>
+      <span class="disc-chevron"><IconChevronRight /></span>
+      <span class={`eyebrow turn-fold-label${run.label ? " notif-label" : ""}`}>{run.header}</span>
+      {run.preview && <span class="disc-preview">{run.preview}</span>}
+    </button>
+  );
+}
+
+function RunRow({ run, store, rowKey }: { run: RunFold; store: TranscriptStore; rowKey: string }) {
+  return <div class="row-run" data-key={rowKey}><RunHead run={run} store={store} /></div>;
+}
+
+function NotificationRow({ msg, store, label, run }: { msg: UserMsg; store: TranscriptStore; label: string; run: RunFold | null }) {
   const app = useApp();
   const showAll = app.settings.value.value.showTurnWork;
   const open = showAll || isExpanded(store.convId, msg.key, false);
@@ -113,6 +136,7 @@ function NotificationRow({ msg, store, label }: { msg: UserMsg; store: Transcrip
   const images = (msg.images ?? []).filter((i) => i.base64 || i.imageId);
   return (
     <div class={`row-notification${open ? " open" : ""}`} data-key={msg.key}>
+      {run?.open && run.header !== null && <RunHead run={run} store={store} />}
       <button class="notif-head" aria-expanded={open} disabled={showAll}
         aria-label={open ? `Notification, ${label}` : `Notification, ${label}: ${notificationPreview(msg.text).slice(0, 200)}`}
         onClick={() => { app.haptic("selection"); toggleExpanded(store.convId, msg.key); }}>

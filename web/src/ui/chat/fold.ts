@@ -86,9 +86,29 @@ export interface LiveFold {
   open: boolean;
 }
 
+/**
+ * A message in a run of background turns: consecutive notification-triggered
+ * turns that end without a reply fold into one row on the run's first message
+ * (TUI: turncollapse.ts planRuns). A notification-triggered turn with a reply
+ * right after joins the run; its reply and footer stay visible.
+ */
+export interface RunFold {
+  /** Disclosure key of the run (`run:<first message key>`). */
+  run: string;
+  open: boolean;
+  /** The run's row text, on its first message only. */
+  header: string | null;
+  /** The notification label when the run is a single turn (styled like a notification row). */
+  label: string | null;
+  /** Its preview, for a single-turn run. */
+  preview: string | null;
+}
+
 export interface FoldPlan {
   byKey: Map<string, AssistantFold>;
   live: LiveFold | null;
+  /** Messages in runs of background turns, by key. A closed run hides every member but its header. */
+  runs: Map<string, RunFold>;
 }
 
 function hasText(b: Block): boolean {
@@ -123,6 +143,7 @@ export const turnKey = (head: Msg): string => `turn:${head.key}`;
 export function planFold(msgs: readonly Msg[], liveBlocks: readonly Block[] | null, isOpen: (turn: string) => boolean): FoldPlan {
   const byKey = new Map<string, AssistantFold>();
   let live: LiveFold | null = null;
+  const finished: Array<[number, number]> = [];
   let start = 0;
   for (let i = 0; i <= msgs.length; i++) {
     if (i < msgs.length && (i === 0 || msgs[i]!.kind !== "user")) continue;
@@ -185,10 +206,78 @@ export function planFold(msgs: readonly Msg[], liveBlocks: readonly Block[] | nu
         });
       }
       if (inProgress) live = { hidden: open ? null : liveHidden, summary, turn, open };
+      else if (head) finished.push([start, i]);
     }
     start = i;
   }
-  return { byKey, live };
+  return { byKey, live, runs: planRuns(msgs, finished, byKey, isOpen) };
+}
+
+interface TurnShape { from: number; to: number; label: string; preview: string; reply: boolean; blocking: boolean; toolCalls: number }
+
+function turnShape(msgs: readonly Msg[], from: number, to: number): TurnShape | null {
+  const head = msgs[from]!;
+  const label = head.kind === "user" && !head.metadata?.system ? notificationLabel(head) : null;
+  if (!label || head.kind !== "user") return null;
+  let reply = false, blocking = false, toolCalls = 0;
+  for (let j = from + 1; j < to; j++) {
+    const m = msgs[j]!;
+    if (m.kind !== "assistant") { blocking = true; continue; }
+    for (const b of m.blocks) {
+      if (b.type === "tool_call") { toolCalls++; reply = false; }
+      else if (b.type === "tool_result") { if (b.images?.length) blocking = true; reply = false; }
+      else if (hasText(b)) reply = true;
+    }
+  }
+  return { from, to, label, preview: notificationPreview(head.text), reply, blocking, toolCalls };
+}
+
+function planRuns(msgs: readonly Msg[], turns: ReadonlyArray<[number, number]>, byKey: Map<string, AssistantFold>, isOpen: (key: string) => boolean): Map<string, RunFold> {
+  const runs = new Map<string, RunFold>();
+  let run: TurnShape[] = [];
+  const flush = (closer: TurnShape | null) => {
+    if (run.length) applyRun(msgs, run, closer, byKey, isOpen, runs);
+    run = [];
+  };
+  for (const [from, to] of turns) {
+    const shape = turnShape(msgs, from, to);
+    // A notification nothing answered (yet) is news, not background work: it stays a row of its own.
+    if (!shape || shape.blocking || to - from === 1) flush(null);
+    else if (shape.reply) flush(shape);
+    else run.push(shape);
+  }
+  flush(null);
+  return runs;
+}
+
+function applyRun(msgs: readonly Msg[], silent: readonly TurnShape[], closer: TurnShape | null, byKey: Map<string, AssistantFold>, isOpen: (key: string) => boolean, runs: Map<string, RunFold>): void {
+  const first = silent[0]!;
+  const key = `run:${msgs[first.from]!.key}`;
+  const open = isOpen(key);
+  const members = closer ? [...silent, closer] : silent;
+  const toolCalls = members.reduce((n, m) => n + m.toolCalls, 0);
+  const work = toolCalls ? ` · ${toolCalls} tool call${toolCalls === 1 ? "" : "s"}` : "";
+  const single = members.length === 1;
+  const header = single ? `${first.label}${work}` : `${members.length} background turns${work}`;
+  runs.set(msgs[first.from]!.key, { run: key, open, header, label: single ? first.label : null, preview: single ? first.preview : null });
+  if (open) return;
+  for (const member of silent) {
+    for (let j = member.from; j < member.to; j++) {
+      if (j !== first.from) runs.set(msgs[j]!.key, { run: key, open, header: null, label: null, preview: null });
+    }
+  }
+  if (!closer) return;
+  runs.set(msgs[closer.from]!.key, { run: key, open, header: null, label: null, preview: null });
+  for (let j = closer.from + 1; j < closer.to; j++) {
+    const fold = byKey.get(msgs[j]!.key);
+    // A turn the reader opened on its own stays open; otherwise its work row joins the run's.
+    if (fold?.hidden) byKey.set(msgs[j]!.key, { ...fold, summary: null });
+  }
+}
+
+/** Same run plan: keeps memoised rows from re-rendering. */
+export function sameRun(a: RunFold | null | undefined, b: RunFold | null | undefined): boolean {
+  return a === b || (!!a && !!b && a.run === b.run && a.open === b.open && a.header === b.header && a.label === b.label && a.preview === b.preview);
 }
 
 /** Same plan, same object: keeps memoised rows from re-rendering when nothing changed. */

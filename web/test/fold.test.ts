@@ -71,3 +71,36 @@ test("equal plans compare equal, so memoised rows skip re-rendering", () => {
   expect(sameFold(a, b)).toBe(true);
   expect(sameFold(a, planFold(msgs, null, () => true).byKey.get("a:1"))).toBe(false);
 });
+
+test("runs of silent background turns fold into one row; a reply turn joins and keeps its reply (PAR-406)", () => {
+  const wake = (key: string) => user(key, `[chrono hard wake: chrono:${key}] Scheduled command failed`, { kind: "chrono_hard_wake" });
+  const silent = (key: string) => ai(key, [text("checking"), ...call(`${key}a`), ...call(`${key}b`)]);
+  const msgs: Msg[] = [
+    user("u:0", "start"), ai("a:0", [text("ok")]),
+    wake("u:1"), silent("a:1"),
+    wake("u:2"), silent("a:2"),
+    wake("u:3"), ai("a:3", [...call("r"), text("Restarted.")]),
+    user("u:4", "typed"), ai("a:4", [text("fine")]),
+  ];
+  const plan = planFold(msgs, null, closed);
+  expect(plan.runs.get("u:1")).toMatchObject({ run: "run:u:1", open: false, header: "3 background turns · 5 tool calls", label: null });
+  for (const key of ["a:1", "u:2", "a:2", "u:3"]) expect(plan.runs.get(key)?.header).toBeNull();
+  // The reply turn's own work row joins the run's; its reply stays.
+  expect(plan.runs.has("a:3")).toBe(false);
+  expect(plan.byKey.get("a:3")).toMatchObject({ summary: null });
+  expect(plan.byKey.get("a:3")!.hidden!.has(2)).toBe(false);
+  expect(plan.runs.has("u:4")).toBe(false);
+  // Opened: only the first message keeps the ▾ row; every turn shows as before.
+  const open = planFold(msgs, null, (key) => key === "run:u:1");
+  expect(open.runs.get("u:1")).toMatchObject({ open: true });
+  expect(open.runs.size).toBe(1);
+  expect(open.byKey.get("a:3")!.summary).toBe("1 tool call");
+});
+
+test("a single silent turn is one row with its label; an unanswered notification stays a notification and ends a run", () => {
+  const msgs: Msg[] = [user("u:1", "[chrono hard wake: chrono:1] Scheduled command failed", { kind: "chrono_hard_wake" }), ai("a:1", [...call("c")]), user("u:2", "[notification] x", { kind: "subagent_completion" })];
+  const plan = planFold(msgs, null, closed);
+  expect(plan.runs.get("u:1")).toMatchObject({ header: "Chrono hard wake · 1 tool call", label: "Chrono hard wake", preview: "Scheduled command failed" });
+  expect(plan.runs.get("a:1")?.header).toBeNull();
+  expect(plan.runs.has("u:2")).toBe(false);
+});
