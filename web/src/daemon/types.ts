@@ -14,6 +14,7 @@ export {
   combineMessageMetadata,
   isAutomatedUserPrompt,
   ownerRelayedText,
+  isInformationalNotice,
 } from "./protocol/messages";
 export type {
   ModelInfo,
