@@ -115,9 +115,19 @@ await shot("03-turn-tapped-open");
 await p.locator(".gutter-mark.open").first().click();
 await p.waitForTimeout(200);
 
-// 3. The notification's spot: the notification (in full, on the left) and its work.
+// 3. The notification's spot: the notification (in full, on the left) and its work,
+// below where the tap was, in order (the mark moves to the top of what opened).
+const tappedTop = await p.locator(".gutter-mark").nth(1).evaluate((b) => b.closest(".vrows > [data-key]")!.getBoundingClientRect().top);
 await p.locator(".gutter-mark").nth(1).click();
-await p.waitForTimeout(300);
+await p.waitForTimeout(400);
+const opened = await p.evaluate(() => {
+  const rows = [...document.querySelectorAll<HTMLElement>(".vrows > [data-key]")].filter((r) => r.getBoundingClientRect().height > 0);
+  const firstOpen = rows.find((r) => r.querySelector(":scope > .gutter-mark.open"))!;
+  const at = (sel: string) => rows.findIndex((r) => r.matches(sel) || !!r.querySelector(sel));
+  return { top: firstOpen.getBoundingClientRect().top, first: rows.indexOf(firstOpen), note: at(".row-notification.open"), tool: at(".blk-tool"), reply: rows.findIndex((r) => r.textContent!.includes("The Tasks panel change is merged")) };
+});
+assert(Math.abs(opened.top - tappedTop) < 3, `the opened spot starts where the tap was (${opened.top} vs ${tappedTop})`);
+assert(opened.first === opened.note && opened.note < opened.tool && opened.tool <= opened.reply, `opened in order below the mark: ${JSON.stringify(opened)}`);
 assert(await count(".row-notification.open") === 1, "the tapped spot shows its notification");
 assert(await count(".blk-tool") === 1, "and its work");
 assert(await count(".gutter-mark.open") === 2, "the mark runs down everything that opened");
@@ -177,12 +187,47 @@ await toBottom();
 await shot("12-queue-show-all");
 await p.evaluate(() => { const app = (window as any).__exoApp; app.settings.update({ showTurnWork: false }); app.sidebar.queue.value = []; });
 
+// 4c'. Show all work closes what was opened one by one, either way (the TUI's Ctrl+O).
+await p.locator(".gutter-mark").first().click();
+await p.waitForTimeout(300);
+assert(await count(".gutter-mark.open") > 0, "opened one");
+await p.evaluate(() => (window as any).__exoApp.settings.update({ showTurnWork: true }));
+await p.waitForTimeout(300);
+await p.evaluate(() => (window as any).__exoApp.settings.update({ showTurnWork: false }));
+await p.waitForTimeout(300);
+assert(await count(".gutter-mark.open") === 0 && await count(".blk-tool") === 0, "Show all work off leaves everything folded");
+
 // 4d. The earlier rows look stays behind a hidden setting.
 await p.evaluate(() => (window as any).__exoApp.settings.update({ foldStyle: "rows" }));
 await p.waitForTimeout(300);
 assert(await count(".turn-fold") === 6 && await count(".gutter-mark") === 0, "foldStyle rows: one work row per turn");
+// Opening a notification's turn: its row stays where it was tapped and leads, then the notification, then the work.
+const rowTop = await p.locator(".turn-fold", { hasText: /Subagent completion/i }).first().evaluate((b) => b.getBoundingClientRect().top);
+await p.locator(".turn-fold", { hasText: /Subagent completion/i }).first().click();
+await p.waitForTimeout(400);
+const rowsOpen = await p.evaluate(() => {
+  const head = document.querySelector<HTMLElement>(".turn-fold.open")!;
+  const note = document.querySelector<HTMLElement>(".row-notification.open .notif-body")!;
+  const tool = document.querySelector<HTMLElement>(".blk-tool")!;
+  return { head: head.getBoundingClientRect().top, note: note.getBoundingClientRect().top, tool: tool.getBoundingClientRect().top, inNote: !!head.closest(".row-notification") };
+});
+assert(rowsOpen.inNote && rowsOpen.head < rowsOpen.note && rowsOpen.note < rowsOpen.tool, `rows: the turn row leads its notification and work: ${JSON.stringify(rowsOpen)}`);
+assert(Math.abs(rowsOpen.head - rowTop) < 3, `rows: the turn row stays where it was tapped (${rowsOpen.head} vs ${rowTop})`);
+await p.locator(".turn-fold.open").first().click();
+await p.waitForTimeout(300);
+assert(await count(".turn-fold.open") === 0 && await count(".row-notification") === 0, "rows: tapping the row again folds it");
 await p.evaluate(() => (window as any).__exoApp.settings.update({ foldStyle: "gutter" }));
 await p.waitForTimeout(300);
+
+// 4e. A turn a notice split (a daemon restart mid-turn): its folded first part leaves no lone footer.
+await show("split", [
+  user("start"), ai([], "ok"),
+  user("[notification] Subagent completed: exo:1 Task: x", { kind: "subagent_completion" }),
+  { ...ai([["ssh zurich uptime", "up"]], ""), blocks: [{ type: "tool_call", toolCallId: "s1", toolName: "bash", input: { command: "ssh zurich uptime" }, summary: "ssh zurich uptime" }, { type: "tool_result", toolCallId: "s1", toolName: "bash", output: "up", isError: false }] },
+  { type: "system", text: "✗ Daemon restarted", metadata: { startedAt: t + 1, endedAt: t + 1, model: "", tokens: 0, system: true } },
+  ai([["ssh zurich df", "ok"]], "All healthy."),
+]);
+assert(await count(".meta-line") === 2, `no lone footer before the notice (${await count(".meta-line")} footers)`);
 
 // 5. The live turn: only the newest command, under a working row.
 await show("live", [user("Run ls, sleep 20, uname -a and sleep 40, one per tool call, then say done.")]);

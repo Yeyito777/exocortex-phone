@@ -11,13 +11,14 @@ import { openReader, shareText } from "../reader";
 import { IconChevronRight, IconCopy, IconDoc, IconInfo, IconShare } from "../icons";
 import { BlockView, ImageStrip, type BlockContext } from "./blocks";
 import { isExpanded, toggleExpanded } from "./expansion";
+import { transcriptControl } from "./control";
 import { formatBytes, splitUserText } from "./fileenvelope";
 import { Markdown } from "./Markdown";
 import { metadataLabel, metadataParts, metadataText } from "./metadata";
 import { openMessageActions, registerMessageAction, type MessageActionContext } from "./message-actions";
 import { msgPlainText } from "./plaintext";
 import { useSecondTick } from "../time";
-import { AUTOMATION_LABELS, notificationLabel, notificationPreview, ownerRelay, type AssistantFold, type GutterEntry, type LiveFold, type RunFold } from "./fold";
+import { AUTOMATION_LABELS, notificationLabel, notificationPreview, ownerRelay, type AssistantFold, type GutterEntry, type MergedFold, type LiveFold, type RunFold } from "./fold";
 import { userMessageActions } from "../turns/RewindSheet";
 
 /** Assistant messages show at most this many blocks before "Open all N blocks" (PAR-134). */
@@ -44,23 +45,34 @@ registerMessageAction({
   run: (m, ctx) => { openReader({ title: m.kind === "assistant" ? "Response" : m.kind === "user" ? "Message" : "System notice", text: msgPlainText(m, plainEnv(ctx)) }); },
 });
 
-export const MessageRow = memo(function MessageRow({ msg, store, meta, live, fold, run, merged, gutter }: { msg: Msg; store: TranscriptStore; meta: MessageMetadata | null; live?: boolean; fold?: AssistantFold | LiveFold | null; run?: RunFold | null; merged?: { turn: string; open: boolean } | null; gutter?: GutterEntry | null }) {
+export const MessageRow = memo(function MessageRow({ msg, store, meta, live, fold, run, merged, gutter }: { msg: Msg; store: TranscriptStore; meta: MessageMetadata | null; live?: boolean; fold?: AssistantFold | LiveFold | null; run?: RunFold | null; merged?: MergedFold | null; gutter?: GutterEntry | null }) {
   // Gutter style (PAR-407): folded work and notifications leave no row, only a thin mark at the left edge.
   if (gutter && !gutter.open && gutter.role === "hidden") return <div data-key={msg.key} class="row-hidden" />;
-  if (gutter && !gutter.open && gutter.role === "line") return <div data-key={msg.key} class="gutter-line">{gutter.mark && <GutterMark gutter={gutter} store={store} />}</div>;
+  if (gutter && !gutter.open && gutter.role === "line") return <div data-key={msg.key} data-fold={gutter.group} class="gutter-line">{gutter.mark && <GutterMark gutter={gutter} store={store} />}</div>;
   const row = messageRow(msg, store, meta, live, fold, run, merged);
-  return gutter?.mark ? <div data-key={msg.key} class="gutter-host">{row}<GutterMark gutter={gutter} store={store} /></div> : row;
+  return gutter?.mark ? <div data-key={msg.key} data-fold={gutter.group} class="gutter-host">{row}<GutterMark gutter={gutter} store={store} /></div> : row;
 });
 
 function GutterMark({ gutter, store }: { gutter: GutterEntry; store: TranscriptStore }) {
   const app = useApp();
   return (
     <button class={`gutter-mark${gutter.open ? " open" : ""}`} aria-expanded={gutter.open} aria-label={gutter.open ? "Hide the work shown here" : "Show the work folded here"}
-      onClick={(e) => { e.stopPropagation(); app.haptic("selection"); toggleExpanded(store.convId, gutter.group); }} />
+      onClick={(e) => { e.stopPropagation(); app.haptic("selection"); toggleFold(e, store, gutter.group); }} />
   );
 }
 
-function messageRow(msg: Msg, store: TranscriptStore, meta: MessageMetadata | null, live: boolean | undefined, fold: AssistantFold | LiveFold | null | undefined, run: RunFold | null | undefined, merged: { turn: string; open: boolean } | null | undefined) {
+/**
+ * Open or close a fold. Its toggle keeps the tapped spot on screen, wherever
+ * it lands (an opened group's first row, a turn's first notification), so what
+ * opened reads below it in order (TUI: toggleHistoryItemPreservingViewport).
+ */
+function toggleFold(e: Event, store: TranscriptStore, key: string): void {
+  const top = (e.currentTarget as HTMLElement | null)?.closest<HTMLElement>(".vrows > [data-key]")?.getBoundingClientRect().top;
+  toggleExpanded(store.convId, key);
+  if (top !== undefined) transcriptControl(store.convId)?.pinFold(key, top);
+}
+
+function messageRow(msg: Msg, store: TranscriptStore, meta: MessageMetadata | null, live: boolean | undefined, fold: AssistantFold | LiveFold | null | undefined, run: RunFold | null | undefined, merged: MergedFold | null | undefined) {
   // A closed run of background turns: one row on its first message, the rest hidden.
   if (run && !run.open) return run.header === null ? <div data-key={msg.key} class="row-hidden" /> : <RunRow run={run} store={store} rowKey={msg.key} />;
   // A notification folded into its turn's work row shows only while that turn is open.
@@ -78,6 +90,11 @@ function messageRow(msg: Msg, store: TranscriptStore, meta: MessageMetadata | nu
     case "instructions":
       return <InstructionsRow msg={msg} store={store} />;
   }
+}
+
+/** `data-fold`: the folds whose toggle a row carries (space-separated). */
+function foldKeys(...keys: Array<string | null>): string | undefined {
+  return keys.filter(Boolean).join(" ") || undefined;
 }
 
 /** A tap on a message (not on its links/controls) opens its actions; the first tap only dismisses the keyboard. */
@@ -139,7 +156,7 @@ function RunHead({ run, store }: { run: RunFold; store: TranscriptStore }) {
   return (
     <button class={`turn-fold run-head${run.open ? " open" : ""}`} aria-expanded={run.open}
       aria-label={`${run.header}${run.preview ? `: ${run.preview.slice(0, 200)}` : ""}, ${run.open ? "shown" : "folded"}`}
-      onClick={() => { app.haptic("selection"); toggleExpanded(store.convId, run.run); }}>
+      onClick={(e) => { app.haptic("selection"); toggleFold(e, store, run.run); }}>
       <span class="disc-chevron"><IconChevronRight /></span>
       <span class={`eyebrow turn-fold-label${run.label ? " notif-label" : ""}`}>{run.header}</span>
       {run.preview && <span class="disc-preview">{run.preview}</span>}
@@ -148,10 +165,10 @@ function RunHead({ run, store }: { run: RunFold; store: TranscriptStore }) {
 }
 
 function RunRow({ run, store, rowKey }: { run: RunFold; store: TranscriptStore; rowKey: string }) {
-  return <div class="row-run" data-key={rowKey}><RunHead run={run} store={store} /></div>;
+  return <div class="row-run" data-key={rowKey} data-fold={run.run}><RunHead run={run} store={store} /></div>;
 }
 
-function NotificationRow({ msg, store, label, run, merged }: { msg: UserMsg; store: TranscriptStore; label: string; run: RunFold | null; merged?: { turn: string; open: boolean } }) {
+function NotificationRow({ msg, store, label, run, merged }: { msg: UserMsg; store: TranscriptStore; label: string; run: RunFold | null; merged?: MergedFold }) {
   const app = useApp();
   const showAll = app.settings.value.value.showTurnWork;
   // Folded into its turn: shown (in full) only while that turn is open, which also closes it.
@@ -160,8 +177,9 @@ function NotificationRow({ msg, store, label, run, merged }: { msg: UserMsg; sto
   const ctx = { app, store, convId: store.convId };
   const images = (msg.images ?? []).filter((i) => i.base64 || i.imageId);
   return (
-    <div class={`row-notification${open ? " open" : ""}`} data-key={msg.key}>
+    <div class={`row-notification${open ? " open" : ""}`} data-key={msg.key} data-fold={foldKeys(run?.open && run.header !== null ? run.run : null, merged?.lead ? merged.turn : null)}>
       {run?.open && run.header !== null && <RunHead run={run} store={store} />}
+      {merged?.lead && <TurnFoldRow fold={{ hidden: null, summary: merged.lead, turn: merged.turn, open: true }} store={store} working={false} />}
       <button class="notif-head" aria-expanded={open} disabled={showAll || !!merged}
         aria-label={open ? `Notification, ${label}` : `Notification, ${label}: ${notificationPreview(msg.text).slice(0, 200)}`}
         onClick={() => { app.haptic("selection"); toggleExpanded(store.convId, msg.key); }}>
@@ -182,7 +200,7 @@ function TurnFoldRow({ fold, store, working }: { fold: AssistantFold | LiveFold;
   return (
     <button class={`turn-fold${fold.open ? " open" : ""}${working ? " working-row" : ""}`} aria-expanded={fold.open}
       aria-label={`${working ? "Working" : "Folded work"}${label ? `, ${label}` : ""}, ${fold.open ? "shown" : "hidden"}`}
-      onClick={() => { app.haptic("selection"); toggleExpanded(store.convId, fold.turn); }}>
+      onClick={(e) => { app.haptic("selection"); toggleFold(e, store, fold.turn); }}>
       {working && <span class="spinner mini" />}
       {working && <span class="eyebrow shimmer">Working</span>}
       {label && <span class="disc-chevron"><IconChevronRight /></span>}
@@ -307,7 +325,7 @@ function AssistantRow({ msg, store, meta, fold, live = false }: { msg: Assistant
   const status = s ? !!(s.retry || s.compactionStartedAt || s.connectionWait) : false;
   const ctx: MessageActionContext = { app, store, convId: store.convId };
   return (
-    <div class={`row-assistant${live ? " live" : ""}${msg.suspended ? " suspended" : ""}`} data-key={msg.key}>
+    <div class={`row-assistant${live ? " live" : ""}${msg.suspended ? " suspended" : ""}`} data-key={msg.key} data-fold={fold?.summary ? fold.turn : undefined}>
       {capped && (
         <button class="md-more" onClick={() => openReader({ title: "Response", text: msgPlainText(msg, { tools: app.daemon.tools.peek(), styles: app.daemon.externalStyles.peek(), outputs: store.toolOutputs.peek(), withOutputs: true }) })}>
           {MAX_BLOCKS_PER_MESSAGE}-block preview · Open all {all.length} blocks
