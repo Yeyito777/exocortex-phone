@@ -273,6 +273,18 @@ export interface UserMessageAutomation {
   sourceId?: string;
 }
 
+/**
+ * Automated queue entries that report something that already happened (a
+ * finished subagent or task, a fired wake, a notification, a message from
+ * another conversation). Nothing will produce them again, so editing history
+ * must not discard them the way it discards the user's own queued follow-ups.
+ */
+export function isQueuedObligation(automation: UserMessageAutomation | undefined): boolean {
+  return automation !== undefined
+    && automation.kind !== "goal_continuation"
+    && automation.kind !== "daemon_restart";
+}
+
 export function isUserMessageAutomation(value: unknown): value is UserMessageAutomation {
   if (!value || typeof value !== "object" || Array.isArray(value)) return false;
   const candidate = value as Partial<UserMessageAutomation>;
@@ -402,6 +414,8 @@ export interface SystemMessage {
   text: string;
   color?: string;
   metadata: MessageMetadata | null;
+  /** Client-only notice the daemon never stored: not a canonical history entry. */
+  localOnly?: true;
 }
 
 /**
@@ -726,6 +740,7 @@ export const TOKEN_USAGE_SOURCES = [
   "browse_summary",
   "context_summary",
   "context_compaction",
+  "next_message_suggestion",
 ] as const;
 
 export type TokenUsageSource = typeof TOKEN_USAGE_SOURCES[number];

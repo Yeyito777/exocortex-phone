@@ -71,7 +71,7 @@ export class ImageStore {
         setTimeout(() => void this.fetch(s, imageId, convId, width, height, attempt + 1), RETRY_DELAYS_MS[attempt]);
         return;
       }
-      s.value = { status: "error", message: /disabled|experimental/i.test(message) ? "Images are disabled on the daemon" : "Image unavailable" };
+      s.value = { status: "error", message: "Image unavailable" };
     } finally {
       release();
     }

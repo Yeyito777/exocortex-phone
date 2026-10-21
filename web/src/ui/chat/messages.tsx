@@ -214,7 +214,6 @@ function AssistantRow({ msg, store, meta, live = false }: { msg: AssistantMsg; s
   const base = msg.blockStart ?? 0;
   const s = live ? store.state.value! : null;
   const visible = all.some(({ block: b }) => (b.type !== "text" && b.type !== "thinking") || b.text.trim());
-  const showImages = images.length > 0 && app.daemon.imagesEnabled.value;
   const ctx: MessageActionContext = { app, store, convId: store.convId };
   return (
     <div class={`row-assistant${live ? " live" : ""}${msg.suspended ? " suspended" : ""}`} data-key={msg.key}>
@@ -227,7 +226,7 @@ function AssistantRow({ msg, store, meta, live = false }: { msg: AssistantMsg; s
         const bctx: BlockContext = { app, store, convId: store.convId, key: `${msg.key}/${base + index}`, live, growing: live && first + i === all.length - 1, results, calls };
         return <BlockView key={base + index} block={block} ctx={bctx} />;
       })}
-      {showImages && <ImageStrip images={images} convId={store.convId} />}
+      {images.length > 0 && <ImageStrip images={images} convId={store.convId} />}
       {s && !visible && !s.retry && !s.compactionStartedAt && !s.connectionWait && <div class="working shimmer eyebrow">Working</div>}
       {live && <LiveStatus store={store} />}
       {meta && <MetaLine meta={meta} live={live} onTap={() => openMessageActions(msg, ctx)} />}
