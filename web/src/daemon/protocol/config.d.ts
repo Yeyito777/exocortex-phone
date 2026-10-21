@@ -101,12 +101,6 @@ export interface FeatureFlagsConfig {
     [feature: string]: unknown;
 }
 export interface ExperimentalConfig {
-    /**
-     * After a turn ends, a cheap model predicts the user's next message and the
-     * TUI shows it as ghost text in the empty prompt. Defaults to false. Read
-     * once at daemon start; clients learn it from the daemon's bootstrap.
-     */
-    nextMessageSuggestions?: boolean;
     /** Preserve unknown future experiments. */
     [experiment: string]: unknown;
 }
@@ -139,7 +133,7 @@ export interface TuiConfig {
     foldStyle?: string;
     /** Gutter style: draw the faint fold marks (default true). */
     foldMarks?: boolean;
-    /** How sidebar folders open: replace the list ("navigate", default) or expand in place ("tree"). */
+    /** How sidebar folders open: expand in place ("tree", default) or replace the list ("navigate"). */
     sidebarFolders?: "navigate" | "tree";
     /** Display math: typeset images on Kitty-graphics terminals ("auto", default), always "text", or force "image". */
     math?: "auto" | "text" | "image";
@@ -174,8 +168,6 @@ export interface ExocortexConfig {
 }
 export declare function defaultOpenersConfig(): OpenersConfig;
 export declare function defaultExocortexConfig(): ExocortexConfig;
-/** Whether experimental next-message suggestions are enabled. */
-export declare function experimentalNextMessageSuggestionsEnabled(config?: ExocortexConfig): boolean;
 /** Whether the temporary correlated daemon/TUI performance profiler is enabled. */
 export declare function performanceProfilingEnabled(config?: ExocortexConfig): boolean;
 export declare function agentWorkingDirectory(config?: ExocortexConfig): string;

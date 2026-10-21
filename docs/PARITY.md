@@ -292,7 +292,7 @@ all UI, protocol handling and state.
 | PAR-195 | **OpenAI prewarm:** `prewarm_conversation {convId, draft?}` while composing, at most once per 30s for each conversation, model, effort and fast combination. | `TUI:prewarm.ts` | P2 | |
 | PAR-196 | **The editor is one stable instance** across keyboard changes, page swipes, theme and Dynamic Type changes and draft loads. Text, selection, undo history and focus all survive. | `todo:header-composer`, `todo:composer-caret` | P0 | |
 | PAR-197 | **Sending waits for readiness.** While not ready, Send is disabled and the subtitle says "Connecting…"; nothing is silently dropped. | `README` item 14 | P0 | |
-| PAR-401 | **Next-message suggestion** (experimental; daemon `experimental.nextMessageSuggestions`). After a turn ends the daemon predicts the user's next message (`next_message_suggestion {convId, text\|null}`, replayed after each load). It shows as a dim italic chip with a sparkle above the composer while the open chat is idle and its draft is empty (no attachments or voice). **Tapping it fills the draft for editing; it is never sent by itself.** Typing hides it; a new turn or user message clears it. | `TUI:nextmessage.ts`, `Exocortex/docs/next-message-suggestions.md` | P2 | The TUI shows ghost text in the prompt, accepted with Right Shift or →. |
+| PAR-401 | **No next-message suggestion.** The predicted-next-message chip above the composer was removed (2026-10-21), together with Exocortex's `next_message_suggestion` event and `experimental.nextMessageSuggestions` flag. | Exocortex `a6bfc12c` | P2 | The user didn't want it. Do not reintroduce it. |
 
 ## 10. Commands, macros & prompt syntax
 
@@ -615,7 +615,6 @@ includes `messages.ts`, `model-display.ts`, `daybreak.ts`, `duration.ts`, `goals
 | `usage_reset_result` | 292 | P2 |
 | `token_stats` | 295 | P2 |
 | `goal_updated` | 297 | P1 |
-| `next_message_suggestion` | 401 | P2 |
 | `chrono_result` | 304 | P1 |
 | `tasks_list` / `task_stopped` | 301 | P1 |
 | `btw_started` / `btw_followup_started` / `btw_block_start` / `btw_text_chunk` / `btw_thinking_chunk` / `btw_content` / `btw_tool_call` / `btw_tool_result` / `btw_status` / `btw_finished` / `btw_error` / `btw_closed` / `btw_mutation_settled` / `btw_snapshot` | 305, 306 | P1 |

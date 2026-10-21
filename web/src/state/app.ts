@@ -38,7 +38,6 @@ import { applyTheme } from "../theme/apply";
 import "../commands/builtin";
 import { submitPrompt, type Delivery, type SubmitOptions } from "../commands/submit";
 import { ComposerStore } from "./composer";
-import { SuggestionStore } from "./suggestions";
 import { connectionView, type ConnectionView } from "./connection";
 import { GenerationStore, type DraftConfig } from "./generation";
 import { PathCompletionStore } from "./paths";
@@ -78,8 +77,6 @@ export class App {
   readonly generation: GenerationStore;
   /** Composer errors, draft notices, in-flight submissions (§9). */
   readonly composer = new ComposerStore();
-  /** Next-message suggestions per conversation (PAR-401). */
-  readonly suggestions = new SuggestionStore();
   /** Remote path completion cache (list_path_directory). */
   readonly paths: PathCompletionStore;
   /** OpenAI transport prewarm while composing (PAR-195). */
@@ -302,7 +299,6 @@ export class App {
 
   handleEvent(e: Event): void {
     if (this.turns.suppresses(e)) return;
-    if (this.suggestions.observe(e)) return;
     const convId = (e as { convId?: string }).convId;
     if (this.ops.observe(e, e.type === "conversation_updated" ? this.sidebar.conversations.value.get(e.summary.id) : undefined)) return;
     switch (e.type) {

@@ -1,11 +1,10 @@
 /**
- * Next-message suggestion chip (PAR-401) and always-on model-attached images
- * (PAR-400) in WebKit (iPhone 13), no daemon (`?bridge=fake`): the daemon's
- * events are injected through `window.__exoApp`. Screenshots go to
- * web/.artifacts/suggestion-*.png.
+ * Always-on model-attached images (PAR-400) in WebKit (iPhone 13), no daemon
+ * (`?bridge=fake`): the daemon's events are injected through
+ * `window.__exoApp`. Screenshots go to web/.artifacts/images-*.png.
  *
  *   bun run build && EXO_BRIDGE_PORT=5357 bun run serve:dist
- *   EXO_WEB_URL=http://127.0.0.1:5357/ bun e2e/suggestion.ts
+ *   EXO_WEB_URL=http://127.0.0.1:5357/ bun e2e/images.ts
  */
 import { openPhone } from "./browser";
 
@@ -17,7 +16,6 @@ async function check(name: string, f: () => Promise<string>): Promise<void> {
 }
 function assert(c: unknown, m: string): asserts c { if (!c) throw new Error(m); }
 
-const SUGGESTION = "yes, add the 7-day average";
 const s = await openPhone("bridge=fake&safe=47,34");
 const p = s.page;
 await p.waitForFunction(() => !!(window as any).__exoApp, null, { timeout: 15000 });
@@ -55,41 +53,8 @@ await p.waitForTimeout(400);
 
 await check("model-attached images render with no daemon flag (PAR-400)", async () => {
   await p.waitForSelector(".image-strip img", { timeout: 5000 });
+  await s.shot("images-attached");
   return `${await p.locator(".image-strip img").count()} thumbnail`;
-});
-
-await check("no chip before the daemon suggests anything", async () => {
-  assert(await p.locator(".suggestion-chip").count() === 0, "chip shown without a suggestion");
-  return "none";
-});
-
-await check("a next_message_suggestion shows the chip above the composer (PAR-401)", async () => {
-  await p.evaluate((text) => (window as any).__exoApp.handleEvent({ type: "next_message_suggestion", convId: "demo", text }), SUGGESTION);
-  await p.waitForSelector(".suggestion-chip", { timeout: 3000 });
-  const label = await p.locator(".suggestion-text").textContent();
-  assert(label === SUGGESTION, `chip text ${label}`);
-  await s.shot("suggestion-chip");
-  return label!;
-});
-
-await check("tapping the chip fills the composer without sending, and the chip goes away", async () => {
-  await p.locator(".suggestion-chip").tap();
-  await p.waitForTimeout(400);
-  const value = await p.locator(".composer textarea").inputValue();
-  assert(value === SUGGESTION, `draft ${value}`);
-  assert(await p.locator(".suggestion-chip").count() === 0, "chip still shown");
-  const sent = await p.evaluate(() => (window as any).__exoApp.bridge.calls.filter((c: any) => c.method === "channel.write").length);
-  await s.shot("suggestion-accepted");
-  return `draft="${value}", channel writes=${sent}`;
-});
-
-await check("clearing the draft brings it back; a new turn clears it", async () => {
-  await p.evaluate(() => (window as any).__exoApp.drafts.set("demo", ""));
-  await p.waitForSelector(".suggestion-chip", { timeout: 3000 });
-  await p.evaluate(() => (window as any).__exoApp.handleEvent({ type: "streaming_started", convId: "demo", provider: "anthropic", model: "claude-opus-5-5", startedAt: Date.now() }));
-  await p.waitForTimeout(300);
-  assert(await p.locator(".suggestion-chip").count() === 0, "chip survived a new turn");
-  return "ok";
 });
 
 await s.close();
