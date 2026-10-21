@@ -38,7 +38,10 @@
   text-align: center;
 }
 .transcript-status .error-text { font-size: calc(13px * var(--text-scale)); }
-.row-hidden { display: none; }
+/* In flow with no height (the row gap cancelled): the window maths reads every
+   mounted row's offsetTop, which display:none would report as 0. */
+.row-hidden { display: block; height: 0; overflow: hidden; visibility: hidden; }
+.vrows > .row-hidden:not(:first-child) { margin-top: -14px; }
 .sr-only { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; }
 .flash { animation: flash 1.2s var(--ease-out); }
 @keyframes flash { 0%, 30% { background: color-mix(in srgb, var(--accent) 16%, transparent); } 100% { background: transparent; } }
@@ -159,6 +162,7 @@
   color: var(--muted);
 }
 .turn-fold-label, .notif-label { color: var(--muted); flex: none; letter-spacing: 0.08em; }
+.row-run { display: flex; min-width: 0; }
 .turn-fold.open .disc-chevron, .row-notification.open .notif-head .disc-chevron { transform: rotate(90deg); }
 .turn-fold:active .turn-fold-label, .notif-head:active .notif-label { color: var(--text); }
 .notif-label { font-style: italic; }

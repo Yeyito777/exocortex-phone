@@ -52,6 +52,8 @@ export function ownerRelay(m: UserMsg): OwnerRelay | null {
 export function notificationLabel(m: UserMsg): string | null {
   const automation = m.automation ?? m.metadata?.automation;
   if (!isAutomatedUserPrompt(m.text, automation ? { automation } : null) || ownerRelay(m)) return null;
+  // A parent conversation's delegation or follow-up is this conversation's prompt.
+  if (automation?.kind === "exo_send") return null;
   return automation ? AUTOMATION_LABELS[automation.kind] ?? "Notification" : "Notification";
 }
 
@@ -77,6 +79,8 @@ export interface AssistantFold {
   /** Disclosure key of the turn. */
   turn: string;
   open: boolean;
+  /** A folded turn with no reply drops its footer (model, tok/s, time). */
+  metaHidden?: boolean;
 }
 
 export interface LiveFold {
@@ -86,9 +90,34 @@ export interface LiveFold {
   open: boolean;
 }
 
+/**
+ * A message in a run of background turns: consecutive notification-triggered
+ * turns that end without a reply fold into one row on the run's first message
+ * (TUI: turncollapse.ts planRuns). A notification-triggered turn with a reply
+ * right after joins the run; its reply and footer stay visible.
+ */
+export interface RunFold {
+  /** Disclosure key of the run (`run:<first message key>`). */
+  run: string;
+  open: boolean;
+  /** The run's row text, on its first message only. */
+  header: string | null;
+  /** The notification label when the run is a single turn (styled like a notification row). */
+  label: string | null;
+  /** Its preview, for a single-turn run. */
+  preview: string | null;
+}
+
 export interface FoldPlan {
   byKey: Map<string, AssistantFold>;
   live: LiveFold | null;
+  /**
+   * Notifications folded into their turn's work row, by key: no row of their
+   * own; shown in full while that turn (`turn`) is open.
+   */
+  merged: Map<string, { turn: string; open: boolean }>;
+  /** Messages in runs of background turns, by key. A closed run hides every member but its header. */
+  runs: Map<string, RunFold>;
 }
 
 function hasText(b: Block): boolean {
@@ -122,12 +151,25 @@ export const turnKey = (head: Msg): string => `turn:${head.key}`;
  */
 export function planFold(msgs: readonly Msg[], liveBlocks: readonly Block[] | null, isOpen: (turn: string) => boolean): FoldPlan {
   const byKey = new Map<string, AssistantFold>();
+  const merged = new Map<string, { turn: string; open: boolean }>();
   let live: LiveFold | null = null;
+  const finished: Array<[number, number]> = [];
   let start = 0;
+  // Notifications delivered while another turn ran have no answer of their own
+  // (the next message is another prompt): they join the next turn's work row.
+  let orphanStart = -1;
+  const orphans: string[] = [];
   for (let i = 0; i <= msgs.length; i++) {
     if (i < msgs.length && (i === 0 || msgs[i]!.kind !== "user")) continue;
     const inProgress = i === msgs.length && liveBlocks !== null;
     const head = msgs[start];
+    const headLabel = head?.kind === "user" && !head.metadata?.system ? notificationLabel(head) : null;
+    if (!inProgress && i < msgs.length && i - start === 1 && headLabel) {
+      if (orphanStart < 0) orphanStart = start;
+      orphans.push(headLabel);
+      start = i;
+      continue;
+    }
     if (head || inProgress) {
       const turn = head ? turnKey(head) : "turn:live";
       const open = isOpen(turn);
@@ -174,7 +216,16 @@ export function planFold(msgs: readonly Msg[], liveBlocks: readonly Block[] | nu
           else if (hasText(b)) texts++;
         });
       }
-      const summary = workSummary(toolCalls, texts);
+      // The notification that started the turn (and any delivered before it) lead its work row.
+      const answered = assistants.length > 0 || inProgress;
+      const ownMerged = !!headLabel && answered;
+      const absorbed = orphans.length > 0 && answered;
+      const rowLabel = combineLabels([...(absorbed ? orphans : []), ...(ownMerged ? [headLabel!] : [])]);
+      if (ownMerged) merged.set(head!.key, { turn, open });
+      if (absorbed) for (let j = orphanStart; j < start; j++) merged.set(msgs[j]!.key, { turn, open });
+      if (rowLabel && !host) host = assistants[0]?.msg ?? null;
+      const reply = assistants.some(({ msg }) => msg.blocks.some((b, bi) => hasText(b) && !hiddenOf.get(msg)!.has(bi)));
+      const summary = [rowLabel, workSummary(toolCalls, texts)].filter(Boolean).join(" · ") || null;
       for (const { msg } of assistants) {
         byKey.set(msg.key, {
           hidden: open ? null : hiddenOf.get(msg)!,
@@ -182,13 +233,94 @@ export function planFold(msgs: readonly Msg[], liveBlocks: readonly Block[] | nu
           summary: !inProgress && msg === host ? summary : null,
           turn,
           open,
+          // A folded turn with nothing to read drops its footer.
+          ...(!open && !inProgress && !reply ? { metaHidden: true } : {}),
         });
       }
       if (inProgress) live = { hidden: open ? null : liveHidden, summary, turn, open };
+      else if (head) finished.push([absorbed ? orphanStart : start, i]);
     }
+    orphanStart = -1;
+    orphans.length = 0;
     start = i;
   }
-  return { byKey, live };
+  return { byKey, live, merged, runs: planRuns(msgs, finished, byKey, isOpen) };
+}
+
+/** `Subagent completion`, `Chrono ×2`, or `3 notifications`. */
+function combineLabels(labels: readonly string[]): string | null {
+  if (!labels.length) return null;
+  if (labels.every((l) => l === labels[0])) return labels.length === 1 ? labels[0]! : `${labels[0]} ×${labels.length}`;
+  return `${labels.length} notifications`;
+}
+
+interface TurnShape { from: number; to: number; label: string; preview: string; reply: boolean; blocking: boolean; toolCalls: number }
+
+function turnShape(msgs: readonly Msg[], from: number, to: number): TurnShape | null {
+  const head = msgs[from]!;
+  const label = head.kind === "user" && !head.metadata?.system ? notificationLabel(head) : null;
+  if (!label || head.kind !== "user") return null;
+  let reply = false, blocking = false, toolCalls = 0;
+  for (let j = from + 1; j < to; j++) {
+    const m = msgs[j]!;
+    // Notifications delivered while it ran join it; a prompt or a notice does not.
+    if (m.kind !== "assistant") { if (!(m.kind === "user" && !m.metadata?.system && notificationLabel(m))) blocking = true; continue; }
+    for (const b of m.blocks) {
+      if (b.type === "tool_call") { toolCalls++; reply = false; }
+      else if (b.type === "tool_result") { if (b.images?.length) blocking = true; reply = false; }
+      else if (hasText(b)) reply = true;
+    }
+  }
+  return { from, to, label, preview: notificationPreview(head.text), reply, blocking, toolCalls };
+}
+
+function planRuns(msgs: readonly Msg[], turns: ReadonlyArray<[number, number]>, byKey: Map<string, AssistantFold>, isOpen: (key: string) => boolean): Map<string, RunFold> {
+  const runs = new Map<string, RunFold>();
+  let run: TurnShape[] = [];
+  const flush = (closer: TurnShape | null) => {
+    // One silent turn is already one row (its work row, without a footer).
+    if (run.length + (closer ? 1 : 0) >= 2) applyRun(msgs, run, closer, byKey, isOpen, runs);
+    run = [];
+  };
+  for (const [from, to] of turns) {
+    const shape = turnShape(msgs, from, to);
+    // A notification nothing answered (yet) is news, not background work: it stays a row of its own.
+    if (!shape || shape.blocking || to - from === 1) flush(null);
+    else if (shape.reply) flush(shape);
+    else run.push(shape);
+  }
+  flush(null);
+  return runs;
+}
+
+function applyRun(msgs: readonly Msg[], silent: readonly TurnShape[], closer: TurnShape | null, byKey: Map<string, AssistantFold>, isOpen: (key: string) => boolean, runs: Map<string, RunFold>): void {
+  const first = silent[0]!;
+  const key = `run:${msgs[first.from]!.key}`;
+  const open = isOpen(key);
+  const members = closer ? [...silent, closer] : silent;
+  const toolCalls = members.reduce((n, m) => n + m.toolCalls, 0);
+  const work = toolCalls ? ` · ${toolCalls} tool call${toolCalls === 1 ? "" : "s"}` : "";
+  const header = `${members.length} background turns${work}`;
+  runs.set(msgs[first.from]!.key, { run: key, open, header, label: null, preview: null });
+  if (open) return;
+  for (const member of silent) {
+    for (let j = member.from; j < member.to; j++) {
+      if (j !== first.from) runs.set(msgs[j]!.key, { run: key, open, header: null, label: null, preview: null });
+    }
+  }
+  if (!closer) return;
+  for (let j = closer.from; j < closer.to; j++) {
+    // Its notifications (and any delivered before it) fold into the run's row.
+    if (msgs[j]!.kind === "user") { runs.set(msgs[j]!.key, { run: key, open, header: null, label: null, preview: null }); continue; }
+    const fold = byKey.get(msgs[j]!.key);
+    // A turn the reader opened on its own stays open; otherwise its work row joins the run's.
+    if (fold?.hidden) byKey.set(msgs[j]!.key, { ...fold, summary: null });
+  }
+}
+
+/** Same run plan: keeps memoised rows from re-rendering. */
+export function sameRun(a: RunFold | null | undefined, b: RunFold | null | undefined): boolean {
+  return a === b || (!!a && !!b && a.run === b.run && a.open === b.open && a.header === b.header && a.label === b.label && a.preview === b.preview);
 }
 
 /** Same plan, same object: keeps memoised rows from re-rendering when nothing changed. */

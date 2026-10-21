@@ -35,7 +35,7 @@ import { onTranscriptClick, onTranscriptCopy } from "./interactions";
 import { registerTranscriptControl } from "./control";
 import { openFileLink } from "./filelinks";
 import { disclosureSet, loadDisclosures } from "./expansion";
-import { notificationLabel, planFold, sameFold, type AssistantFold, type LiveFold } from "./fold";
+import { notificationLabel, planFold, sameFold, sameRun, type AssistantFold, type LiveFold, type RunFold } from "./fold";
 import { textScale } from "../a11y/textsize";
 import "./transcript.css";
 
@@ -77,9 +77,13 @@ interface Row {
   fold: AssistantFold | null;
   /** A folded notification (one line). */
   folded: boolean;
+  /** Its place in a run of background turns. */
+  run: RunFold | null;
+  /** A notification folded into its turn's work row (shown only while the turn is open). */
+  merged: { turn: string; open: boolean } | null;
 }
 
-function buildRows(messages: readonly Msg[], tail: readonly Msg[], pendingFollows: boolean, folds: ReadonlyMap<string, AssistantFold> | null, isOpen: (key: string) => boolean): Row[] {
+function buildRows(messages: readonly Msg[], tail: readonly Msg[], pendingFollows: boolean, folds: ReadonlyMap<string, AssistantFold> | null, runs: ReadonlyMap<string, RunFold>, merged: ReadonlyMap<string, { turn: string; open: boolean }>, isOpen: (key: string) => boolean): Row[] {
   const all = tail.length ? [...messages, ...tail] : messages;
   const metas = footerMetadata(all, pendingFollows && !tail.length);
   return all.map((msg, i) => ({
@@ -87,7 +91,53 @@ function buildRows(messages: readonly Msg[], tail: readonly Msg[], pendingFollow
     meta: metas.get(i) ?? null,
     fold: folds?.get(msg.key) ?? null,
     folded: !!folds && msg.kind === "user" && !msg.metadata?.system && !isOpen(msg.key) && notificationLabel(msg) !== null,
+    run: runs.get(msg.key) ?? null,
+    merged: merged.get(msg.key) ?? null,
   }));
+}
+
+type MergedMap = ReadonlyMap<string, { turn: string; open: boolean }>;
+const NO_MERGED: MergedMap = new Map();
+
+/** Merged-notification entries keep their object while unchanged (memoised rows). */
+function useStableMerged(next: MergedMap | null): MergedMap {
+  const prev = useRef<{ next: MergedMap | null; out: MergedMap }>({ next: null, out: NO_MERGED });
+  if (prev.current.next === next) return prev.current.out;
+  const old = prev.current.out;
+  const out = new Map<string, { turn: string; open: boolean }>();
+  let same = old.size === (next?.size ?? 0);
+  for (const [key, entry] of next ?? []) {
+    const before = old.get(key);
+    const kept = before && before.turn === entry.turn && before.open === entry.open ? before : entry;
+    if (kept !== before) same = false;
+    out.set(key, kept);
+  }
+  prev.current = { next, out: same ? old : out };
+  return prev.current.out;
+}
+
+/** A run of background turns hides every member but its row while closed. */
+function runHidden(run: RunFold | null): boolean {
+  return !!run && !run.open && run.header === null;
+}
+
+/** Run plans keep their object while unchanged (memoised rows); `onChange` gets keys whose run changed. */
+function useStableRuns(next: ReadonlyMap<string, RunFold> | null, onChange: (keys: string[]) => void): ReadonlyMap<string, RunFold> {
+  const prev = useRef<{ next: ReadonlyMap<string, RunFold> | null; out: Map<string, RunFold> }>({ next: null, out: new Map() });
+  if (prev.current.next === next) return prev.current.out;
+  const old = prev.current.out;
+  const out = new Map<string, RunFold>();
+  const changed: string[] = [];
+  for (const [key, run] of next ?? []) {
+    const before = old.get(key);
+    out.set(key, before && sameRun(before, run) ? before : run);
+    if (!before || !sameRun(before, run)) changed.push(key);
+  }
+  for (const key of old.keys()) if (!out.has(key)) changed.push(key);
+  const same = !changed.length && out.size === old.size;
+  prev.current = { next, out: same ? old : out };
+  if (changed.length) onChange(changed);
+  return prev.current.out;
 }
 
 interface StableFolds {
@@ -173,7 +223,9 @@ export function Transcript({ store }: { store: TranscriptStore }) {
   const folds = useStableFolds(plan?.byKey ?? null, plan?.live ?? null, (keys) => { for (const key of keys) heights.current.delete(key); });
   const lastCollapse = useRef(collapse);
   if (lastCollapse.current !== collapse) { lastCollapse.current = collapse; heights.current.clear(); }
-  const rows = useMemo(() => buildRows(messages, state.tail, !!pending, folds.byKey, isOpen), [messages, state.tail, !!pending, folds.byKey, toggled]);
+  const runs = useStableRuns(plan?.runs ?? null, (keys) => { for (const key of keys) heights.current.delete(key); });
+  const merged = useStableMerged(plan?.merged ?? null);
+  const rows = useMemo(() => buildRows(messages, state.tail, !!pending, folds.byKey, runs, merged, isOpen), [messages, state.tail, !!pending, folds.byKey, runs, merged, toggled]);
   const pendingMeta = useMemo(() => (pending ? segmentMetadata(messages, messages.length - 1, pending.metadata) : null), [pending, messages]);
   const indexByKey = useMemo(() => new Map(rows.map((r, i) => [r.msg.key, i])), [rows]);
 
@@ -182,7 +234,10 @@ export function Transcript({ store }: { store: TranscriptStore }) {
   const viewH = () => scroller.current?.clientHeight || 700;
   const est = (i: number) => {
     const r = rows[i]!;
-    return (heights.current.get(r.msg.key) ?? estimateRowHeight(r.msg, width(), scale, r.folded ? "folded" : r.fold)) + ROW_GAP;
+    // Hidden run members are display:none: no height and no gap.
+    if (runHidden(r.run) || (r.merged && !r.merged.open)) return 0;
+    const folded = r.folded || (!!r.run && !r.run.open);
+    return (heights.current.get(r.msg.key) ?? estimateRowHeight(r.msg, width(), scale, folded ? "folded" : r.fold)) + ROW_GAP;
   };
   const resolveWin = (w: Win): [number, number] => {
     // lo is always a key (null only while there are no rows) so prepended pages stay unmounted.
@@ -617,7 +672,7 @@ export function Transcript({ store }: { store: TranscriptStore }) {
           </div>
           <div class="vrows" ref={vrows}>
             {/* One keyed list: the live tail keeps its element when it completes into a history row. */}
-            {visibleRows.map((r) => <MessageRow key={r.msg.key} msg={r.msg} store={store} meta={r.meta} fold={r.fold} />)
+            {visibleRows.map((r) => <MessageRow key={r.msg.key} msg={r.msg} store={store} meta={r.meta} fold={r.fold} run={r.run} merged={r.merged} />)
               .concat(atEnd && pending ? [<MessageRow key={pending.key} msg={pendingAsMsg(pending)} store={store} meta={pendingMeta} live fold={folds.live} />] : [])}
             {atEnd && orderQueued(queued).map((q) => <QueuedRow key={`q:${q.id}`} q={q} />)}
           </div>

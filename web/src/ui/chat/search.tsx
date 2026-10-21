@@ -83,8 +83,14 @@ export function openFoldedHit(app: App, store: TranscriptStore, key: string, que
   const msgs = [...s.messages, ...s.tail];
   const msg = msgs.find((m) => m.key === key);
   if (!msg) return;
+  // A hit inside a closed run of background turns opens the run first.
+  const run = planFold(msgs, null, (k) => disclosureSet(store.convId).peek().has(k)).runs.get(key);
+  if (run && !run.open) toggleExpanded(store.convId, run.run);
   const toggled = disclosureSet(store.convId).peek();
   if (msg.kind === "user") {
+    // A notification folded into its turn's work row opens with that turn.
+    const merged = planFold(msgs, null, (k) => toggled.has(k)).merged.get(key);
+    if (merged) { if (!merged.open) toggleExpanded(store.convId, merged.turn); return; }
     if (notificationLabel(msg) && !toggled.has(msg.key)) toggleExpanded(store.convId, msg.key);
     return;
   }

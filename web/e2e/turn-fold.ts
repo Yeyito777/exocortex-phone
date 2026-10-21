@@ -95,11 +95,12 @@ const scrollTo = (sel: string) => p.evaluate((sel) => document.querySelector(sel
 // 1. Folded by default.
 await show("fold", synthetic);
 assert(await count(".row-user.automated") === 0, "a notification still renders as the user's bubble");
-assert(await count(".row-notification") === 3, "three notification rows");
+assert(await count(".row-notification") === 0, "notifications have no rows of their own: they lead their turn's work row");
 assert((await p.locator(".row-user .bubble-text").allTextContents()).some((t) => t === "yo did the tasks panel thing land? also remind me to email my TA tonight"), "the owner's relayed DM is their bubble");
 assert(await count(".row-notification.open") === 0, "notifications start folded");
 assert(await count(".blk-tool") === 0, "finished turns show no tool calls");
-assert(await count(".turn-fold") === 5, "one folded-work row per turn with tools");
+assert(await count(".turn-fold") === 6, "one folded row per turn with work or a notification");
+assert((await p.locator(".turn-fold").allTextContents()).some((t) => /Subagent completion · 1 tool call/i.test(t)), "the notification's label leads its work row");
 await shot("01-folded-bottom");
 await scrollTo(".row-user");
 await shot("02-folded-top");
@@ -112,13 +113,14 @@ assert(await count(".turn-fold.open") === 1, "only that turn opens");
 await shot("03-turn-tapped-open");
 await p.locator(".turn-fold").first().click();
 
-// 3. Tap one notification open.
-await p.locator(".row-notification .notif-head").first().click();
+// 3. Tap a notification's turn open: the notification and its work.
+await p.locator(".turn-fold", { hasText: /Subagent completion/i }).first().click();
 await p.waitForTimeout(300);
-assert(await count(".row-notification.open") === 1, "the tapped notification opens");
+assert(await count(".row-notification.open") === 1, "the tapped turn shows its notification");
+assert(await count(".blk-tool") === 1, "and its work");
 await scrollTo(".row-notification.open");
 await shot("04-notification-tapped-open");
-await p.locator(".row-notification .notif-head").first().click();
+await p.locator(".turn-fold", { hasText: /Subagent completion/i }).first().click();
 
 // 4. Show all work (the TUI's Ctrl+O), from the chat menu or Settings.
 await p.evaluate(() => (window as any).__exoApp.settings.update({ showTurnWork: true }));
