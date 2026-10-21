@@ -16,7 +16,6 @@ export interface DaemonInfoSnapshot {
   styles: ExternalToolStyle[];
   providers: ProviderInfo[];
   defaults: ConversationDefaultsSnapshot | null;
-  images: boolean;
   macroEnvironment?: MacroEnvironment | null;
 }
 
@@ -25,7 +24,6 @@ export class DaemonInfoStore {
   readonly externalStyles = signal<readonly ExternalToolStyle[]>([]);
   readonly providers = signal<readonly ProviderInfo[]>([]);
   readonly defaults = signal<ConversationDefaultsSnapshot | null>(null);
-  readonly imagesEnabled = signal(false);
   /** Daemon paths for macro expansion (PAR-208); null until advertised. */
   readonly macroEnvironment = signal<MacroEnvironment | null>(null);
   readonly tokenStats = signal<TokenStatsSnapshot | null>(null);
@@ -46,7 +44,6 @@ export class DaemonInfoStore {
           this.externalStyles.value = e.externalToolStyles ?? [];
           this.providers.value = e.providers;
           if (e.conversationDefaults) this.defaults.value = e.conversationDefaults;
-          this.imagesEnabled.value = !!e.experimental?.images;
           if (e.macroEnvironment) this.macroEnvironment.value = e.macroEnvironment;
         });
         return true;
@@ -75,7 +72,6 @@ export class DaemonInfoStore {
       styles: [...this.externalStyles.value],
       providers: [...this.providers.value],
       defaults: this.defaults.value,
-      images: this.imagesEnabled.value,
       macroEnvironment: this.macroEnvironment.value,
     };
   }
@@ -87,7 +83,6 @@ export class DaemonInfoStore {
       this.externalStyles.value = s.styles;
       this.providers.value = s.providers;
       this.defaults.value = s.defaults;
-      this.imagesEnabled.value = s.images;
       this.macroEnvironment.value = s.macroEnvironment ?? null;
     });
   }

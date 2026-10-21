@@ -18,7 +18,10 @@ import type { GenerationThroughput } from "./messages";
 import type { ProviderId, ProviderInfo, ModelId, EffortLevel, Block, MessageMetadata, UsageData, ConversationSummary, FolderSummary, SidebarItemRef, ToolDisplayInfo, ExternalToolStyle, ToolCallPresentation, ImageAttachment, ImageRef, TokenStatsSnapshot, TokenUsageSource, ConversationGoal, ConversationGoalStatus, ConversationBtw, UserMessageContextCheckpoint, ExternalNotificationDelivery, UserMessageAutomation } from "./messages";
 import type { UpdateStatus } from "./updatecheck";
 import type { ChronoRecurrence } from "./chrono";
+import type { SidebarDigest } from "./sidebar-digest";
 import type { ProviderProxiesEvent, ProviderProxyCommand, ProviderProxyInfo, ProviderProxyLinkCommand, ProviderProxyLinkEvent } from "./provider-proxy";
+import type { UserMacro } from "./user-macros";
+export type { UserMacro };
 export type * from "./provider-proxy";
 export type { ProviderId, ProviderInfo, ModelId, EffortLevel, Block, MessageMetadata, UsageData, ConversationSummary, FolderSummary, SidebarItemRef, ToolDisplayInfo, ExternalToolStyle, ToolCallPresentation, ImageAttachment, ImageRef, TokenStatsSnapshot, TokenUsageSource, ConversationGoal, ConversationGoalStatus, ConversationBtw, UserMessageContextCheckpoint, ExternalNotificationDelivery, UserMessageAutomation };
 
@@ -41,6 +44,21 @@ export interface SetConversationDefaultsCommand {
 export interface ResetConversationDefaultsCommand {
   type: "reset_conversation_defaults";
   reqId?: string;
+}
+
+/** User macros are persisted and validated on the connected daemon host. */
+export interface SaveUserMacroCommand {
+  type: "save_user_macro";
+  reqId?: string;
+  macro: UserMacro;
+  /** Refuse to replace an existing macro of the same name. */
+  create?: boolean;
+}
+
+export interface DeleteUserMacroCommand {
+  type: "delete_user_macro";
+  reqId?: string;
+  name: string;
 }
 
 /**
@@ -246,8 +264,21 @@ export interface PrewarmConversationCommand {
 /**
  * history-block-pagination: history windows are byte-budgeted and may begin or
  * end inside an AI entry (historyStartBlockIndex / beforeBlockIndex).
+ *
+ * token-stats-on-demand: the client asks for token_stats with get_token_stats
+ * instead of receiving the (hundreds of KB) snapshot on every connect and
+ * after every completed turn.
+ *
+ * sidebar-digest-sync: the client can rebuild a conversations_list that
+ * carries `sidebarBuckets` (see ClientCapabilitiesCommand.sidebarDigest).
  */
-export type ClientCapability = "targeted-unwind" | "sidebar-reorder-delta" | "sidebar-state-patch" | "history-block-pagination";
+export type ClientCapability = "targeted-unwind" | "sidebar-reorder-delta" | "sidebar-state-patch" | "history-block-pagination" | "token-stats-on-demand" | "sidebar-digest-sync";
+
+/** Answered with token_stats carrying the same reqId. Older daemons answer with an Unknown command error. */
+export interface GetTokenStatsCommand {
+  type: "get_token_stats";
+  reqId?: string;
+}
 
 /** Connection-scoped feature negotiation for backwards-compatible events. */
 export interface ClientCapabilitiesCommand {
@@ -258,6 +289,13 @@ export interface ClientCapabilitiesCommand {
    * connection client_exec_request for the model's client_bash calls.
    */
   clientHost?: ClientHostInfo;
+  /**
+   * With sidebar-digest-sync: the conversation list the client already holds
+   * (see shared/src/sidebar-digest.ts). The connection's next
+   * conversations_list then carries only rows of buckets whose hash differs.
+   * Used once; older daemons ignore it.
+   */
+  sidebarDigest?: SidebarDigest;
 }
 
 /** The user's own machine, as announced by an SSH-connected TUI. */
@@ -359,6 +397,8 @@ export interface GetImageCommand {
   /** png: fit within these bounds (never upscaled). rgba: exact output size. */
   width: number;
   height: number;
+  /** png: a history thumbnail, which the daemon may quantize to 256 colours. Older daemons ignore it. */
+  purpose?: "thumbnail";
 }
 
 export interface LoadToolOutputsCommand {
@@ -858,6 +898,42 @@ export interface SetSystemInstructionsCommand {
   text: string;
 }
 
+/** Read every instruction scope that applies to a conversation (or a draft in a folder). */
+export interface LoadInstructionsCommand {
+  type: "load_instructions";
+  reqId?: string;
+  /** The conversation whose own instructions to read; omit for a draft. */
+  convId?: string;
+  /** The folder whose own instructions to read; omit or null outside folders. */
+  folderId?: string | null;
+}
+
+/**
+ * Read what the model is told about each tool on a conversation's provider and
+ * route: internal tools (schema description and prompt hint) and external tools
+ * (manifest systemHint), exactly as injected. Read-only; answered with
+ * tool_instructions_loaded.
+ */
+export interface LoadToolInstructionsCommand {
+  type: "load_tool_instructions";
+  reqId?: string;
+  /** The conversation whose provider and model decide the route; omit for a draft. */
+  convId?: string;
+  /** A draft's provider and model; ignored with convId. Defaults to the daemon's. */
+  provider?: ProviderId;
+  model?: ModelId;
+}
+
+/** Set the app-wide instructions every conversation gets (config/system.md). */
+export interface SetGlobalInstructionsCommand {
+  type: "set_global_instructions";
+  reqId?: string;
+  /** Empty string clears them. */
+  text: string;
+  /** When set, the write is refused if the current text differs (edited elsewhere meanwhile). */
+  expectedText?: string;
+}
+
 export interface LlmCompleteCommand {
   delegation?: boolean;
   legacy?: boolean;
@@ -929,6 +1005,19 @@ export interface TranscribeAudioCommand {
   audioBase64: string;
   /** MIME type for the uploaded audio. */
   mimeType: string;
+  /** Upload filename for the transcription backend (e.g. the `transcribe` CLI's input file name). */
+  filename?: string;
+}
+
+/**
+ * Generate a raster image with the daemon's OpenAI login. Used by the `image`
+ * external tool, so provider credentials never leave the daemon.
+ */
+export interface GenerateImageCommand {
+  type: "generate_image";
+  reqId?: string;
+  /** Exact UTF-8 prompt. */
+  prompt: string;
 }
 
 /** OpenAI OAuth flow selected by the user. Browser remains the default. */
@@ -1042,8 +1131,9 @@ export interface ClaudeRoutingInfo {
   cacheTtlMs: number;
   fiveHourFloor: number;
   weeklyFloor: number;
-  weeklyResetTieMs: number;
-  fiveHourResetTieMs: number;
+  fiveHourComfort: number;
+  scoreTie: number;
+  coldMoveRatio: number;
 }
 
 export interface ClaudeAccountsInfo {
@@ -1111,10 +1201,13 @@ export interface LogoutCommand {
 
 export type Command =
   | PingCommand
+  | GetTokenStatsCommand
   | ProviderProxyCommand
   | ProviderProxyLinkCommand
   | SetConversationDefaultsCommand
   | ResetConversationDefaultsCommand
+  | SaveUserMacroCommand
+  | DeleteUserMacroCommand
   | ListPathDirectoryCommand
   | ResolveFileLinkCommand
   | ClientCapabilitiesCommand
@@ -1179,12 +1272,16 @@ export type Command =
   | MoveQueuedMessageCommand
   | UnwindConversationCommand
   | SetSystemInstructionsCommand
+  | LoadInstructionsCommand
+  | LoadToolInstructionsCommand
+  | SetGlobalInstructionsCommand
   | LlmCompleteCommand
   | GetSystemPromptCommand
   | RetiredToolSelectionCommand
   | ListTasksCommand
   | StopTaskCommand
   | TranscribeAudioCommand
+  | GenerateImageCommand
   | LoginCommand
   | AccountCommand
   | AccountsCommand
@@ -1517,6 +1614,17 @@ export interface ContextUpdateEvent {
   contextTokens: number;
 }
 
+/**
+ * Experimental (`experimental.nextMessageSuggestions`): the predicted next
+ * user message for a conversation, or null when there is none (sent on load
+ * and when a new turn starts). Sent only to the conversation's subscribers.
+ */
+export interface NextMessageSuggestionEvent {
+  type: "next_message_suggestion";
+  convId: string;
+  text: string | null;
+}
+
 export interface MessageCompleteEvent {
   type: "message_complete";
   convId: string;
@@ -1565,6 +1673,13 @@ export interface ConversationsListEvent {
   reqId?: string;
   conversations: ConversationSummary[];
   folders?: FolderSummary[];
+  /**
+   * Present only in answers to a sidebarDigest: `conversations` holds just
+   * the rows of these buckets, every other bucket matched the client's copy,
+   * and `folders` is omitted when they matched too. Clients rebuild the full
+   * list before handling it.
+   */
+  sidebarBuckets?: number[];
 }
 
 export interface AIMessagePayload {
@@ -1914,8 +2029,13 @@ export interface ToolsAvailableEvent {
 }
 
 export interface ExperimentalFeatures {
-  /** Inline images: attach tool, history thumbnails, get_image, viewer. */
-  images: boolean;
+  /**
+   * @deprecated Inline images are always on; daemons still send `true` for
+   * TUIs that predate that. Current TUIs ignore it.
+   */
+  images?: boolean;
+  /** Next-message suggestions: `next_message_suggestion` events after a turn ends. */
+  nextMessageSuggestions?: boolean;
 }
 
 export interface ConversationDefaultsSnapshot {
@@ -1929,6 +2049,17 @@ export interface ConversationDefaultsEvent extends ConversationDefaultsSnapshot 
   reqId?: string;
   /** Mutation confirmation, sent only to the requesting client. */
   message?: string;
+}
+
+/**
+ * The daemon's whole user macro list. Sent after `ping` and broadcast on every
+ * change; the requesting client also gets a confirmation carrying `change`.
+ */
+export interface UserMacrosEvent {
+  type: "user_macros";
+  macros: UserMacro[];
+  reqId?: string;
+  change?: { action: "created" | "updated" | "deleted"; macro: UserMacro };
 }
 
 export interface HistoryUpdatedEvent {
@@ -1996,6 +2127,51 @@ export interface FolderInstructionsUpdatedEvent {
   text: string;
 }
 
+export interface InstructionsLoadedEvent {
+  type: "instructions_loaded";
+  reqId?: string;
+  convId: string | null;
+  folderId: string | null;
+  /** The conversation's own instructions; null without a conversation. */
+  conversation: string | null;
+  /** The folder's own instructions (not its parents'); null without a folder. */
+  folder: string | null;
+  /** The app-wide instructions. */
+  global: string;
+}
+
+/** One tool's text as the model receives it. */
+export interface ToolInstructionsEntry {
+  name: string;
+  /** The file the text comes from: a daemon source file or the tool's manifest.json. */
+  source: string;
+  /** The description sent in the tool's schema (internal tools only). */
+  description?: string;
+  /** The text the system prompt (or, under Claude Code, the MCP server instructions) carries for it. */
+  hint?: string;
+  /** Where `hint` comes from when it is not `source`. */
+  hintSource?: string;
+}
+
+export interface ToolInstructionsLoadedEvent {
+  type: "tool_instructions_loaded";
+  reqId?: string;
+  convId: string | null;
+  provider: ProviderId;
+  model: ModelId | null;
+  /** How the text reaches the model on this provider, in a sentence. */
+  route: string;
+  internal: ToolInstructionsEntry[];
+  external: ToolInstructionsEntry[];
+}
+
+export interface GlobalInstructionsUpdatedEvent {
+  type: "global_instructions_updated";
+  reqId?: string;
+  /** The new text. Empty string means cleared. */
+  text: string;
+}
+
 export interface LlmCompleteResultEvent {
   type: "llm_complete_result";
   reqId?: string;
@@ -2012,6 +2188,14 @@ export interface TranscriptionResultEvent {
   type: "transcription_result";
   reqId?: string;
   text: string;
+}
+
+export interface ImageGenerationResultEvent {
+  type: "image_generation_result";
+  reqId?: string;
+  /** Base64-encoded image bytes as returned by the provider. */
+  imageBase64: string;
+  revisedPrompt: string | null;
 }
 
 export interface ExternalToolDaemonStatus {
@@ -2098,6 +2282,7 @@ export type Event =
   | ProviderProxiesEvent
   | ProviderProxyLinkEvent
   | ConversationDefaultsEvent
+  | UserMacrosEvent
   | PathDirectoryEntriesEvent
   | FileLinkResolvedEvent
   | ClientExecRequestEvent
@@ -2131,6 +2316,7 @@ export type Event =
   | TokensUpdateEvent
   | ContextUpdateEvent
   | MessageCompleteEvent
+  | NextMessageSuggestionEvent
   | UsageUpdateEvent
   | AccountsEvent
   | UsageResetResultEvent
@@ -2164,11 +2350,15 @@ export type Event =
   | SystemInstructionsUpdatedEvent
   | FolderInstructionsLoadedEvent
   | FolderInstructionsUpdatedEvent
+  | InstructionsLoadedEvent
+  | ToolInstructionsLoadedEvent
+  | GlobalInstructionsUpdatedEvent
   | LlmCompleteResultEvent
   | SystemPromptEvent
   | TasksListEvent
   | TaskStoppedEvent
   | TranscriptionResultEvent
+  | ImageGenerationResultEvent
   | ExternalToolDaemonResultEvent
   | ExternalNotificationSourceEvent
   | ExternalNotificationSourcesEvent

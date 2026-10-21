@@ -198,7 +198,7 @@ all UI, protocol handling and state.
 | PAR-124 | **Bash segment styling.** If an executable matches an external tool style's `cmd`, that segment gets the tool's label and colour. Commands are split on top-level `; && \|\| \| \|&`. Skipped before matching: wrappers (`timeout`, `env`, `nohup`, `nice`, `time`, `/usr/bin/time -f …`), setup (`cd`, `export`, `NAME=v`) and comments. Heredoc and `--stdin` continuation lines keep the style. Prompted `$ ` transcripts render line by line. | `TUI:toolstyles.ts`, `TUI:toolcalllogical.ts`, `TUI:bashsegments.ts` | P1 | |
 | PAR-125 | **Expanded tool output:** "Read full output" (reader titled with the tool label) and "Copy" (full output), then a verbatim preview of the first 6000 bytes ending "… preview; open full output above". Error colour when `isError`. "No output." when empty. A spinner while it loads. The row auto-expands, animated, once the output arrives. An error shows "Retry result" and forces the row open. | `ToolBlockViews.swift:44-150` | P0 | |
 | PAR-126 | Non-shell tool calls longer than 12 rows show 8 rows plus "… +N more lines" until expanded. Bash calls always render in full. | `TUI:blockrenderer.ts:119-146` | P1 | |
-| PAR-127 | **Images the model attached** (`tool_result.images: ImageRef[]`) render after the message's text through `get_image`, gated on `tools_available.experimental.images`. | `TUI:conversation.ts:431-472`, `docs/inline-images.md` | P1 | |
+| PAR-127 | **Images the model attached** (`tool_result.images: ImageRef[]`) render after the message's text through `get_image`. Always shown (PAR-400). | `TUI:conversation.ts:431-472`, `docs/inline-images.md` | P1 | |
 | PAR-128 | **System messages:** colour from `msg.color` (muted, warning, error or success; default muted). Shown as a collapsed pill with an info icon and 3 lines of text; expands to full markdown, labelled "System notice". Long-press offers Copy. The `system_message` event is deduplicated by `streamSeq` or id. | `ChatMessageRow.swift:160-201`, `CM:1456-1460`, `T/CMR` | P0 | |
 | PAR-129 | **Errors:** `error` events scoped to this conversation, or unscoped, show as "✗ \<message\>" in red. `queue_notice` shows "✗ msg" in red or yellow. | `TUI:events.ts:146-181,307-309` | P0 | |
 | PAR-130 | Provider notices (`kind: provider_notice`, such as "Claude account switched from "main" to "max2": …", or Claude Code compacting) are shown as system notices. | `shared/messages.ts:234-244`, `Exocortex/docs/claude-accounts.md` | P0 | |
@@ -219,6 +219,7 @@ all UI, protocol handling and state.
 | PAR-145 | **Empty conversation:** "No messages", not shown in the draft view. The state row is at least 160pt tall and centred. | `ChatTranscriptView.swift:246-249` | P0 | |
 | PAR-146 | **Tool label and colour registry**, in priority order: per-call `presentation.toolStyle` and `bashStyles`, then `tools_available.tools`, then `externalToolStyles`, falling back to the theme `tool` colour. Cached in the snapshot so cold start is styled correctly. | `CM:1636`, `TUI:toolstyles.ts:418-435` | P0 | |
 | PAR-147 | An `exo` subagent tool call shows "subagent: \<prompt\>". If its child conversation is known, tapping it opens that conversation. | `TUI:blockrenderer.ts:109-112` | P1 | |
+| PAR-400 | **Inline images are always on.** Model-attached images (PAR-127) render without any daemon flag: Exocortex retired `experimental.images` (2026-10-21) and daemons send `experimental.images: true` only for older clients. | `Exocortex/docs/inline-images.md` | P1 | |
 
 ## 7. Streaming
 
@@ -284,6 +285,7 @@ all UI, protocol handling and state.
 | PAR-195 | **OpenAI prewarm:** `prewarm_conversation {convId, draft?}` while composing, at most once per 30s for each conversation, model, effort and fast combination. | `TUI:prewarm.ts` | P2 | |
 | PAR-196 | **The editor is one stable instance** across keyboard changes, page swipes, theme and Dynamic Type changes and draft loads. Text, selection, undo history and focus all survive. | `todo:header-composer`, `todo:composer-caret` | P0 | |
 | PAR-197 | **Sending waits for readiness.** While not ready, Send is disabled and the subtitle says "Connecting…"; nothing is silently dropped. | `README` item 14 | P0 | |
+| PAR-401 | **Next-message suggestion** (experimental; daemon `experimental.nextMessageSuggestions`). After a turn ends the daemon predicts the user's next message (`next_message_suggestion {convId, text\|null}`, replayed after each load). It shows as a dim italic chip with a sparkle above the composer while the open chat is idle and its draft is empty (no attachments or voice). **Tapping it fills the draft for editing; it is never sent by itself.** Typing hides it; a new turn or user message clears it. | `TUI:nextmessage.ts`, `Exocortex/docs/next-message-suggestions.md` | P2 | The TUI shows ghost text in the prompt, accepted with Right Shift or →. |
 
 ## 10. Commands, macros & prompt syntax
 
@@ -606,6 +608,7 @@ includes `messages.ts`, `model-display.ts`, `daybreak.ts`, `duration.ts`, `goals
 | `usage_reset_result` | 292 | P2 |
 | `token_stats` | 295 | P2 |
 | `goal_updated` | 297 | P1 |
+| `next_message_suggestion` | 401 | P2 |
 | `chrono_result` | 304 | P1 |
 | `tasks_list` / `task_stopped` | 301 | P1 |
 | `btw_started` / `btw_followup_started` / `btw_block_start` / `btw_text_chunk` / `btw_thinking_chunk` / `btw_content` / `btw_tool_call` / `btw_tool_result` / `btw_status` / `btw_finished` / `btw_error` / `btw_closed` / `btw_mutation_settled` / `btw_snapshot` | 305, 306 | P1 |

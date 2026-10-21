@@ -117,7 +117,7 @@ describe("completion notifications (§16)", () => {
 });
 
 describe("accounts watch lifecycle (PAR-288)", () => {
-  const snap = (enabled: boolean) => ({ generatedAt: 1, enabled, claude: { proxied: false, accounts: [], combined: null, routing: { cacheTtlMs: 1, fiveHourFloor: 10, weeklyFloor: 10, weeklyResetTieMs: 0, fiveHourResetTieMs: 0 }, nextNewWork: null }, openai: { proxied: false, accounts: [] } });
+  const snap = (enabled: boolean) => ({ generatedAt: 1, enabled, claude: { proxied: false, accounts: [], combined: null, routing: { cacheTtlMs: 1, fiveHourFloor: 10, weeklyFloor: 10, fiveHourComfort: 50, scoreTie: 0, coldMoveRatio: 1 }, nextNewWork: null }, openai: { proxied: false, accounts: [] } });
   test("watch on open, unwatch on close/background, re-watch on foreground and reconnect", async () => {
     const { app, daemon, bridge } = await ready();
     daemon.on("accounts", (cmd, d) => { if ((cmd as { watch?: boolean }).watch) d.reply(cmd, { type: "accounts", snapshot: snap(true) } as Event); });

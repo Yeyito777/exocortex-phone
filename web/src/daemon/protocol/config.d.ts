@@ -66,6 +66,10 @@ export interface ProvidersConfig {
 export interface AgentConfig {
     /** Compatibility working directory for daemon/ownerless operations. Conversation tools use isolated workspaces. */
     workingDirectory?: string;
+    /** How long a turn waits for a /proxy link that is down for a reason that may clear up (no network, DNS, remote daemon away). Default 30. */
+    proxyOutageWaitMinutes?: number;
+    /** How deep native exo subagents may nest: 1 = only top-level conversations delegate, 2 (default) = their children may too. */
+    maxSubagentDepth?: number;
 }
 export type PingMode = "sound" | "notif" | "both";
 export interface PingConfig {
@@ -98,12 +102,11 @@ export interface FeatureFlagsConfig {
 }
 export interface ExperimentalConfig {
     /**
-     * Inline images: the model-facing `attach` tool, history thumbnails, and the
-     * full-size viewer. Defaults to false. Read once at daemon start; connected
-     * TUIs learn it from the daemon's bootstrap, so changing it needs a daemon
-     * restart (and a TUI reconnect).
+     * After a turn ends, a cheap model predicts the user's next message and the
+     * TUI shows it as ghost text in the empty prompt. Defaults to false. Read
+     * once at daemon start; clients learn it from the daemon's bootstrap.
      */
-    images?: boolean;
+    nextMessageSuggestions?: boolean;
     /** Preserve unknown future experiments. */
     [experiment: string]: unknown;
 }
@@ -165,8 +168,8 @@ export interface ExocortexConfig {
 }
 export declare function defaultOpenersConfig(): OpenersConfig;
 export declare function defaultExocortexConfig(): ExocortexConfig;
-/** Whether experimental inline images (attach tool, thumbnails, viewer) are enabled. */
-export declare function experimentalImagesEnabled(config?: ExocortexConfig): boolean;
+/** Whether experimental next-message suggestions are enabled. */
+export declare function experimentalNextMessageSuggestionsEnabled(config?: ExocortexConfig): boolean;
 /** Whether the temporary correlated daemon/TUI performance profiler is enabled. */
 export declare function performanceProfilingEnabled(config?: ExocortexConfig): boolean;
 export declare function agentWorkingDirectory(config?: ExocortexConfig): string;

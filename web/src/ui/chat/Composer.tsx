@@ -22,6 +22,7 @@ import { Picker } from "./composer/Picker";
 import { DraftNotices } from "./composer/DraftNotices";
 import { clearComposerError, composerError, composerExtensions, extensionBusy, extensionContentCount, extensionReplacingRow, registerComposerExtension, type ComposerSlotProps } from "./composer/slots";
 import { MEDIA_COMPOSER_EXTENSION } from "../media/extension";
+import { SUGGESTION_COMPOSER_EXTENSION } from "./composer/suggestion";
 import { useTextScale } from "../a11y/textsize";
 import "./composer/composer.css";
 
@@ -34,6 +35,8 @@ const INLINE_NAMES = new Set(INLINE_COMMANDS.map((c) => c.name));
 
 // Attachments + voice (src/ui/media): "+", mic, tray, recording strip, paste, errors.
 registerComposerExtension(MEDIA_COMPOSER_EXTENSION);
+// Next-message suggestion chip (PAR-401).
+registerComposerExtension(SUGGESTION_COMPOSER_EXTENSION);
 
 export function Composer({ draftId, convId }: { draftId: string; convId: string | null }) {
   const app = useApp();

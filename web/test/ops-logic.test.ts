@@ -129,7 +129,7 @@ function snapshot(accounts: ClaudeAccountInfo[], extra: Partial<AccountsSnapshot
     generatedAt: NOW, enabled: true,
     claude: {
       proxied: false, accounts, combined: null,
-      routing: { cacheTtlMs: 3_600_000, fiveHourFloor: 10, weeklyFloor: 10, weeklyResetTieMs: 0, fiveHourResetTieMs: 0 },
+      routing: { cacheTtlMs: 3_600_000, fiveHourFloor: 10, weeklyFloor: 10, fiveHourComfort: 50, scoreTie: 0, coldMoveRatio: 1 },
       nextNewWork: { account: accounts[0]?.id ?? "main", detail: "" },
       currentConversation: { convId: "c1", account: accounts[1]?.id ?? null, lastUsedAt: NOW, warm: true },
       ...extra,
