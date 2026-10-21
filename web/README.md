@@ -20,6 +20,7 @@ bun run e2e -- --live  # + one cheap send/stream and a new chat in phone-app-tes
 bun e2e/ops.ts [--live] [--only=<name>]  # ops screens (accounts, usage, diagnostics, updates; --live: goal/Chrono/BTW/notifications)
 bun e2e/suggestion.ts      # next-message suggestion chip + attached images, no daemon (EXO_E2E_CHROMIUM=<chrome> where WebKit can't run)
 bun e2e/qa-tour.ts [--text=6] [--out=dir]   # screenshot walkthrough, all screens/sheets/menus × 3 themes + touch-target audit (.artifacts/qa/)
+bun e2e/turn-fold.ts [--entries=f.json]   # folded turns, notifications, live turn (PAR-402…405), no daemon (.artifacts/turn-fold/)
 bun e2e/cleanup.ts --yes   # delete what e2e/fixtures created on the daemon
 bun run sync-protocol  # re-vendor the daemon protocol (scripts/sync-protocol.sh)
 bun run publish -- --notes "…"   # ship to the phone (scripts/publish.ts)

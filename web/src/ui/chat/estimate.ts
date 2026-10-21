@@ -4,22 +4,28 @@
  * depends on them (see Transcript.tsx: spacer drift absorbs any error).
  */
 import type { Msg } from "../../state/transcript/model";
+import type { AssistantFold } from "./fold";
 
 const LINE = 21.75; // 14.5px × 1.5
 const CHAR_W = 8.7; // monospace advance at 14.5px
 
-const memo = new WeakMap<Msg, { width: number; scale: number; h: number }>();
+const memo = new WeakMap<Msg, { width: number; scale: number; fold: unknown; h: number }>();
+/** A folded notification or a turn's folded-work row (44 pt targets). */
+const FOLD_ROW = 44;
 
-/** Memoised per message object (messages keep identity while unchanged). */
-export function estimateRowHeight(m: Msg, width: number, scale = 1): number {
+/**
+ * Memoised per message object (messages keep identity while unchanged) and
+ * fold plan (`folded`: a notification row; `fold`: an assistant row's plan).
+ */
+export function estimateRowHeight(m: Msg, width: number, scale = 1, fold: AssistantFold | "folded" | null = null): number {
   const hit = memo.get(m);
-  if (hit && hit.width === width && hit.scale === scale) return hit.h;
-  const h = estimate(m, width, scale);
-  memo.set(m, { width, scale, h });
+  if (hit && hit.width === width && hit.scale === scale && hit.fold === fold) return hit.h;
+  const h = fold === "folded" ? FOLD_ROW : estimate(m, width, scale, fold);
+  memo.set(m, { width, scale, fold, h });
   return h;
 }
 
-function estimate(m: Msg, width: number, scale: number): number {
+function estimate(m: Msg, width: number, scale: number, fold: AssistantFold | null): number {
   const cols = Math.max(20, Math.floor(width / (CHAR_W * scale)));
   const lines = (text: string, c = cols) => text.split("\n").reduce((n, l) => n + Math.max(1, Math.ceil(l.length / c)), 0);
   const line = LINE * scale;
@@ -31,8 +37,9 @@ function estimate(m: Msg, width: number, scale: number): number {
     case "instructions":
       return 36;
     case "assistant": {
-      let h = 18;
-      for (const b of m.blocks) {
+      let h = 18 + (fold?.summary ? FOLD_ROW : 0);
+      for (const [i, b] of m.blocks.entries()) {
+        if (fold?.hidden?.has(i)) continue;
         if (b.type === "text") h += Math.min(6000, lines(b.text.slice(0, 20_000)) * line + 8 * (b.text.match(/\n\n/g)?.length ?? 0)) + 9;
         else if (b.type === "thinking") h += 43;
         else if (b.type === "tool_call") h += 30 + Math.min(12, lines(b.summary ?? "", cols + 6)) * 18;

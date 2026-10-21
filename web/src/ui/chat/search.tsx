@@ -14,6 +14,8 @@ import { openSheet } from "../overlay/overlay";
 import { transcriptControl } from "./control";
 import { isHiddenMsg } from "./messages";
 import { msgPlainText, roleLabel, type PlainTextEnv } from "./plaintext";
+import { disclosureSet, toggleExpanded } from "./expansion";
+import { notificationLabel, planFold } from "./fold";
 import "./search.css";
 
 export const SEARCH_DEBOUNCE_MS = 180;
@@ -71,8 +73,36 @@ export function searchMessages(msgs: readonly Msg[], query: string, env: PlainTe
   return hits;
 }
 
+/**
+ * Open what a hit is folded inside (its turn's work or the notification), so
+ * revealing it shows the match (TUI `/` does the same).
+ */
+export function openFoldedHit(app: App, store: TranscriptStore, key: string, query: string): void {
+  if (app.settings.value.peek().showTurnWork) return;
+  const s = store.current;
+  const msgs = [...s.messages, ...s.tail];
+  const msg = msgs.find((m) => m.key === key);
+  if (!msg) return;
+  const toggled = disclosureSet(store.convId).peek();
+  if (msg.kind === "user") {
+    if (notificationLabel(msg) && !toggled.has(msg.key)) toggleExpanded(store.convId, msg.key);
+    return;
+  }
+  if (msg.kind !== "assistant") return;
+  const plan = planFold(msgs, null, (turn) => toggled.has(turn)).byKey.get(key);
+  if (!plan?.hidden?.size || plan.open) return;
+  const hidden = msg.blocks.filter((_, i) => plan.hidden!.has(i)).map((b) =>
+    b.type === "text" || b.type === "thinking" ? b.text : b.type === "tool_call" ? `${b.toolName} ${b.summary ?? ""}` : "").join("\n");
+  const q = fold(query.trim()).folded;
+  if (q && fold(hidden).folded.includes(q)) toggleExpanded(store.convId, plan.turn);
+}
+
 export function openFindInChat(app: App, store: TranscriptStore): void {
-  openSheet((close) => <FindSheet store={store} onPick={(key) => { close(); setTimeout(() => transcriptControl(store.convId)?.reveal(key), 240); }} />, { title: "Find in chat", tall: true });
+  openSheet((close) => <FindSheet store={store} onPick={(key, query) => {
+    close();
+    openFoldedHit(app, store, key, query);
+    setTimeout(() => transcriptControl(store.convId)?.reveal(key), 240);
+  }} />, { title: "Find in chat", tall: true });
 }
 
 /** Page in all older history (bounded), resolving when done. */
@@ -90,7 +120,7 @@ export async function loadAllHistory(app: App, store: TranscriptStore, maxPages 
   }
 }
 
-function FindSheet({ store, onPick }: { store: TranscriptStore; onPick(key: string): void }) {
+function FindSheet({ store, onPick }: { store: TranscriptStore; onPick(key: string, query: string): void }) {
   const app = useApp();
   const [query, setQuery] = useState("");
   const [debounced, setDebounced] = useState("");
@@ -123,7 +153,7 @@ function FindSheet({ store, onPick }: { store: TranscriptStore; onPick(key: stri
       )}
       <div class="find-results">
         {hits.map((h) => (
-          <button class="find-hit" key={`${h.key}:${h.start}:${h.preview.length}`} onClick={() => { app.haptic("selection"); onPick(h.key); }}>
+          <button class="find-hit" key={`${h.key}:${h.start}:${h.preview.length}`} onClick={() => { app.haptic("selection"); onPick(h.key, debounced); }}>
             <span class="eyebrow find-role">{h.role}</span>
             <span class="find-preview">{h.preview.slice(0, h.start)}<mark>{h.preview.slice(h.start, h.end)}</mark>{h.preview.slice(h.end)}</span>
           </button>

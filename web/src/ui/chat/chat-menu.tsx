@@ -5,7 +5,7 @@
  */
 import type { App } from "../../state/app";
 import type { SheetAction } from "../overlay/overlay";
-import { IconCopy, IconExport, IconSearch } from "../icons";
+import { IconChecklist, IconCopy, IconExport, IconSearch } from "../icons";
 import { openReader } from "../reader";
 import { isHiddenMsg } from "./messages";
 import { exportTranscript } from "./plaintext";
@@ -34,6 +34,12 @@ export function transcriptMenuActions(app: App, convId: string): SheetAction[] {
         }, 250);
       },
     }] : []),
+    {
+      label: app.settings.value.peek().showTurnWork ? "Fold finished work" : "Show all work",
+      detail: app.settings.value.peek().showTurnWork ? "Replies only; tap a row to open one" : "Every tool call and notification",
+      icon: <IconChecklist />,
+      run: () => app.settings.update({ showTurnWork: !app.settings.value.peek().showTurnWork }),
+    },
     { label: "Copy conversation link", detail: "exocortex://conversation/…", icon: <IconCopy />, disabled: draft, run: () => app.copy(`exocortex://conversation/${convId}`) },
   ];
 }

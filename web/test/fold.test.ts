@@ -1,0 +1,73 @@
+/** PAR-402…PAR-405: folded turns, notifications and the live turn (TUI turn collapse). */
+import { expect, test } from "bun:test";
+import type { Block } from "../src/daemon/types";
+import type { AssistantMsg, Msg, UserMsg } from "../src/state/transcript/model";
+import { notificationLabel, notificationPreview, planFold, sameFold, turnKey } from "../src/ui/chat/fold";
+
+const user = (key: string, text: string, automation?: UserMsg["automation"]): UserMsg => ({ kind: "user", key, text, metadata: null, ...(automation ? { automation } : {}) });
+const ai = (key: string, blocks: Block[]): AssistantMsg => ({ kind: "assistant", key, blocks, metadata: null });
+const call = (id: string): Block[] => [
+  { type: "tool_call", toolCallId: id, toolName: "bash", input: {}, summary: `run ${id}` },
+  { type: "tool_result", toolCallId: id, toolName: "bash", output: "", isError: false },
+];
+const text = (t: string): Block => ({ type: "text", text: t });
+const closed = () => false;
+
+test("a finished turn folds its thinking, tools and interim text above the final reply", () => {
+  const msgs: Msg[] = [user("u:1", "what changed?"), ai("a:1", [{ type: "thinking", text: "hm" }, text("Checking."), ...call("c1"), ...call("c2"), text("Two files.")])];
+  const fold = planFold(msgs, null, closed).byKey.get("a:1")!;
+  expect(fold.summary).toBe("2 tool calls, 1 message");
+  expect([...fold.hidden!].sort()).toEqual([0, 1, 2, 3, 4, 5]);
+  expect(fold.turn).toBe(turnKey(msgs[0]!));
+});
+
+test("a reply without tools only hides its thinking, with no summary row", () => {
+  const msgs: Msg[] = [user("u:1", "hi"), ai("a:1", [{ type: "thinking", text: "greet" }, text("Hello.")])];
+  const fold = planFold(msgs, null, closed).byKey.get("a:1")!;
+  expect(fold.summary).toBeNull();
+  expect([...fold.hidden!]).toEqual([0]);
+});
+
+test("an opened turn shows everything and keeps its summary row to close it", () => {
+  const msgs: Msg[] = [user("u:1", "go"), ai("a:1", [...call("c1"), text("Done.")]), user("u:2", "again"), ai("a:2", [...call("c2"), text("Done again.")])];
+  const plan = planFold(msgs, null, (turn) => turn === "turn:u:1");
+  expect(plan.byKey.get("a:1")).toMatchObject({ hidden: null, open: true, summary: "1 tool call" });
+  expect(plan.byKey.get("a:2")!.hidden!.size).toBe(2);
+});
+
+test("the live turn keeps only its newest step and counts the rest on its working row", () => {
+  const msgs: Msg[] = [user("u:1", "run")];
+  const live = [text("Starting."), ...call("c1"), ...call("c2")];
+  const plan = planFold(msgs, live, closed);
+  expect(plan.live!.summary).toBe("1 tool call, 1 message");
+  expect([...plan.live!.hidden!].sort()).toEqual([0, 1, 2, 4]);
+  // Streaming text replaces the command as the step in view.
+  expect(planFold(msgs, [...live, text("All done")], closed).live!.hidden!.has(5)).toBe(false);
+});
+
+test("between rounds the live turn keeps its newest committed step in view", () => {
+  const msgs: Msg[] = [user("u:1", "run"), ai("a:1", [...call("c1"), text("Round done.")])];
+  const plan = planFold(msgs, [], closed);
+  expect([...plan.byKey.get("a:1")!.hidden!]).toEqual([0, 1]);
+  expect(plan.byKey.get("a:1")!.summary).toBeNull();
+  expect(plan.live!.summary).toBe("1 tool call");
+});
+
+test("notifications are told apart by metadata, or by the prefixes untagged history used", () => {
+  expect(notificationLabel(user("u", "done", { kind: "subagent_completion" }))).toBe("Subagent completion");
+  expect(notificationLabel(user("u", "[notification] WhatsApp · message Mom"))).toBe("Notification");
+  expect(notificationLabel(user("u", "[chrono wake: chrono:1] Check in"))).toBe("Notification");
+  expect(notificationLabel(user("u", "[sic] I typed this"))).toBeNull();
+  expect(notificationPreview(
+    "[notification] Discord/paramount · DM\nYeyito [ch:1]\n\n→ Yeyito <@2> [owner] ↳ [reply-to:3]:\nare you there?\n\nAction: Discord notification for `paramount`.",
+  )).toBe("Discord/paramount · DM Yeyito → Yeyito [owner]: are you there?");
+});
+
+test("equal plans compare equal, so memoised rows skip re-rendering", () => {
+  const msgs: Msg[] = [user("u:1", "go"), ai("a:1", [...call("c1"), text("Done.")])];
+  const a = planFold(msgs, null, closed).byKey.get("a:1");
+  const b = planFold(msgs, null, closed).byKey.get("a:1");
+  expect(a).not.toBe(b);
+  expect(sameFold(a, b)).toBe(true);
+  expect(sameFold(a, planFold(msgs, null, () => true).byKey.get("a:1"))).toBe(false);
+});

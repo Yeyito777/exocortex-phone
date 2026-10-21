@@ -21,6 +21,11 @@ function setFor(convId: string): Signal<ReadonlySet<string>> {
   return s;
 }
 
+/** The conversation's toggled keys, for code that plans many rows from them at once. */
+export function disclosureSet(convId: string): Signal<ReadonlySet<string>> {
+  return setFor(convId);
+}
+
 /** Whether `key` is toggled away from its default (`defaultOpen`). */
 export function isExpanded(convId: string, key: string, defaultOpen: boolean): boolean {
   const toggled = setFor(convId).value.has(key);

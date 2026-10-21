@@ -12,6 +12,8 @@ export interface Settings {
   expandThinking: boolean;
   /** Expand tool calls by default. */
   expandTools: boolean;
+  /** Show every turn's work and every notification instead of folding them (TUI Ctrl+O). */
+  showTurnWork: boolean;
   haptics: boolean;
   /** Post a notification when a chat finishes while not on screen (opt-in: enabling asks for permission). */
   notifyOnComplete: boolean;
@@ -27,6 +29,7 @@ export const DEFAULT_SETTINGS: Settings = {
   theme: DEFAULT_THEME,
   expandThinking: false,
   expandTools: false,
+  showTurnWork: false,
   haptics: true,
   notifyOnComplete: false,
   hideSensitiveInfo: false,

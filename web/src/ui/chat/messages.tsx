@@ -1,6 +1,6 @@
 /** Message rows: user bubble, assistant blocks + metadata line, system notices, queued shadows. */
 import { memo } from "preact/compat";
-import type { Block, MessageMetadata, ToolResultBlock, ImageRef, UserMessageAutomation } from "../../daemon/types";
+import type { Block, MessageMetadata, ToolResultBlock, ImageRef } from "../../daemon/types";
 import { LEGACY_CALL_STATUS_KIND, MODEL_ONLY_NOTICE_KINDS, CONTEXT_COMPACTION_FINISHED_KIND } from "../../daemon/types";
 import type { AssistantMsg, InstructionsMsg, Msg, PendingAI, SystemMsg, UserMsg } from "../../state/transcript/model";
 import type { TranscriptStore } from "../../state/transcripts";
@@ -17,6 +17,7 @@ import { metadataLabel, metadataParts, metadataText } from "./metadata";
 import { openMessageActions, registerMessageAction, type MessageActionContext } from "./message-actions";
 import { msgPlainText } from "./plaintext";
 import { useSecondTick } from "../time";
+import { AUTOMATION_LABELS, notificationLabel, notificationPreview, ownerRelay, type AssistantFold, type LiveFold } from "./fold";
 import { userMessageActions } from "../turns/RewindSheet";
 
 /** Assistant messages show at most this many blocks before "Open all N blocks" (PAR-134). */
@@ -29,16 +30,7 @@ export function isHiddenMsg(m: Msg): boolean {
   return false;
 }
 
-export const AUTOMATION_LABELS: Record<UserMessageAutomation["kind"], string> = {
-  external_notification: "Notification",
-  background_task_completion: "Background completion",
-  chrono_wake: "Chrono",
-  chrono_hard_wake: "Chrono hard wake",
-  exo_send: "Exo delegation",
-  subagent_completion: "Subagent completion",
-  goal_continuation: "Goal continuation",
-  daemon_restart: "Daemon restart",
-};
+export { AUTOMATION_LABELS };
 
 function plainEnv(ctx: MessageActionContext) {
   return { tools: ctx.app.daemon.tools.peek(), styles: ctx.app.daemon.externalStyles.peek(), outputs: ctx.store.toolOutputs.peek(), withOutputs: true };
@@ -52,12 +44,15 @@ registerMessageAction({
   run: (m, ctx) => { openReader({ title: m.kind === "assistant" ? "Response" : m.kind === "user" ? "Message" : "System notice", text: msgPlainText(m, plainEnv(ctx)) }); },
 });
 
-export const MessageRow = memo(function MessageRow({ msg, store, meta, live }: { msg: Msg; store: TranscriptStore; meta: MessageMetadata | null; live?: boolean }) {
+export const MessageRow = memo(function MessageRow({ msg, store, meta, live, fold }: { msg: Msg; store: TranscriptStore; meta: MessageMetadata | null; live?: boolean; fold?: AssistantFold | LiveFold | null }) {
   switch (msg.kind) {
-    case "user":
-      return msg.metadata?.system ? <SystemRow msg={{ kind: "system", key: msg.key, text: msg.text }} store={store} /> : <UserRow msg={msg} store={store} />;
+    case "user": {
+      if (msg.metadata?.system) return <SystemRow msg={{ kind: "system", key: msg.key, text: msg.text }} store={store} />;
+      const label = notificationLabel(msg);
+      return label ? <NotificationRow msg={msg} store={store} label={label} /> : <UserRow msg={msg} store={store} />;
+    }
     case "assistant":
-      return <AssistantRow msg={msg} store={store} meta={meta} {...(live ? { live } : {})} />;
+      return <AssistantRow msg={msg} store={store} meta={meta} fold={fold ?? null} {...(live ? { live } : {})} />;
     case "system":
       return <SystemRow msg={msg} store={store} />;
     case "instructions":
@@ -82,8 +77,10 @@ function shouldIgnoreTap(e: MouseEvent): boolean {
 
 function UserRow({ msg, store }: { msg: UserMsg; store: TranscriptStore }) {
   const app = useApp();
-  const parts = splitUserText(msg.text);
-  const automated = !!msg.automation;
+  // The owner's own relayed Discord/WhatsApp message reads as theirs.
+  const relay = ownerRelay(msg);
+  const parts = splitUserText(relay?.text ?? msg.text);
+  const automated = !!msg.automation && !relay;
   const ctx = { app, store, convId: store.convId };
   const images = msg.images ?? [];
   const viewable = images.filter((i) => i.base64 || i.imageId);
@@ -98,7 +95,50 @@ function UserRow({ msg, store }: { msg: UserMsg; store: TranscriptStore }) {
       {viewable.length > 0 && <ImageStrip images={viewable} convId={store.convId} square />}
       {images.length > viewable.length && <div class="image-count meta">{images.length - viewable.length} image attachment{images.length - viewable.length === 1 ? "" : "s"}</div>}
       {automated && <div class="automation-label meta">⚙ {AUTOMATION_LABELS[msg.automation!.kind] ?? msg.automation!.kind}</div>}
+      {relay && <div class="automation-label meta">via {relay.source}</div>}
     </div>
+  );
+}
+
+/**
+ * A notification (subagent completion, wake, message from another conversation…)
+ * is never drawn as the user's bubble: on the assistant's side, one tappable
+ * line when folded, its full text behind a muted rail when open.
+ */
+function NotificationRow({ msg, store, label }: { msg: UserMsg; store: TranscriptStore; label: string }) {
+  const app = useApp();
+  const showAll = app.settings.value.value.showTurnWork;
+  const open = showAll || isExpanded(store.convId, msg.key, false);
+  const ctx = { app, store, convId: store.convId };
+  const images = (msg.images ?? []).filter((i) => i.base64 || i.imageId);
+  return (
+    <div class={`row-notification${open ? " open" : ""}`} data-key={msg.key}>
+      <button class="notif-head" aria-expanded={open} disabled={showAll}
+        aria-label={open ? `Notification, ${label}` : `Notification, ${label}: ${notificationPreview(msg.text).slice(0, 200)}`}
+        onClick={() => { app.haptic("selection"); toggleExpanded(store.convId, msg.key); }}>
+        {!showAll && <span class="disc-chevron"><IconChevronRight /></span>}
+        <span class="eyebrow notif-label">{label}</span>
+        {!open && <span class="disc-preview">{notificationPreview(msg.text)}</span>}
+      </button>
+      {open && <div class="notif-body selectable" onClick={(e) => onMessageTap(e, msg, ctx)}>{msg.text}</div>}
+      {open && images.length > 0 && <ImageStrip images={images} convId={store.convId} square />}
+    </div>
+  );
+}
+
+/** "5 tool calls, 1 message" above a turn's final reply; the live turn's says it is working. */
+function TurnFoldRow({ fold, store, working }: { fold: AssistantFold | LiveFold; store: TranscriptStore; working: boolean }) {
+  const app = useApp();
+  const label = fold.summary ?? "";
+  return (
+    <button class={`turn-fold${fold.open ? " open" : ""}${working ? " working-row" : ""}`} aria-expanded={fold.open}
+      aria-label={`${working ? "Working" : "Folded work"}${label ? `, ${label}` : ""}, ${fold.open ? "shown" : "hidden"}`}
+      onClick={() => { app.haptic("selection"); toggleExpanded(store.convId, fold.turn); }}>
+      {working && <span class="spinner mini" />}
+      {working && <span class="eyebrow shimmer">Working</span>}
+      {label && <span class="disc-chevron"><IconChevronRight /></span>}
+      {label && <span class="eyebrow turn-fold-label">{label}</span>}
+    </button>
   );
 }
 
@@ -203,10 +243,11 @@ function displayBlocks(blocks: readonly Block[]): { block: Block; index: number 
  * Assistant message. The live tail renders through this same component (with
  * `live`), so completion updates the row in place instead of remounting it.
  */
-function AssistantRow({ msg, store, meta, live = false }: { msg: AssistantMsg; store: TranscriptStore; meta: MessageMetadata | null; live?: boolean }) {
+function AssistantRow({ msg, store, meta, fold, live = false }: { msg: AssistantMsg; store: TranscriptStore; meta: MessageMetadata | null; fold: AssistantFold | LiveFold | null; live?: boolean }) {
   const app = useApp();
   const { results, calls, images } = collectResults(msg.blocks);
-  const all = displayBlocks(msg.blocks);
+  const hidden = fold?.hidden;
+  const all = displayBlocks(msg.blocks).filter(({ index }) => !hidden?.has(index));
   // The end of a long turn is what matters: show its last 128 blocks, the rest in the reader.
   const capped = all.length > MAX_BLOCKS_PER_MESSAGE;
   const blocks = capped ? all.slice(all.length - MAX_BLOCKS_PER_MESSAGE) : all;
@@ -214,6 +255,7 @@ function AssistantRow({ msg, store, meta, live = false }: { msg: AssistantMsg; s
   const base = msg.blockStart ?? 0;
   const s = live ? store.state.value! : null;
   const visible = all.some(({ block: b }) => (b.type !== "text" && b.type !== "thinking") || b.text.trim());
+  const status = s ? !!(s.retry || s.compactionStartedAt || s.connectionWait) : false;
   const ctx: MessageActionContext = { app, store, convId: store.convId };
   return (
     <div class={`row-assistant${live ? " live" : ""}${msg.suspended ? " suspended" : ""}`} data-key={msg.key}>
@@ -222,12 +264,13 @@ function AssistantRow({ msg, store, meta, live = false }: { msg: AssistantMsg; s
           {MAX_BLOCKS_PER_MESSAGE}-block preview · Open all {all.length} blocks
         </button>
       )}
+      {fold && (live ? !status : !!fold.summary) && <TurnFoldRow fold={fold} store={store} working={live} />}
       {blocks.map(({ block, index }, i) => {
         const bctx: BlockContext = { app, store, convId: store.convId, key: `${msg.key}/${base + index}`, live, growing: live && first + i === all.length - 1, results, calls };
         return <BlockView key={base + index} block={block} ctx={bctx} />;
       })}
       {images.length > 0 && <ImageStrip images={images} convId={store.convId} />}
-      {s && !visible && !s.retry && !s.compactionStartedAt && !s.connectionWait && <div class="working shimmer eyebrow">Working</div>}
+      {s && !fold && !visible && !status && <div class="working shimmer eyebrow">Working</div>}
       {live && <LiveStatus store={store} />}
       {meta && <MetaLine meta={meta} live={live} onTap={() => openMessageActions(msg, ctx)} />}
     </div>

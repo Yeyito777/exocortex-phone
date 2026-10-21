@@ -70,6 +70,7 @@ function Appearance() {
       </div>
       <Toggle label="Expand thinking" detail="Show reasoning open by default" k="expandThinking" />
       <Toggle label="Expand tool calls" detail="Show tool output open by default" k="expandTools" />
+      <Toggle label="Show all work" detail="Every turn's tool calls and every notification, not just the replies" k="showTurnWork" />
       <Toggle label="Haptics" k="haptics" />
     </>
   );
