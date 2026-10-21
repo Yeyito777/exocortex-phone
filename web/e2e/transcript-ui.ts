@@ -23,6 +23,7 @@ function assert(c: unknown, m: string): asserts c { if (!c) throw new Error(m); 
 
 const s = await openPhone("bridge=fake&safe=47,34&debug");
 const p: Page = s.page;
+if (process.env.EXO_E2E_FOLDED) await p.addInitScript(() => { (window as any).__exoFolded = true; });
 await p.waitForFunction(() => !!(window as any).__exoApp, null, { timeout: 15000 });
 await p.evaluate(() => {
   const app = (window as any).__exoApp;
@@ -31,6 +32,9 @@ await p.evaluate(() => {
     ["exo", { name: "exo", label: "Exocortex", color: "#1d9bf0" }],
   ]);
   app.daemon.externalStyles.value = [{ cmd: "gmail", label: "Gmail", color: "#4ddbb7" }];
+  // Every block kind and the scroll mechanics are checked with turns unfolded;
+  // folding has its own suite (e2e/turn-fold.ts). EXO_E2E_FOLDED=1 runs these folded.
+  app.settings.update({ showTurnWork: !(window as any).__exoFolded });
 });
 
 /** Show a conversation from the given entries (no daemon round trip). */
@@ -82,7 +86,8 @@ await check("every block and message kind renders (TUI tool titles/colours, syst
       labels,
       instructions: q(".instr-label").map((e) => e.textContent).join(),
       file: q(".file-name").map((e) => e.textContent).join(), truncated: q(".file-size .warning-text").length,
-      automation: q(".automation-label").map((e) => e.textContent).join(),
+      // Notifications render on the assistant's side under their label (PAR-402).
+      automation: q(".row-notification .notif-label").map((e) => e.textContent).join(),
       divider: q(".row-divider").map((e) => e.textContent).join(),
       notices: q(".row-system").length, hidden: q(".row-hidden").length,
       metas: q(".meta-line").map((e) => e.textContent),
@@ -98,7 +103,7 @@ await check("every block and message kind renders (TUI tool titles/colours, syst
   assert(r.labels.some((l) => l.startsWith("Exocortex@rgb(29, 155, 240)")), "exo label");
   assert(r.instructions === "System Instructions", r.instructions);
   assert(r.file === "Quarterly report.pdf" && r.truncated === 1, `file chip ${r.file}`);
-  assert(r.automation === "⚙ Chrono", r.automation);
+  assert(r.automation === "Chrono", r.automation);
   assert(r.divider === "Compaction finished", r.divider);
   assert(r.hidden === 1 && r.notices === 2, `notices ${r.notices}, hidden ${r.hidden}`);
   assert(r.metas.length === 2 && /^Opus-5\.5 \| \d+\.\d tok\/s \| \d+s$/.test(r.metas[0]!.trim()), `meta: ${r.metas.join(" / ")}`);
