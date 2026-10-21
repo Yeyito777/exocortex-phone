@@ -88,9 +88,19 @@ interface Row {
 function buildRows(messages: readonly Msg[], tail: readonly Msg[], pendingFollows: boolean, folds: ReadonlyMap<string, AssistantFold> | null, runs: ReadonlyMap<string, RunFold>, merged: ReadonlyMap<string, MergedFold>, gutter: ReadonlyMap<string, GutterEntry>, isOpen: (key: string) => boolean): Row[] {
   const all = tail.length ? [...messages, ...tail] : messages;
   const metas = footerMetadata(all, pendingFollows && !tail.length);
+  // Folded work that shows nothing (a turn a notice split, its first part all folded) leaves no lone footer.
+  const shows = (m: Msg) => {
+    if (m.kind !== "assistant") return true;
+    const f = folds?.get(m.key);
+    return !f?.hidden || !!f.summary || m.blocks.some((_, bi) => !f.hidden!.has(bi));
+  };
+  const footerShows = (i: number) => {
+    for (let j = i; j >= 0 && all[j]!.kind === "assistant"; j--) if (shows(all[j]!)) return true;
+    return false;
+  };
   return all.map((msg, i) => ({
     msg,
-    meta: metas.get(i) ?? null,
+    meta: metas.has(i) && (!folds || footerShows(i)) ? metas.get(i)! : null,
     fold: folds?.get(msg.key) ?? null,
     folded: !!folds && msg.kind === "user" && !msg.metadata?.system && !isOpen(msg.key) && notificationLabel(msg) !== null,
     run: runs.get(msg.key) ?? null,

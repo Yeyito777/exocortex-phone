@@ -219,6 +219,16 @@ assert(await count(".turn-fold.open") === 0 && await count(".row-notification") 
 await p.evaluate(() => (window as any).__exoApp.settings.update({ foldStyle: "gutter" }));
 await p.waitForTimeout(300);
 
+// 4e. A turn a notice split (a daemon restart mid-turn): its folded first part leaves no lone footer.
+await show("split", [
+  user("start"), ai([], "ok"),
+  user("[notification] Subagent completed: exo:1 Task: x", { kind: "subagent_completion" }),
+  { ...ai([["ssh zurich uptime", "up"]], ""), blocks: [{ type: "tool_call", toolCallId: "s1", toolName: "bash", input: { command: "ssh zurich uptime" }, summary: "ssh zurich uptime" }, { type: "tool_result", toolCallId: "s1", toolName: "bash", output: "up", isError: false }] },
+  { type: "system", text: "✗ Daemon restarted", metadata: { startedAt: t + 1, endedAt: t + 1, model: "", tokens: 0, system: true } },
+  ai([["ssh zurich df", "ok"]], "All healthy."),
+]);
+assert(await count(".meta-line") === 2, `no lone footer before the notice (${await count(".meta-line")} footers)`);
+
 // 5. The live turn: only the newest command, under a working row.
 await show("live", [user("Run ls, sleep 20, uname -a and sleep 40, one per tool call, then say done.")]);
 await p.evaluate(() => {
