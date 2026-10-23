@@ -2,7 +2,7 @@
 import { expect, test } from "bun:test";
 import type { Block } from "../src/daemon/types";
 import type { AssistantMsg, Msg, UserMsg } from "../src/state/transcript/model";
-import { notificationLabel, notificationPreview, planFold as planAny, sameFold, turnKey } from "../src/ui/chat/fold";
+import { notificationLabel, notificationPreview, planFold as planAny, sameFold, turnKey, type FoldStyle } from "../src/ui/chat/fold";
 
 // The earlier rows look (kept behind the hidden `foldStyle: "rows"` setting); gutter tests at the end.
 const planFold = (msgs: readonly Msg[], live: Block[] | null, isOpen: (key: string) => boolean) => planAny(msgs, live, isOpen, "rows");
@@ -205,4 +205,141 @@ test("the live turn: committed steps all fold; the newest committed one renders 
   const streaming = planAny(msgs, [{ type: "tool_call", toolCallId: "c3", toolName: "bash", input: {}, summary: "run c3" }], closed);
   expect(streaming.live!.revealed).toBeNull();
   expect(streaming.live!.hidden!.has(0)).toBe(false);
+});
+
+// ── A message delivered into the running turn (TUI c0ea731e, planHistory) ──
+
+import { emptyTranscript, type TranscriptState } from "../src/state/transcript/model";
+import { reduceTranscript, type TranscriptInput } from "../src/state/transcript/reducer";
+import type { Event } from "../src/daemon/types";
+
+const C = "c";
+const RUN = 1_000;
+const bash = (id: string, command: string) => ({ type: "tool_call", toolCallId: id, toolName: "bash", input: { command }, summary: command });
+const ok = (id: string) => ({ type: "tool_result", toolCallId: id, toolName: "bash", output: "ok", isError: false });
+
+/** A conversation streaming a run its prompt started at RUN. */
+function liveRun(provider: "anthropic" | "openai" = "anthropic") {
+  let state: TranscriptState = emptyTranscript(C);
+  const send = (event: object) => { state = reduceTranscript(state, { convId: C, ...event } as TranscriptInput); };
+  send({ type: "conversation_loaded", provider, model: "m", effort: "low", fastMode: false, entries: [], contextTokens: 1, toolOutputsIncluded: false, historyStartIndex: 0, historyTotalEntries: 0, hasOlderHistory: false });
+  send({ type: "local_send", text: "run the checks", startedAt: RUN, model: "m" });
+  send({ type: "streaming_started", provider, model: "m", startedAt: RUN, snapshotKind: "start" } as Event);
+  return { get state() { return state; }, send };
+}
+
+/** What the transcript shows: user text, visible blocks, then the live row: "Working · summary", its step, its open blocks. */
+function frame(state: TranscriptState, style: FoldStyle = "rows"): string[] {
+  const live = state.pending && !state.tail.length ? state.pending.blocks : null;
+  const plan = planAny(state.messages, live, closed, style, true, state.pending?.metadata.startedAt);
+  const label = (b: Block) => b.type === "tool_call" ? `bash ${b.summary}` : b.type === "text" ? b.text : null;
+  const rows: string[] = [];
+  for (const m of state.messages) {
+    if (m.kind === "user") {
+      if (plan.merged.get(m.key) && !plan.merged.get(m.key)!.open) continue;
+      rows.push(m.text);
+      continue;
+    }
+    if (m.kind !== "assistant") continue;
+    const fold = plan.byKey.get(m.key);
+    if (fold?.summary) rows.push(`[${fold.summary}]`);
+    m.blocks.forEach((b, i) => { if (!fold?.hidden?.has(i) && label(b)) rows.push(label(b)!); });
+  }
+  if (state.pending && plan.live) {
+    rows.push(`* Working${plan.live.summary ? ` · ${plan.live.summary}` : ""}`);
+    const rev = plan.live.revealed;
+    if (rev) rows.push(label(rev.msg.blocks[rev.block]!)!);
+    state.pending.blocks.forEach((b, i) => { if (!plan.live!.hidden?.has(i) && label(b)) rows.push(label(b)!); });
+  }
+  return rows;
+}
+
+const typed = (text: string, startedAt: number, queueId: string) => ({ type: "user_message", text, startedAt, queueId });
+
+test("an owner's next-turn message (Claude): the last command stays under Working until the next one starts, on every frame", () => {
+  const r = liveRun();
+  r.send(bash("t1", "uptime")); r.send(ok("t1"));
+  r.send(bash("t2", "df -h")); r.send(ok("t2"));
+  const working = ["* Working · 1 tool call", "bash df -h"];
+  expect(frame(r.state)).toEqual(["run the checks", ...working]);
+  r.send(typed("also check memory", 5_000, "q1"));
+  expect(frame(r.state)).toEqual(["run the checks", "also check memory", ...working]);
+  r.send({ type: "block_start", blockType: "thinking" });
+  r.send({ type: "thinking_chunk", text: "Memory next." });
+  expect(frame(r.state)).toEqual(["run the checks", "also check memory", ...working]);
+  r.send({ type: "tokens_update", tokens: 40 });
+  expect(frame(r.state)).toEqual(["run the checks", "also check memory", ...working]);
+  r.send(bash("t3", "free -m"));
+  expect(frame(r.state)).toEqual(["run the checks", "also check memory", "* Working · 2 tool calls", "bash free -m"]);
+  r.send(ok("t3"));
+  expect(frame(r.state)).toEqual(["run the checks", "also check memory", "* Working · 2 tool calls", "bash free -m"]);
+  r.send({ type: "text_chunk", text: "Memory is fine." });
+  expect(frame(r.state)).toEqual(["run the checks", "also check memory", "* Working · 3 tool calls", "Memory is fine."]);
+  r.send({ type: "message_complete", endedAt: 9_000, tokens: 40, blocks: [bash("t1", "uptime"), ok("t1"), bash("t2", "df -h"), ok("t2"), { type: "thinking", text: "Memory next." }, bash("t3", "free -m"), ok("t3"), { type: "text", text: "Memory is fine." }] });
+  r.send({ type: "streaming_stopped" });
+  // The turn ended: its work folds as usual, each turn on its own.
+  expect(frame(r.state)).toEqual(["run the checks", "[2 tool calls]", "also check memory", "[1 tool call]", "Memory is fine."]);
+});
+
+test("steering now (other providers): mid-thought the command stays; mid-text the text stays in view above the message", () => {
+  const thinking = liveRun("openai");
+  thinking.send(bash("t1", "uptime")); thinking.send(ok("t1"));
+  thinking.send({ type: "thinking_chunk", text: "Disk next." });
+  expect(frame(thinking.state)).toEqual(["run the checks", "* Working", "bash uptime"]);
+  thinking.send(typed("check memory instead", 5_000, "s1"));
+  expect(frame(thinking.state)).toEqual(["run the checks", "check memory instead", "* Working", "bash uptime"]);
+  thinking.send(bash("t2", "free -m"));
+  expect(frame(thinking.state)).toEqual(["run the checks", "check memory instead", "* Working · 1 tool call", "bash free -m"]);
+
+  const text = liveRun("openai");
+  text.send(bash("t1", "uptime")); text.send(ok("t1"));
+  text.send({ type: "text_chunk", text: "Now checking disk" });
+  expect(frame(text.state)).toEqual(["run the checks", "* Working · 1 tool call", "Now checking disk"]);
+  // The text before the message is a reply, already in view: it is not repeated under Working.
+  text.send(typed("check memory instead", 5_000, "s2"));
+  expect(frame(text.state)).toEqual(["run the checks", "Now checking disk", "check memory instead", "* Working · 1 tool call"]);
+});
+
+test("a notification delivered mid-turn: no row of its own, its label leads the Working row, the command stays", () => {
+  const r = liveRun();
+  r.send(bash("t1", "git push")); r.send(ok("t1"));
+  r.send({ type: "user_message", text: "[notification] Subagent completed: exo:1", startedAt: 5_000, queueId: "n1", automation: { kind: "subagent_completion" } });
+  expect(frame(r.state)).toEqual(["run the checks", "* Working · Subagent completion", "bash git push"]);
+  r.send(typed("and the tags", 6_000, "q1"));
+  expect(frame(r.state)).toEqual(["run the checks", "and the tags", "* Working · Subagent completion", "bash git push"]);
+  r.send(bash("t2", "git push --tags"));
+  expect(frame(r.state)).toEqual(["run the checks", "and the tags", "* Working · Subagent completion · 1 tool call", "bash git push --tags"]);
+});
+
+test("a client joining after the message went in shows the same rows", () => {
+  const msgs: Msg[] = [
+    { kind: "user", key: "u:1", text: "run the checks", metadata: { startedAt: RUN, endedAt: RUN, model: "m", tokens: 0 } },
+    ai("a:1", [...call("t1"), ...call("t2")]),
+    { kind: "user", key: "u:2", text: "also check memory", metadata: { startedAt: 5_000, endedAt: 5_000, model: "m", tokens: 0, queueEntryId: "q1" } },
+  ];
+  const plan = planAny(msgs, [], closed, "rows", true, RUN);
+  expect(plan.live!.summary).toBe("1 tool call");
+  expect(plan.live!.revealed).toEqual({ msg: msgs[1] as AssistantMsg, block: 2 });
+  expect(plan.byKey.get("a:1")!.summary).toBeNull();
+});
+
+test("a message-end handoff starts a new run: the last turn's command does not carry over", () => {
+  const msgs: Msg[] = [
+    { kind: "user", key: "u:1", text: "run the checks", metadata: { startedAt: RUN, endedAt: RUN, model: "m", tokens: 0 } },
+    ai("a:1", [...call("t1")]),
+    notice("s:1", "✗ Interrupted"),
+    { kind: "user", key: "u:2", text: "next one", metadata: { startedAt: 5_000, endedAt: 5_000, model: "m", tokens: 0, queueEntryId: "m1" } },
+  ];
+  // The handoff's run carries its own start (5_000), so the prompt is not "delivered into" it.
+  const plan = planAny(msgs, [], closed, "rows", true, 5_000);
+  expect(plan.live).toMatchObject({ summary: null, revealed: null });
+  expect(plan.byKey.get("a:1")!.summary).toBe("1 tool call");
+});
+
+test("a notification delivered after a typed message: the command still stays under Working", () => {
+  const r = liveRun();
+  r.send(bash("t1", "uptime")); r.send(ok("t1"));
+  r.send(typed("also check memory", 5_000, "q1"));
+  r.send({ type: "user_message", text: "[notification] Subagent completed: exo:1", startedAt: 6_000, queueId: "n1", automation: { kind: "subagent_completion" } });
+  expect(frame(r.state)).toEqual(["run the checks", "also check memory", "* Working · Subagent completion", "bash uptime"]);
 });

@@ -188,8 +188,10 @@ export function isNotice(m: Msg): boolean {
 /**
  * Plan every assistant row of `msgs` (plus the live tail's blocks when a turn
  * is streaming). Pure; `isOpen(turnKey)` reads the disclosure store.
+ * `runStartedAt` is the live run's start (the pending message's `startedAt`):
+ * messages delivered into the run don't start a new turn for the working row.
  */
-export function planFold(msgs: readonly Msg[], liveBlocks: readonly Block[] | null, isOpen: (turn: string) => boolean, style: FoldStyle = "gutter", marks = true): FoldPlan {
+export function planFold(msgs: readonly Msg[], liveBlocks: readonly Block[] | null, isOpen: (turn: string) => boolean, style: FoldStyle = "gutter", marks = true, runStartedAt?: number): FoldPlan {
   const byKey = new Map<string, AssistantFold>();
   const merged = new Map<string, MergedFold>();
   let live: LiveFold | null = null;
@@ -199,6 +201,7 @@ export function planFold(msgs: readonly Msg[], liveBlocks: readonly Block[] | nu
   // (the next message is another prompt): they join the next turn's work row.
   let orphanStart = -1;
   const orphans: string[] = [];
+  const hiddenBy = new Map<AssistantMsg, Set<number>>();
   for (let i = 0; i <= msgs.length; i++) {
     if (i < msgs.length && (i === 0 || msgs[i]!.kind !== "user")) continue;
     const inProgress = i === msgs.length && liveBlocks !== null;
@@ -216,11 +219,22 @@ export function planFold(msgs: readonly Msg[], liveBlocks: readonly Block[] | nu
       const assistants: { msg: AssistantMsg }[] = [];
       for (let j = start; j < i; j++) if (msgs[j]!.kind === "assistant") assistants.push({ msg: msgs[j] as AssistantMsg });
       const liveLatest = inProgress ? latestStep(liveBlocks!) : -1;
+      // Earlier turns of the same run, before messages delivered into it (TUI: liveRunStart).
+      const runFrom = inProgress ? liveRunStart(msgs, start, runStartedAt) : start;
+      const runBefore: AssistantMsg[] = [];
+      for (let j = runFrom; j < start; j++) if (msgs[j]!.kind === "assistant") runBefore.push(msgs[j] as AssistantMsg);
       let reveal: { msg: AssistantMsg; block: number } | null = null;
       if (inProgress && liveLatest < 0) {
         for (let j = assistants.length - 1; j >= 0 && !reveal; j--) {
           const b = latestStep(assistants[j]!.msg.blocks);
           if (b >= 0) reveal = { msg: assistants[j]!.msg, block: b };
+        }
+        // From before a delivered message only a command stays: text there is a reply, already in view.
+        for (let j = runBefore.length - 1; j >= 0 && !reveal; j--) {
+          const b = latestStep(runBefore[j]!.blocks);
+          if (b < 0) continue;
+          if (runBefore[j]!.blocks[b]!.type === "tool_call" && !byKey.get(runBefore[j]!.key)?.open) reveal = { msg: runBefore[j]!, block: b };
+          break;
         }
       }
       // The final reply is the text after the last tool block.
@@ -246,7 +260,19 @@ export function planFold(msgs: readonly Msg[], liveBlocks: readonly Block[] | nu
         });
         if (!host && hidden.size) host = msg;
         hiddenOf.set(msg, hidden);
+        hiddenBy.set(msg, hidden);
       });
+      // The whole run's folded work counts: a message delivered into it does not reset the count.
+      for (const msg of runBefore) {
+        msg.blocks.forEach((b, bi) => {
+          if (!hiddenBy.get(msg)?.has(bi) || (reveal?.msg === msg && reveal.block === bi)) return;
+          if (b.type === "tool_call") toolCalls++;
+          else if (hasText(b)) texts++;
+        });
+        // Their count moved to the working row.
+        const earlier = byKey.get(msg.key);
+        if (earlier?.summary && !earlier.open) byKey.set(msg.key, { ...earlier, summary: null });
+      }
       let liveHidden: Set<number> | null = null;
       if (inProgress) {
         liveHidden = new Set();
@@ -293,6 +319,25 @@ export function planFold(msgs: readonly Msg[], liveBlocks: readonly Block[] | nu
   if (style === "rows") return { byKey, live, merged, runs: planRuns(msgs, finished, byKey, isOpen), gutter: new Map() };
   const liveFrom = liveBlocks === null ? msgs.length : liveTurnStart(msgs);
   return { byKey, live, merged, runs: new Map(), gutter: planGutter(msgs, liveFrom, byKey, merged, isOpen, marks) };
+}
+
+/**
+ * A message delivered into the running turn (a next-turn or steering prompt, a
+ * notification): queued, and stamped after the run started. A prompt that
+ * started its own run (a message-end handoff) carries the run's start.
+ */
+function deliveredMidRun(m: Msg, runStartedAt: number | undefined): boolean {
+  return m.kind === "user" && runStartedAt !== undefined && !!m.metadata?.queueEntryId && (m.metadata.startedAt ?? 0) > runStartedAt;
+}
+
+/** Where the running turn's work starts: its live turn, reaching back past messages delivered into it. */
+function liveRunStart(msgs: readonly Msg[], liveStart: number, runStartedAt: number | undefined): number {
+  let at = liveStart;
+  while (at > 0 && deliveredMidRun(msgs[at]!, runStartedAt)) {
+    at--;
+    while (at > 0 && msgs[at]!.kind !== "user") at--;
+  }
+  return at;
 }
 
 function liveTurnStart(msgs: readonly Msg[]): number {
