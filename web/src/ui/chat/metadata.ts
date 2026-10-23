@@ -2,7 +2,11 @@
  * Assistant response metadata (PAR-116–119), following tui/src/metadata.ts and
  * the segment aggregation of tui/src/conversation.ts:
  *
- *   MODEL | N.N tok/s | DURATION [| N TOKENS]
+ *   MODEL | N.N tok/s | DURATION [| N TOKENS] [| FINISH TIME]
+ *
+ * The finish time (TUI `formatFinishTime`, 12-hour clock) is `endedAt` in the
+ * phone's local zone; it is absent while the message is live and for messages
+ * that carry no `endedAt`.
  *
  * One footer closes each run of consecutive assistant messages; its values
  * aggregate the assistant messages back to the last real user message (or a
@@ -78,14 +82,61 @@ export function footerMetadata(msgs: readonly Msg[], pendingFollows: boolean): M
   return out;
 }
 
+const MONTHS = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
+
+interface ClockParts { year: number; month: number; day: number; hour: number; minute: number }
+
+const clockFormatters = new Map<string, Intl.DateTimeFormat>();
+
+/** Wall-clock fields of an instant in `timeZone` (default: the phone's zone). */
+function clockParts(ms: number, timeZone?: string): ClockParts {
+  const key = timeZone ?? "";
+  let formatter = clockFormatters.get(key);
+  if (!formatter) {
+    formatter = new Intl.DateTimeFormat("en-US", {
+      timeZone, hourCycle: "h23", year: "numeric", month: "numeric", day: "numeric", hour: "numeric", minute: "numeric",
+    });
+    clockFormatters.set(key, formatter);
+  }
+  const parts: Record<string, number> = {};
+  for (const part of formatter.formatToParts(ms)) if (part.type !== "literal") parts[part.type] = Number(part.value);
+  return { year: parts.year!, month: parts.month!, day: parts.day!, hour: parts.hour! % 24, minute: parts.minute! };
+}
+
+/** Local calendar day of `ms`; changes exactly when the "today"/"yesterday" labels change. */
+export function localDayKey(ms: number, timeZone?: string): string {
+  const { year, month, day } = clockParts(ms, timeZone);
+  return `${year}-${month}-${day}`;
+}
+
+/**
+ * When the AI finished, in the viewer's zone on a 12-hour clock (TUI `formatFinishTime`):
+ * `2:03pm` today, `yesterday 10:41pm`, `Oct 19 9:12am`, `Oct 19 2025 9:12am` in another year.
+ * Null for a missing/invalid timestamp.
+ */
+export function formatFinishTime(endedAt: number | null | undefined, now: number, timeZone?: string): string | null {
+  if (typeof endedAt !== "number" || !Number.isFinite(endedAt)) return null;
+  const then = clockParts(endedAt, timeZone);
+  const current = clockParts(now, timeZone);
+  const time = `${then.hour % 12 || 12}:${String(then.minute).padStart(2, "0")}${then.hour < 12 ? "am" : "pm"}`;
+  const dayDiff = Math.round((Date.UTC(current.year, current.month - 1, current.day)
+    - Date.UTC(then.year, then.month - 1, then.day)) / 86_400_000);
+  if (dayDiff === 0) return time;
+  if (dayDiff === 1) return `yesterday ${time}`;
+  const year = then.year === current.year ? "" : ` ${then.year}`;
+  return `${MONTHS[then.month - 1]} ${then.day}${year} ${time}`;
+}
+
 export interface MetadataParts {
   model: string;
   rate: string;
   duration: string;
   tokens: string | null;
+  /** Finish time as displayed ("2:03pm"); null while live or without `endedAt`. */
+  finished: string | null;
 }
 
-export function metadataParts(meta: MessageMetadata, opts: { now: number; active?: boolean; showTokens?: boolean }): MetadataParts {
+export function metadataParts(meta: MessageMetadata, opts: { now: number; active?: boolean; showTokens?: boolean; showFinish?: boolean; timeZone?: string }): MetadataParts {
   const end = opts.active ? opts.now : meta.endedAt ?? opts.now;
   const tp = meta.generationThroughput;
   const measured = generationTokensPerSecond(tp?.model === meta.model ? tp : undefined);
@@ -96,16 +147,25 @@ export function metadataParts(meta: MessageMetadata, opts: { now: number; active
     rate: rate === null ? "—" : rate.toFixed(1),
     duration: formatDuration(end - (meta.workTimerStartedAt ?? meta.startedAt)),
     tokens: opts.showTokens ? formatTokenCount(meta.tokens) : null,
+    finished: opts.active || opts.showFinish === false ? null : formatFinishTime(meta.endedAt, opts.now, opts.timeZone),
   };
 }
 
 export function metadataText(p: MetadataParts): string {
-  return [p.model, `${p.rate} tok/s`, p.duration, ...(p.tokens !== null ? [`${p.tokens} tokens`] : [])].join(" | ");
+  return [p.model, `${p.rate} tok/s`, p.duration, ...(p.tokens !== null ? [`${p.tokens} tokens`] : []), ...(p.finished !== null ? [p.finished] : [])].join(" | ");
+}
+
+/** "2:03pm" → "finished at 2:03 PM"; "yesterday 10:41pm" → "finished yesterday at 10:41 PM"; "Oct 19 9:12am" → "finished Oct 19 at 9:12 AM". */
+function finishedLabel(finished: string): string {
+  const split = finished.lastIndexOf(" ") + 1;
+  const date = finished.slice(0, split).trim();
+  const time = finished.slice(split).replace(/(am|pm)$/, (m) => ` ${m.toUpperCase()}`);
+  return date ? `finished ${date} at ${time}` : `finished at ${time}`;
 }
 
 /** VoiceOver reads every value, comma-separated. */
 export function metadataLabel(p: MetadataParts): string {
-  return [`Model ${p.model}`, p.rate === "—" ? "throughput unknown" : `${p.rate} tokens per second`, `duration ${p.duration}`, ...(p.tokens !== null ? [`${p.tokens} tokens`] : [])].join(", ");
+  return [`Model ${p.model}`, p.rate === "—" ? "throughput unknown" : `${p.rate} tokens per second`, `duration ${p.duration}`, ...(p.tokens !== null ? [`${p.tokens} tokens`] : []), ...(p.finished !== null ? [finishedLabel(p.finished)] : [])].join(", ");
 }
 
 function formatTokenCount(tokens: number): string {

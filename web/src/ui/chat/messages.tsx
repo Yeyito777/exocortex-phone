@@ -17,7 +17,7 @@ import { Markdown } from "./Markdown";
 import { metadataLabel, metadataParts, metadataText } from "./metadata";
 import { openMessageActions, registerMessageAction, type MessageActionContext } from "./message-actions";
 import { msgPlainText } from "./plaintext";
-import { useSecondTick } from "../time";
+import { useLocalDay, useSecondTick } from "../time";
 import { AUTOMATION_LABELS, notificationLabel, notificationPreview, ownerRelay, type AssistantFold, type GutterEntry, type MergedFold, type LiveFold, type RunFold } from "./fold";
 import { userMessageActions } from "../turns/RewindSheet";
 
@@ -379,11 +379,13 @@ function LiveStatus({ store }: { store: TranscriptStore }) {
 export function MetaLine({ meta, live, onTap }: { meta: MessageMetadata; live: boolean; onTap?: () => void }) {
   const app = useApp();
   const now = useSecondTick(live);
-  const parts = metadataParts(meta, { now, showTokens: app.settings.value.value.showTokenCounts });
+  useLocalDay(); // "today"/"yesterday" in the finish time roll over at local midnight
+  const parts = metadataParts(meta, { now, showFinish: !live, showTokens: app.settings.value.value.showTokenCounts });
   return (
     <button class={`meta-line${live ? " live" : ""}`} aria-label={metadataLabel(parts)} aria-description="Double tap for message actions" title={metadataText(parts)} onClick={onTap}>
       <span class="meta-model">{parts.model}</span>
       <span class="meta-rest">{` | ${parts.rate} tok/s | ${parts.duration}${parts.tokens !== null ? ` | ${parts.tokens} tokens` : ""}`}</span>
+      {parts.finished !== null && <span class="meta-when">{` | ${parts.finished}`}</span>}
     </button>
   );
 }
