@@ -14,7 +14,7 @@ import { isExpanded, toggleExpanded } from "./expansion";
 import { transcriptControl } from "./control";
 import { formatBytes, splitUserText } from "./fileenvelope";
 import { Markdown } from "./Markdown";
-import { metadataLabel, metadataParts, metadataText } from "./metadata";
+import { finishedSeparator, metadataLabel, metadataParts, metadataText } from "./metadata";
 import { openMessageActions, registerMessageAction, type MessageActionContext } from "./message-actions";
 import { msgPlainText } from "./plaintext";
 import { useLocalDay, useSecondTick } from "../time";
@@ -384,8 +384,9 @@ export function MetaLine({ meta, live, onTap }: { meta: MessageMetadata; live: b
   return (
     <button class={`meta-line${live ? " live" : ""}`} aria-label={metadataLabel(parts)} aria-description="Double tap for message actions" title={metadataText(parts)} onClick={onTap}>
       <span class="meta-model">{parts.model}</span>
-      <span class="meta-rest">{` | ${parts.rate} tok/s | ${parts.duration}${parts.tokens !== null ? ` | ${parts.tokens} tokens` : ""}`}</span>
-      {parts.finished !== null && <span class="meta-when">{` | ${parts.finished}`}</span>}
+      <span class="meta-rest">{` | ${parts.rate} tok/s${parts.duration !== "" ? ` | ${parts.duration}` : ""}`}</span>
+      {parts.finished !== null && <span class="meta-when">{`${finishedSeparator(parts)}${parts.finished}`}</span>}
+      {parts.tokens !== null && <span class="meta-rest">{` | ${parts.tokens} tokens`}</span>}
     </button>
   );
 }
