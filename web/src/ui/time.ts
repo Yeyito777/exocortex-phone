@@ -11,8 +11,9 @@
  * `useSecondTick` for live clocks (elapsed turn time, retry countdowns),
  * `useMinuteTick` for relative times. No view runs its own interval.
  */
-import { signal, type Signal } from "@preact/signals";
+import { computed, signal, type Signal } from "@preact/signals";
 import { useEffect, useState } from "preact/hooks";
+import { localDayKey } from "./chat/metadata";
 
 const UNITS: [Intl.RelativeTimeFormatUnit, number][] = [
   ["year", 365 * 86_400_000],
@@ -87,4 +88,16 @@ export function refreshClocks(): void {
   const t = Date.now();
   seconds.now.value = t;
   minutes.now.value = t;
+}
+
+const localDay = computed(() => localDayKey(minutes.now.value));
+
+/**
+ * The phone's local calendar day. Components reading it re-render only when the
+ * day changes (the minute clock runs while they are mounted, and `refreshClocks`
+ * catches up after the app was suspended), not every minute.
+ */
+export function useLocalDay(): string {
+  useEffect(() => subscribe(minutes), []);
+  return localDay.value;
 }

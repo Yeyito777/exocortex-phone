@@ -126,6 +126,8 @@
 }
 .meta-model { flex: 0 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; }
 .meta-rest { flex: none; white-space: pre; }
+/* Finish time: the model name gives way first; this only clips on screens too narrow for the rest. */
+.meta-when { flex: 0 0.001 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: pre; }
 .meta-line:active { color: var(--text); }
 .row-assistant.suspended .meta-line { color: var(--warning); }
 .working, .live-status { font-size: calc(11px * var(--text-scale)); color: var(--muted); display: flex; align-items: center; gap: 8px; }

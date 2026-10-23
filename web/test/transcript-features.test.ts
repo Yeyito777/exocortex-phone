@@ -5,7 +5,7 @@ import type { AssistantMsg, Msg, SystemMsg, UserMsg } from "../src/state/transcr
 import { emptyTranscript } from "../src/state/transcript/model";
 import { reduceTranscript } from "../src/state/transcript/reducer";
 import { formatBytes, plainUserText, splitUserText } from "../src/ui/chat/fileenvelope";
-import { footerMetadata, metadataLabel, metadataParts, metadataText, segmentMetadata } from "../src/ui/chat/metadata";
+import { footerMetadata, formatFinishTime, localDayKey, metadataLabel, metadataParts, metadataText, segmentMetadata } from "../src/ui/chat/metadata";
 import { exportTranscript, msgPlainText } from "../src/ui/chat/plaintext";
 import { fold, searchMessages } from "../src/ui/chat/search";
 import { orderQueued, queueLabel } from "../src/ui/chat/queue-labels";
@@ -16,10 +16,71 @@ const user = (t: number, text = "hi"): UserMsg => ({ kind: "user", key: `u:${t}`
 const ai = (t: number, e: number | null, text = "ok", extra: Partial<MessageMetadata> = {}): AssistantMsg => ({ kind: "assistant", key: `a:${t}`, blocks: [{ type: "text", text }], metadata: meta(t, e, extra) });
 const env = { tools: new Map(), styles: [] };
 
+describe("finish time on the metadata footer", () => {
+  const at = (iso: string) => Date.parse(iso);
+  const now = at("2026-10-23T18:30:00Z"); // 2:30pm in New York, 3:30am Oct 24 in Tokyo
+  const NY = "America/New_York";
+
+  test("today, yesterday, older, other year (12-hour clock, no leading zero, lowercase am/pm)", () => {
+    expect(formatFinishTime(at("2026-10-23T18:03:00Z"), now, NY)).toBe("2:03pm");
+    expect(formatFinishTime(at("2026-10-23T09:05:00Z"), now, NY)).toBe("5:05am");
+    expect(formatFinishTime(at("2026-10-23T02:41:00Z"), now, NY)).toBe("yesterday 10:41pm");
+    expect(formatFinishTime(at("2026-10-19T13:12:00Z"), now, NY)).toBe("Oct 19 9:12am");
+    expect(formatFinishTime(at("2025-10-19T13:12:00Z"), now, NY)).toBe("Oct 19 2025 9:12am");
+  });
+
+  test("noon and midnight edges", () => {
+    expect(formatFinishTime(at("2026-10-23T12:00:00Z"), now, "UTC")).toBe("12:00pm");
+    expect(formatFinishTime(at("2026-10-23T12:59:00Z"), now, "UTC")).toBe("12:59pm");
+    expect(formatFinishTime(at("2026-10-23T00:05:00Z"), now, "UTC")).toBe("12:05am");
+    expect(formatFinishTime(at("2026-10-23T00:00:00Z"), now, "UTC")).toBe("12:00am");
+    expect(formatFinishTime(at("2026-10-22T23:59:00Z"), now, "UTC")).toBe("yesterday 11:59pm");
+    expect(formatFinishTime(at("2026-10-23T01:00:00Z"), now, "UTC")).toBe("1:00am");
+  });
+
+  test("the zone decides today/yesterday and the year", () => {
+    // 18:03Z is already Oct 24 3:03am in Tokyo, the same day as `now` there.
+    expect(formatFinishTime(at("2026-10-23T18:03:00Z"), now, "Asia/Tokyo")).toBe("3:03am");
+    expect(formatFinishTime(at("2026-10-23T18:03:00Z"), at("2026-10-24T18:30:00Z"), "Asia/Tokyo")).toBe("yesterday 3:03am");
+    // Dec 31 evening in New York is already Jan 1 in UTC: "yesterday" across the year boundary.
+    expect(formatFinishTime(at("2026-12-31T22:00:00Z"), at("2027-01-01T12:00:00Z"), "UTC")).toBe("yesterday 10:00pm");
+    expect(formatFinishTime(at("2026-12-30T22:00:00Z"), at("2027-01-01T12:00:00Z"), "UTC")).toBe("Dec 30 2026 10:00pm");
+  });
+
+  test("missing or invalid endedAt shows nothing", () => {
+    expect(formatFinishTime(null, now, "UTC")).toBeNull();
+    expect(formatFinishTime(undefined, now, "UTC")).toBeNull();
+    expect(formatFinishTime(Number.NaN, now, "UTC")).toBeNull();
+  });
+
+  test("appended last in the text and label; absent while live or without endedAt", () => {
+    const m = meta(at("2026-10-23T17:00:00Z"), at("2026-10-23T18:03:00Z"), { tokens: 5000, generationThroughput: { provider: "anthropic", model: "claude-opus-5-5", rates: [87.9] } });
+    const p = metadataParts(m, { now, showTokens: true, timeZone: NY });
+    expect(p.finished).toBe("2:03pm");
+    expect(metadataText(p)).toBe("Opus-5.5 | 87.9 tok/s | 1h 3m 0s | 5,000 tokens | 2:03pm");
+    expect(metadataLabel(p)).toBe("Model Opus-5.5, 87.9 tokens per second, duration 1h 3m 0s, 5,000 tokens, finished at 2:03 PM");
+    const y = metadataParts(meta(0, at("2026-10-23T02:41:00Z")), { now, timeZone: NY });
+    expect(metadataLabel(y).endsWith("finished yesterday at 10:41 PM")).toBe(true);
+    const old = metadataParts(meta(0, at("2025-10-19T13:12:00Z")), { now, timeZone: NY });
+    expect(metadataLabel(old).endsWith("finished Oct 19 2025 at 9:12 AM")).toBe(true);
+    expect(metadataParts(m, { now, active: true, timeZone: NY }).finished).toBeNull();
+    expect(metadataParts(m, { now, showFinish: false, timeZone: NY }).finished).toBeNull();
+    const live = metadataParts(meta(0, null), { now, timeZone: NY });
+    expect(live.finished).toBeNull();
+    expect(metadataText(live)).not.toContain("|  ");
+    expect(metadataLabel(live)).not.toContain("finished");
+  });
+
+  test("localDayKey changes exactly at local midnight", () => {
+    expect(localDayKey(at("2026-10-23T03:59:59Z"), NY)).not.toBe(localDayKey(at("2026-10-23T04:00:00Z"), NY));
+    expect(localDayKey(at("2026-10-23T04:00:00Z"), NY)).toBe(localDayKey(at("2026-10-24T03:59:59Z"), NY));
+  });
+});
+
 describe("metadata footer (PAR-116–119)", () => {
   test("MODEL | N.N tok/s | DURATION with the TUI model name and EWMA throughput", () => {
     const m = meta(0, 125_000, { generationThroughput: { provider: "anthropic", model: "claude-opus-5-5", rates: [50, 100] } });
-    const p = metadataParts(m, { now: 0 });
+    const p = metadataParts(m, { now: 0, showFinish: false });
     expect(p.model).toBe("Opus-5.5");
     // Normalised weights newest-first: (100 + 50·(1 − 2/11)) / (1 + 9/11) = 77.5
     expect(p.rate).toBe("77.5");
@@ -30,7 +91,7 @@ describe("metadata footer (PAR-116–119)", () => {
   test("unknown throughput: 0.0 while live, — once ended; token counts on demand", () => {
     expect(metadataParts(meta(0, null), { now: 3000 }).rate).toBe("0.0");
     expect(metadataParts(meta(0, 3000), { now: 9000 }).rate).toBe("—");
-    expect(metadataText(metadataParts(meta(0, 3000, { tokens: 12345 }), { now: 0, showTokens: true }))).toBe("Opus-5.5 | — tok/s | 3s | 12,345 tokens");
+    expect(metadataText(metadataParts(meta(0, 3000, { tokens: 12345 }), { now: 0, showTokens: true, timeZone: "UTC" }))).toBe("Opus-5.5 | — tok/s | 3s | 12,345 tokens | 12:00am");
   });
 
   test("duration counts from workTimerStartedAt and ticks while live", () => {
