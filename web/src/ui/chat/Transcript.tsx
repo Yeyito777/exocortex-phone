@@ -256,8 +256,8 @@ export function Transcript({ store }: { store: TranscriptStore }) {
   const toggled = disclosureSet(store.convId).value;
   const isOpen = (key: string) => toggled.has(key);
   const plan = useMemo(
-    () => (collapse ? planFold(state.tail.length ? [...messages, ...state.tail] : messages, pending && !state.tail.length ? pending.blocks : null, isOpen, foldStyle, foldMarks) : null),
-    [collapse, messages, state.tail, pending?.blocks, toggled, foldStyle, foldMarks],
+    () => (collapse ? planFold(state.tail.length ? [...messages, ...state.tail] : messages, pending && !state.tail.length ? pending.blocks : null, isOpen, foldStyle, foldMarks, pending?.metadata.startedAt) : null),
+    [collapse, messages, state.tail, pending?.blocks, pending?.metadata.startedAt, toggled, foldStyle, foldMarks],
   );
   const folds = useStableFolds(plan?.byKey ?? null, plan?.live ?? null, (keys) => { for (const key of keys) heights.current.delete(key); });
   const lastCollapse = useRef(collapse);
