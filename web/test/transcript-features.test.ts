@@ -5,7 +5,7 @@ import type { AssistantMsg, Msg, SystemMsg, UserMsg } from "../src/state/transcr
 import { emptyTranscript } from "../src/state/transcript/model";
 import { reduceTranscript } from "../src/state/transcript/reducer";
 import { formatBytes, plainUserText, splitUserText } from "../src/ui/chat/fileenvelope";
-import { footerMetadata, finishedSeparator, formatFinishTime, localDayKey, metadataLabel, metadataParts, metadataText, segmentMetadata } from "../src/ui/chat/metadata";
+import { footerMetadata, formatFinishTime, localDayKey, metadataLabel, metadataParts, metadataText, segmentMetadata } from "../src/ui/chat/metadata";
 import { exportTranscript, msgPlainText } from "../src/ui/chat/plaintext";
 import { fold, searchMessages } from "../src/ui/chat/search";
 import { orderQueued, queueLabel } from "../src/ui/chat/queue-labels";
@@ -57,17 +57,13 @@ describe("finish time on the metadata footer", () => {
     const m = meta(at("2026-10-23T17:00:00Z"), at("2026-10-23T18:03:00Z"), { tokens: 5000, generationThroughput: { provider: "anthropic", model: "claude-opus-5-5", rates: [87.9] } });
     const p = metadataParts(m, { now, showTokens: true, timeZone: NY });
     expect(p.finished).toBe("2:03pm");
-    expect(metadataText(p)).toBe("Opus-5.5 | 87.9 tok/s | 1h 3m 0s → 2:03pm | 5,000 tokens");
-    expect(metadataLabel(p)).toBe("Model Opus-5.5, 87.9 tokens per second, duration 1h 3m 0s, 5,000 tokens, finished at 2:03 PM");
+    expect(metadataText(p)).toBe("Opus-5.5 | 87.9 tok/s | 2:03pm | 5,000 tokens");
+    expect(metadataLabel(p)).toBe("Model Opus-5.5, 87.9 tokens per second, finished at 2:03 PM, 5,000 tokens");
     const y = metadataParts(meta(0, at("2026-10-23T02:41:00Z")), { now, timeZone: NY });
-    expect(metadataText(metadataParts(meta(at("2026-10-23T17:58:11Z"), at("2026-10-23T18:03:00Z")), { now, timeZone: NY }))).toBe("Opus-5.5 | — tok/s | 4m 49s → 2:03pm");
-    expect(metadataText(y)).toContain(" → yesterday 10:41pm");
-    expect(metadataText(metadataParts(meta(0, at("2026-10-19T13:12:00Z")), { now, timeZone: NY }))).toMatch(/ → Oct 19 9:12am$/);
-    // no duration but an end time: the time is its own part
-    const noDuration = { ...p, duration: "" };
-    expect(metadataText(noDuration)).toBe("Opus-5.5 | 87.9 tok/s | 2:03pm | 5,000 tokens");
-    expect(finishedSeparator(noDuration)).toBe(" | ");
-    expect(metadataLabel(noDuration)).toContain("finished at 2:03 PM");
+    expect(metadataText(y)).toBe("Opus-5.5 | — tok/s | yesterday 10:41pm");
+    expect(metadataText(metadataParts(meta(0, at("2026-10-19T13:12:00Z")), { now, timeZone: NY }))).toBe("Opus-5.5 | — tok/s | Oct 19 9:12am");
+    // the duration stays in the data, just not on screen
+    expect(p.duration).toBe("1h 3m 0s");
     expect(metadataLabel(y).endsWith("finished yesterday at 10:41 PM")).toBe(true);
     const old = metadataParts(meta(0, at("2025-10-19T13:12:00Z")), { now, timeZone: NY });
     expect(metadataLabel(old).endsWith("finished Oct 19 2025 at 9:12 AM")).toBe(true);
@@ -75,8 +71,24 @@ describe("finish time on the metadata footer", () => {
     expect(metadataParts(m, { now, showFinish: false, timeZone: NY }).finished).toBeNull();
     const live = metadataParts(meta(0, null), { now, timeZone: NY });
     expect(live.finished).toBeNull();
+    // no endedAt: the duration stays on screen and in the label
+    expect(metadataText(live)).toBe(`Opus-5.5 | 0.0 tok/s | ${live.duration}`);
+    expect(metadataLabel(live)).toContain(`duration ${live.duration}`);
     expect(metadataText(live)).not.toContain("|  ");
     expect(metadataLabel(live)).not.toContain("finished");
+  });
+
+  test("timer while working, clock the render the message becomes final", () => {
+    const started = at("2026-10-23T17:58:11Z");
+    const working = meta(started, null);
+    const during = metadataParts(working, { now: started + 72_000, showFinish: false, timeZone: NY });
+    expect(metadataText(during)).toBe("Opus-5.5 | 0.0 tok/s | 1m 12s");
+    expect(metadataLabel(during)).toBe("Model Opus-5.5, 0.0 tokens per second, duration 1m 12s");
+    // endedAt arrives: same message, no longer live → the clock replaces the timer
+    const done = metadataParts({ ...working, endedAt: started + 289_000 }, { now: started + 400_000, timeZone: NY });
+    expect(metadataText(done)).toBe("Opus-5.5 | — tok/s | 2:03pm");
+    // a persisted endedAt kept live (still streaming) keeps the timer
+    expect(metadataText(metadataParts({ ...working, endedAt: started + 289_000 }, { now: started + 72_000, active: true, showFinish: false, timeZone: NY }))).toBe("Opus-5.5 | — tok/s | 1m 12s");
   });
 
   test("localDayKey changes exactly at local midnight", () => {
@@ -99,7 +111,7 @@ describe("metadata footer (PAR-116–119)", () => {
   test("unknown throughput: 0.0 while live, — once ended; token counts on demand", () => {
     expect(metadataParts(meta(0, null), { now: 3000 }).rate).toBe("0.0");
     expect(metadataParts(meta(0, 3000), { now: 9000 }).rate).toBe("—");
-    expect(metadataText(metadataParts(meta(0, 3000, { tokens: 12345 }), { now: 0, showTokens: true, timeZone: "UTC" }))).toBe("Opus-5.5 | — tok/s | 3s → 12:00am | 12,345 tokens");
+    expect(metadataText(metadataParts(meta(0, 3000, { tokens: 12345 }), { now: 0, showTokens: true, timeZone: "UTC" }))).toBe("Opus-5.5 | — tok/s | 12:00am | 12,345 tokens");
   });
 
   test("duration counts from workTimerStartedAt and ticks while live", () => {
