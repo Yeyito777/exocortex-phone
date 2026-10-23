@@ -2,11 +2,12 @@
  * Assistant response metadata (PAR-116–119), following tui/src/metadata.ts and
  * the segment aggregation of tui/src/conversation.ts:
  *
- *   MODEL | N.N tok/s | DURATION [→ FINISH TIME] [| N TOKENS]
+ *   MODEL | N.N tok/s | DURATION-OR-FINISH TIME [| N TOKENS]
  *
- * The finish time (TUI `formatFinishTime`, 12-hour clock) is `endedAt` in the
- * phone's local zone, attached to the duration with an arrow; it is absent
- * while the message is live and for messages that carry no `endedAt`.
+ * While the AI works the third part is the live duration timer. Once a message
+ * is final it is replaced by the finish time (TUI `formatFinishTime`, 12-hour
+ * clock): `endedAt` in the phone's local zone. Messages without `endedAt`
+ * keep the duration, which also stays in the data (`MetadataParts.duration`).
  *
  * One footer closes each run of consecutive assistant messages; its values
  * aggregate the assistant messages back to the last real user message (or a
@@ -132,7 +133,7 @@ export interface MetadataParts {
   rate: string;
   duration: string;
   tokens: string | null;
-  /** Finish time as displayed ("2:03pm"); null while live or without `endedAt`. */
+  /** Finish time as displayed ("2:03pm"); replaces `duration` on screen. Null while live or without `endedAt`. */
   finished: string | null;
 }
 
@@ -151,14 +152,13 @@ export function metadataParts(meta: MessageMetadata, opts: { now: number; active
   };
 }
 
-/** The finish time attaches to the duration (`1m 49s → 2:03pm`); with no duration it is its own part. */
-export function finishedSeparator(p: MetadataParts): string {
-  return p.duration === "" ? " | " : " → ";
+/** The segment after the throughput: the live timer while working, the finish clock once final. */
+export function metadataWhen(p: MetadataParts): string {
+  return p.finished ?? p.duration;
 }
 
 export function metadataText(p: MetadataParts): string {
-  const duration = p.finished === null ? p.duration : p.duration === "" ? p.finished : `${p.duration}${finishedSeparator(p)}${p.finished}`;
-  return [p.model, `${p.rate} tok/s`, ...(duration !== "" ? [duration] : []), ...(p.tokens !== null ? [`${p.tokens} tokens`] : [])].join(" | ");
+  return [p.model, `${p.rate} tok/s`, metadataWhen(p), ...(p.tokens !== null ? [`${p.tokens} tokens`] : [])].join(" | ");
 }
 
 /** "2:03pm" → "finished at 2:03 PM"; "yesterday 10:41pm" → "finished yesterday at 10:41 PM"; "Oct 19 9:12am" → "finished Oct 19 at 9:12 AM". */
@@ -171,7 +171,8 @@ function finishedLabel(finished: string): string {
 
 /** VoiceOver reads every value, comma-separated. */
 export function metadataLabel(p: MetadataParts): string {
-  return [`Model ${p.model}`, p.rate === "—" ? "throughput unknown" : `${p.rate} tokens per second`, `duration ${p.duration}`, ...(p.tokens !== null ? [`${p.tokens} tokens`] : []), ...(p.finished !== null ? [finishedLabel(p.finished)] : [])].join(", ");
+  // The visual drops the duration once the finish clock replaces it, so the label does too.
+  return [`Model ${p.model}`, p.rate === "—" ? "throughput unknown" : `${p.rate} tokens per second`, p.finished !== null ? finishedLabel(p.finished) : `duration ${p.duration}`, ...(p.tokens !== null ? [`${p.tokens} tokens`] : [])].join(", ");
 }
 
 function formatTokenCount(tokens: number): string {

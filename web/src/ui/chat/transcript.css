@@ -126,11 +126,6 @@
 }
 .meta-model { flex: 0 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; }
 .meta-rest { flex: none; white-space: pre; }
-/* Finish time ("→ 2:03pm", attached to the duration): the model name gives way first, the time then
-   ellipsizes, and below ~26em the whole "→ time" goes so no arrow is left dangling. */
-.meta-line { container-type: inline-size; }
-.meta-when { flex: 0 0.001 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: pre; }
-@container (max-width: 26em) { .meta-when { display: none; } }
 .meta-line:active { color: var(--text); }
 .row-assistant.suspended .meta-line { color: var(--warning); }
 .working, .live-status { font-size: calc(11px * var(--text-scale)); color: var(--muted); display: flex; align-items: center; gap: 8px; }
