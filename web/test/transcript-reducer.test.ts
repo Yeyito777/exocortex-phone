@@ -161,6 +161,20 @@ describe("streaming reconciliation", () => {
     expect(s.pending!.blocks[3]).toEqual(text("clean"));
   });
 
+  test("a typed message mid-stream keeps the run's work timer (daemon dd48021a)", () => {
+    let s = reduceTranscript(emptyTranscript(C), loaded([user(100)]));
+    s = run(s, [start({ workTimerStartedAt: 90 }), { type: "text_chunk", convId: C, text: "part one" }]);
+    expect(s.pending!.metadata.workTimerStartedAt).toBe(90);
+    s = reduceTranscript(s, { type: "user_message", convId: C, text: "typed mid-stream", startedAt: 150 });
+    expect(s.pending!.metadata.workTimerStartedAt).toBe(90);
+    // a later streaming_started for the same run (the handed-off turn) still carries the run's start
+    s = reduceTranscript(s, start({ startedAt: 160, workTimerStartedAt: 90 }));
+    expect(s.pending!.metadata.workTimerStartedAt).toBe(90);
+    // an automated prompt joining the run does not move it either
+    s = reduceTranscript(s, { type: "user_message", convId: C, text: "[notification] x", startedAt: 170, automation: { kind: "external_notification" } });
+    expect(s.pending!.metadata.workTimerStartedAt).toBe(90);
+  });
+
   test("injected user turn commits the live segment; completion does not duplicate it", () => {
     let s = reduceTranscript(emptyTranscript(C), loaded([user(100)]));
     s = run(s, [start(), { type: "text_chunk", convId: C, text: "part one" }, { type: "user_message", convId: C, text: "steer", startedAt: 150 }]);

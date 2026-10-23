@@ -226,7 +226,6 @@ export function reduceTranscript(state: TranscriptState, input: TranscriptInput)
       let pending = s.pending;
       if (pending) {
         pending = { ...pending, key: nextKey(messages, identityBase("assistant", pending.metadata.startedAt, undefined)) };
-        if (!input.automation) pending = { ...pending, metadata: { ...pending.metadata, workTimerStartedAt: startedAt } };
       }
       s = { ...s, messages, pending };
       return s;

@@ -399,8 +399,10 @@ export interface MessageMetadata {
   /** When the daemon finished. Null while streaming. */
   endedAt: number | null;
   /**
-   * Virtual start of the work-stretch timer (idle gaps already subtracted).
-   * Separate from startedAt, which remains the identity of this provider turn.
+   * Start of the run's work timer: when the conversation last went from idle
+   * to working (or woke from a long sleep). Turns handed off within the run
+   * share it. Separate from startedAt, which remains the identity of this
+   * provider turn.
    */
   workTimerStartedAt?: number;
   /** Model used. Client-originated (set on creation). */
@@ -422,12 +424,6 @@ export interface MessageMetadata {
   queueEntryId?: string;
   /** Provenance for a non-human prompt intentionally represented as a user turn. */
   automation?: UserMessageAutomation;
-  /**
-   * A queued prompt delivered while work was underway: injected at a tool
-   * boundary, or started as the next turn when the running one ended. It
-   * continues the work timer instead of restarting it.
-   */
-  arrivedWhileWorking?: true;
 }
 
 /** Build standard message metadata with sensible defaults. */
@@ -852,6 +848,32 @@ export interface UsageData {
   capacity?: number;
   /** OpenAI reset-credit metadata. Omitted for older caches and unsupported providers. */
   resetCredits?: UsageResetCredits | null;
+  /**
+   * OpenAI logged in with an API key: no plan windows (both null), but what
+   * the key spent through this daemon, counted from response usage.
+   */
+  apiKey?: ApiKeyUsage | null;
+}
+
+/** Spend counted from the usage OpenAI reported for API-key requests. */
+export interface ApiKeySpend {
+  inputTokens: number;
+  cachedInputTokens: number;
+  outputTokens: number;
+  requests: number;
+  /** Published-rate estimate of the priced requests. */
+  estimatedCostUsd: number;
+  /** Requests whose model has no published per-token rate here (images, audio): counted, not priced. */
+  unpricedRequests: number;
+}
+
+export interface ApiKeyUsage {
+  /** Redacted key, e.g. `sk-proj-…abcd`. */
+  label: string;
+  /** Local calendar day. */
+  today: ApiKeySpend;
+  /** Local calendar month so far. */
+  month: ApiKeySpend;
 }
 
 // ── Token stats ─────────────────────────────────────────────────────
