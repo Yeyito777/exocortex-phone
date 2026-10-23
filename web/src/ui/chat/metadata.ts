@@ -2,11 +2,11 @@
  * Assistant response metadata (PAR-116–119), following tui/src/metadata.ts and
  * the segment aggregation of tui/src/conversation.ts:
  *
- *   MODEL | N.N tok/s | DURATION [| N TOKENS] [| FINISH TIME]
+ *   MODEL | N.N tok/s | DURATION [→ FINISH TIME] [| N TOKENS]
  *
  * The finish time (TUI `formatFinishTime`, 12-hour clock) is `endedAt` in the
- * phone's local zone; it is absent while the message is live and for messages
- * that carry no `endedAt`.
+ * phone's local zone, attached to the duration with an arrow; it is absent
+ * while the message is live and for messages that carry no `endedAt`.
  *
  * One footer closes each run of consecutive assistant messages; its values
  * aggregate the assistant messages back to the last real user message (or a
@@ -151,8 +151,14 @@ export function metadataParts(meta: MessageMetadata, opts: { now: number; active
   };
 }
 
+/** The finish time attaches to the duration (`1m 49s → 2:03pm`); with no duration it is its own part. */
+export function finishedSeparator(p: MetadataParts): string {
+  return p.duration === "" ? " | " : " → ";
+}
+
 export function metadataText(p: MetadataParts): string {
-  return [p.model, `${p.rate} tok/s`, p.duration, ...(p.tokens !== null ? [`${p.tokens} tokens`] : []), ...(p.finished !== null ? [p.finished] : [])].join(" | ");
+  const duration = p.finished === null ? p.duration : p.duration === "" ? p.finished : `${p.duration}${finishedSeparator(p)}${p.finished}`;
+  return [p.model, `${p.rate} tok/s`, ...(duration !== "" ? [duration] : []), ...(p.tokens !== null ? [`${p.tokens} tokens`] : [])].join(" | ");
 }
 
 /** "2:03pm" → "finished at 2:03 PM"; "yesterday 10:41pm" → "finished yesterday at 10:41 PM"; "Oct 19 9:12am" → "finished Oct 19 at 9:12 AM". */
