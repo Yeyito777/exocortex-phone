@@ -48,6 +48,31 @@ export function ownerRelay(m: UserMsg): OwnerRelay | null {
   return relay;
 }
 
+export interface UserBubble {
+  /** Drawn in the automated colour: not the owner's own words. */
+  automated: boolean;
+  /** The line under it: why it is there, or where the owner's relayed words came from. */
+  label: string | null;
+}
+
+/**
+ * How a user-role message's bubble reads (TUI: ownerWords, parentPromptLabel).
+ * Only the owner's own words, typed or relayed from their Discord/WhatsApp, get
+ * their bubble's colour. Another conversation's prompt (a parent's delegation,
+ * a child's `exo queue` report) is automated, `⚙ Exo delegation · from <title>`
+ * below it, by the sender's title, else its id.
+ */
+export function userBubble(m: UserMsg, conversationTitle: (id: string) => string | null | undefined): UserBubble {
+  const relay = ownerRelay(m);
+  if (relay) return { automated: false, label: `via ${relay.source}` };
+  const automation = m.automation ?? m.metadata?.automation;
+  if (!automation) return { automated: false, label: null };
+  const name = AUTOMATION_LABELS[automation.kind] ?? automation.kind;
+  if (automation.kind !== "exo_send") return { automated: true, label: `⚙ ${name}` };
+  const sender = automation.sourceId ? conversationTitle(automation.sourceId) || automation.sourceId : "another conversation";
+  return { automated: true, label: `⚙ ${name} · from ${sender}` };
+}
+
 /** Label of a user-role message the user did not type, or null for their own. */
 export function notificationLabel(m: UserMsg): string | null {
   const automation = m.automation ?? m.metadata?.automation;
