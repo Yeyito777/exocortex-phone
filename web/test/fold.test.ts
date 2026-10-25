@@ -358,3 +358,23 @@ test("only the owner's own words get their bubble; another conversation's prompt
   expect(userBubble(user("u:6", "quoting\n→ Yeyito <@3> [owner]:\nhi", { kind: "exo_send", sourceId: "gap354" }), title).automated).toBe(true);
   expect(userBubble(user("u:7", "wake", { kind: "chrono_wake" }), title)).toEqual({ automated: true, label: "⚙ Chrono" });
 });
+
+test("gutter: images the attach tool added stay in view when a message went into the turn after them", () => {
+  const ref = { id: "e".repeat(64), mediaType: "image/png" as const, width: 400, height: 200, sizeBytes: 5000 };
+  const attach: Block[] = [
+    { type: "tool_call", toolCallId: "i", toolName: "attach", input: {}, summary: "a.png" },
+    { type: "tool_result", toolCallId: "i", toolName: "attach", output: "Attached 1 image", isError: false, images: [ref] },
+  ];
+  const midRun = (key: string, t: string): UserMsg => ({ kind: "user", key, text: t, metadata: { startedAt: 5_000, endedAt: 5_000, model: "m", tokens: 0, queueEntryId: "q1" } });
+  const note = (key: string) => user(key, `[notification] Subagent completed: exo:${key}`, { kind: "subagent_completion" });
+  for (const mid of [midRun("u:1", "also the old one"), note("u:1")]) {
+    const msgs: Msg[] = [user("u:0", "compare the two"), ai("a:0", [...call("c"), ...attach]), mid, ai("a:1", [...call("d"), text("B is better.")])];
+    const plan = planAny(msgs, null, closed);
+    // The part before the message keeps its row (its images), like the TUI and Ctrl+O.
+    expect(plan.gutter.get("a:0")?.role ?? "shown").not.toBe("hidden");
+    expect(plan.gutter.get("a:1")?.role ?? "shown").not.toBe("hidden");
+  }
+  // A turn that only attached them keeps them before the next prompt too.
+  const only: Msg[] = [user("u:0", "send the chart"), ai("a:0", attach), user("u:1", "thanks"), ai("a:1", [text("Sure.")])];
+  expect(planAny(only, null, closed).gutter.get("a:0")?.role ?? "shown").not.toBe("hidden");
+});
