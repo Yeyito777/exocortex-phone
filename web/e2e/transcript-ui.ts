@@ -86,8 +86,8 @@ await check("every block and message kind renders (TUI tool titles/colours, syst
       labels,
       instructions: q(".instr-label").map((e) => e.textContent).join(),
       file: q(".file-name").map((e) => e.textContent).join(), truncated: q(".file-size .warning-text").length,
-      // Notifications render on the assistant's side under their label (PAR-402).
-      automation: q(".row-notification .notif-label").map((e) => e.textContent).join(),
+      // Notifications shown in full are the automated bubble, with why they are there below (PAR-402).
+      automation: q(".row-notification .automation-label").map((e) => e.textContent).join(),
       divider: q(".row-divider").map((e) => e.textContent).join(),
       notices: q(".row-system").length, hidden: q(".row-hidden").length,
       metas: q(".meta-line").map((e) => e.textContent),
@@ -103,7 +103,7 @@ await check("every block and message kind renders (TUI tool titles/colours, syst
   assert(r.labels.some((l) => l.startsWith("Exocortex@rgb(29, 155, 240)")), "exo label");
   assert(r.instructions === "System Instructions", r.instructions);
   assert(r.file === "Quarterly report.pdf" && r.truncated === 1, `file chip ${r.file}`);
-  assert(r.automation === "Chrono", r.automation);
+  assert(r.automation.startsWith("⚙ Chrono"), r.automation);
   assert(r.divider === "Compaction finished", r.divider);
   assert(r.hidden === 1 && r.notices === 2, `notices ${r.notices}, hidden ${r.hidden}`);
   assert(r.metas.length === 2 && /^Opus-5\.5 \| \d+\.\d tok\/s \| \d+s$/.test(r.metas[0]!.trim()), `meta: ${r.metas.join(" / ")}`);

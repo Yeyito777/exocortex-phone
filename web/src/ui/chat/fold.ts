@@ -3,9 +3,10 @@
  *
  * By default a finished turn shows the prompt, the final reply and its footer;
  * thinking, tool calls and interim text fold behind one tappable "N tool calls"
- * row. Notifications (subagent completions, wakes, messages from other
- * conversations…) are a one-line row on the assistant's side instead of the
- * user's bubble. The live turn shows only its newest step under a working row.
+ * row. Notifications (subagent completions, wakes, external messages…, and in a
+ * top-level conversation its own subagents' messages) fold too; shown, they are
+ * an automated bubble with `⚙ <reason> · from <source>` below it. The live turn
+ * shows only its newest step under a working row.
  * "Show all work" (chat menu / settings) is the TUI's Ctrl+O; a tap opens one.
  *
  * Turn openings are disclosure keys (`turn:<first message key>`), so they
@@ -73,13 +74,56 @@ export function userBubble(m: UserMsg, conversationTitle: (id: string) => string
   return { automated: true, label: `⚙ ${name} · from ${sender}` };
 }
 
-/** Label of a user-role message the user did not type, or null for their own. */
-export function notificationLabel(m: UserMsg): string | null {
+/**
+ * Whether a conversation is one of the open conversation's subagents. Given
+ * only for a top-level conversation (TUI: PlanHistoryInput.isOwnSubagent).
+ */
+export type OwnSubagent = (id: string) => boolean;
+
+/**
+ * Label of a user-role message the user did not type, or null for their own.
+ * In a top-level conversation (`ownSubagent` given) its own subagents' messages
+ * (an `exo message` up, an `exo queue` report) are notifications too.
+ */
+export function notificationLabel(m: UserMsg, ownSubagent?: OwnSubagent): string | null {
   const automation = m.automation ?? m.metadata?.automation;
   if (!isAutomatedUserPrompt(m.text, automation ? { automation } : null) || ownerRelay(m)) return null;
   // A parent conversation's delegation or follow-up is this conversation's prompt.
-  if (automation?.kind === "exo_send") return null;
+  if (automation?.kind === "exo_send") return automation.sourceId && ownSubagent?.(automation.sourceId) ? AUTOMATION_LABELS.exo_send : null;
   return automation ? AUTOMATION_LABELS[automation.kind] ?? "Notification" : "Notification";
+}
+
+/** The header Exocortex puts on an external notification: `[notification] Tool/account · kind`. */
+const EXTERNAL_NOTIFICATION_HEADER = /^\[notification\][ \t]+\S[^\n]*/;
+
+/**
+ * A notification shown in full: the automated bubble, with why it is there below
+ * (TUI: notificationSource/notificationProvenance). The sender is the subagent a
+ * completion or message comes from, or the channel of an external notification.
+ */
+export function notificationBubble(text: string, automation: UserMessageAutomation | undefined, label: string, conversationTitle: (id: string) => string | null | undefined): UserBubble {
+  let source: string | null = null;
+  if (automation?.kind === "exo_send") {
+    source = automation.sourceId ? conversationTitle(automation.sourceId) || automation.sourceId : "another conversation";
+  } else if (automation?.kind === "subagent_completion" && automation.sourceId) {
+    source = conversationTitle(automation.sourceId) || automation.sourceId;
+  } else if (automation?.kind === "external_notification") {
+    const header = EXTERNAL_NOTIFICATION_HEADER.exec(text);
+    source = header ? notificationPreview(header[0]) || null : null;
+  }
+  return { automated: true, label: `⚙ ${label}${source ? ` · from ${source}` : ""}` };
+}
+
+/**
+ * The open conversation's own subagents, when it is top-level (its summary
+ * names no parent); null for a subagent's conversation or one not listed yet.
+ */
+export function ownSubagentIds(convId: string, conversations: ReadonlyMap<string, { id: string; parentConversationId?: string }>): ReadonlySet<string> | null {
+  const own = conversations.get(convId);
+  if (!own || own.parentConversationId) return null;
+  const ids = new Set<string>();
+  for (const conv of conversations.values()) if (conv.parentConversationId === convId) ids.add(conv.id);
+  return ids;
 }
 
 const PREVIEW_NOISE = /\s*(?:↳\s*)?(?:\[(?:ch|dm|msg|thread|chat|guild|reply-to):[^\]]*\]|<@!?\d+>)/g;
@@ -216,7 +260,7 @@ export function isNotice(m: Msg): boolean {
  * `runStartedAt` is the live run's start (the pending message's `startedAt`):
  * messages delivered into the run don't start a new turn for the working row.
  */
-export function planFold(msgs: readonly Msg[], liveBlocks: readonly Block[] | null, isOpen: (turn: string) => boolean, style: FoldStyle = "gutter", marks = true, runStartedAt?: number): FoldPlan {
+export function planFold(msgs: readonly Msg[], liveBlocks: readonly Block[] | null, isOpen: (turn: string) => boolean, style: FoldStyle = "gutter", marks = true, runStartedAt?: number, ownSubagent?: OwnSubagent): FoldPlan {
   const byKey = new Map<string, AssistantFold>();
   const merged = new Map<string, MergedFold>();
   let live: LiveFold | null = null;
@@ -231,7 +275,7 @@ export function planFold(msgs: readonly Msg[], liveBlocks: readonly Block[] | nu
     if (i < msgs.length && (i === 0 || msgs[i]!.kind !== "user")) continue;
     const inProgress = i === msgs.length && liveBlocks !== null;
     const head = msgs[start];
-    const headLabel = head?.kind === "user" && !head.metadata?.system ? notificationLabel(head) : null;
+    const headLabel = head?.kind === "user" && !head.metadata?.system ? notificationLabel(head, ownSubagent) : null;
     if (!inProgress && i < msgs.length && i - start === 1 && headLabel) {
       if (orphanStart < 0) orphanStart = start;
       orphans.push(headLabel);
@@ -341,9 +385,9 @@ export function planFold(msgs: readonly Msg[], liveBlocks: readonly Block[] | nu
     orphans.length = 0;
     start = i;
   }
-  if (style === "rows") return { byKey, live, merged, runs: planRuns(msgs, finished, byKey, isOpen), gutter: new Map() };
+  if (style === "rows") return { byKey, live, merged, runs: planRuns(msgs, finished, byKey, isOpen, ownSubagent), gutter: new Map() };
   const liveFrom = liveBlocks === null ? msgs.length : liveTurnStart(msgs);
-  return { byKey, live, merged, runs: new Map(), gutter: planGutter(msgs, liveFrom, byKey, merged, isOpen, marks) };
+  return { byKey, live, merged, runs: new Map(), gutter: planGutter(msgs, liveFrom, byKey, merged, isOpen, marks, ownSubagent) };
 }
 
 /**
@@ -381,9 +425,10 @@ function planGutter(
   merged: Map<string, MergedFold>,
   isOpen: (key: string) => boolean,
   marks: boolean,
+  ownSubagent?: OwnSubagent,
 ): Map<string, GutterEntry> {
   const out = new Map<string, GutterEntry>();
-  const isNote = (m: Msg) => m.kind === "user" && !m.metadata?.system && notificationLabel(m) !== null;
+  const isNote = (m: Msg) => m.kind === "user" && !m.metadata?.system && notificationLabel(m, ownSubagent) !== null;
   const segment = (from: number, to: number): Segment => {
     const first = msgs[from]!;
     const head = first.kind !== "user" ? "none" : isNote(first) ? "note" : "owner";
@@ -481,15 +526,15 @@ function combineLabels(labels: readonly string[]): string | null {
 
 interface TurnShape { from: number; to: number; label: string; preview: string; reply: boolean; blocking: boolean; toolCalls: number }
 
-function turnShape(msgs: readonly Msg[], from: number, to: number): TurnShape | null {
+function turnShape(msgs: readonly Msg[], from: number, to: number, ownSubagent?: OwnSubagent): TurnShape | null {
   const head = msgs[from]!;
-  const label = head.kind === "user" && !head.metadata?.system ? notificationLabel(head) : null;
+  const label = head.kind === "user" && !head.metadata?.system ? notificationLabel(head, ownSubagent) : null;
   if (!label || head.kind !== "user") return null;
   let reply = false, blocking = false, toolCalls = 0;
   for (let j = from + 1; j < to; j++) {
     const m = msgs[j]!;
     // Notifications delivered while it ran join it; a prompt or a notice does not.
-    if (m.kind !== "assistant") { if (!(m.kind === "user" && !m.metadata?.system && notificationLabel(m))) blocking = true; continue; }
+    if (m.kind !== "assistant") { if (!(m.kind === "user" && !m.metadata?.system && notificationLabel(m, ownSubagent))) blocking = true; continue; }
     for (const b of m.blocks) {
       if (b.type === "tool_call") { toolCalls++; reply = false; }
       else if (b.type === "tool_result") { if (b.images?.length) blocking = true; reply = false; }
@@ -499,7 +544,7 @@ function turnShape(msgs: readonly Msg[], from: number, to: number): TurnShape | 
   return { from, to, label, preview: notificationPreview(head.text), reply, blocking, toolCalls };
 }
 
-function planRuns(msgs: readonly Msg[], turns: ReadonlyArray<[number, number]>, byKey: Map<string, AssistantFold>, isOpen: (key: string) => boolean): Map<string, RunFold> {
+function planRuns(msgs: readonly Msg[], turns: ReadonlyArray<[number, number]>, byKey: Map<string, AssistantFold>, isOpen: (key: string) => boolean, ownSubagent?: OwnSubagent): Map<string, RunFold> {
   const runs = new Map<string, RunFold>();
   let run: TurnShape[] = [];
   const flush = (closer: TurnShape | null) => {
@@ -508,7 +553,7 @@ function planRuns(msgs: readonly Msg[], turns: ReadonlyArray<[number, number]>, 
     run = [];
   };
   for (const [from, to] of turns) {
-    const shape = turnShape(msgs, from, to);
+    const shape = turnShape(msgs, from, to, ownSubagent);
     // A notification nothing answered (yet) is news, not background work: it stays a row of its own.
     if (!shape || shape.blocking || to - from === 1) flush(null);
     else if (shape.reply) flush(shape);

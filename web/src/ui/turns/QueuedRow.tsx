@@ -4,7 +4,7 @@
  * spinner; a removal stays visible ("Removing…") until acknowledged.
  */
 import { ownerRelayedText, type QueuedMessageInfo } from "../../daemon/types";
-import { AUTOMATION_LABELS } from "../chat/fold";
+import { AUTOMATION_LABELS, notificationBubble } from "../chat/fold";
 import { splitEnvelopes } from "../../state/attachments";
 import { queueLabel } from "../../state/queue-ops";
 import { orderQueued, queueLabel as tuiQueueLabel } from "../chat/queue-labels";
@@ -55,22 +55,15 @@ export function QueuedRow({ q }: { q: QueuedMessageInfo }) {
   const error = app.queueOps.errors.value.get(q.id);
   const { text, files } = splitEnvelopes(q.text);
   const onLong = (e: Event) => { e.preventDefault(); openQueuedActions(app, q); };
-  // A queued notification (shown only with Show all work) sits on the left like delivered ones, never as your bubble.
-  if (q.automation && ownerRelayedText(q.text, { automation: q.automation }) === null) {
-    const label = AUTOMATION_LABELS[q.automation.kind] ?? q.automation.kind;
-    return (
-      <div class={`row-notification open queued${removing ? " removing" : ""}`} data-key={`q:${q.id}`}>
-        <button class="queued-hit" aria-label={`Queued notification, ${label}: actions`} onClick={() => openQueuedActions(app, q)} onContextMenu={onLong}>
-          <span class="eyebrow notif-label">{label}</span>
-          <span class="queued-label meta">{removing ? "Removing…" : error ? error : tuiQueueLabel(q, app.sidebar.conversations.value.get(q.convId)?.provider)}</span>
-          <div class="notif-body">{q.text}</div>
-        </button>
-      </div>
-    );
-  }
+  // A queued notification or another conversation's prompt reads like the delivered ones: the
+  // automated bubble, `⚙ <reason> · from <source>` before its timing (TUI parity), never your bubble.
+  const automated = !!q.automation && ownerRelayedText(q.text, { automation: q.automation }) === null;
+  const why = automated
+    ? notificationBubble(q.text, q.automation, AUTOMATION_LABELS[q.automation!.kind] ?? q.automation!.kind, (id) => app.sidebar.conversations.value.get(id)?.title?.split("\n")[0]).label
+    : null;
   return (
-    <div class={`row-user queued${removing ? " removing" : ""}`} data-key={`q:${q.id}`}>
-      <button class="queued-hit" aria-label="Queued message actions" onClick={() => openQueuedActions(app, q)} onContextMenu={onLong}>
+    <div class={`row-user queued${automated ? " automated" : ""}${removing ? " removing" : ""}`} data-key={`q:${q.id}`}>
+      <button class="queued-hit" aria-label={automated ? `Queued automated message, ${why!.replace(/^⚙ /, "")}: actions` : "Queued message actions"} onClick={() => openQueuedActions(app, q)} onContextMenu={onLong}>
         <div class="bubble">
           {text && <div class="bubble-text">{text}</div>}
           {files.length > 0 && <div class="bubble-files meta">{files.map((f) => <span>📎 {f.name}</span>)}</div>}
@@ -80,7 +73,7 @@ export function QueuedRow({ q }: { q: QueuedMessageInfo }) {
       {q.images?.length ? <ImageStrip images={q.images} convId={q.convId} /> : null}
       <div class={`queued-label meta${error ? " error-text" : ""}`}>
         {(optimistic || removing) && <span class="spinner queued-spin" />}
-        {removing ? "Removing…" : error ? error : `${tuiQueueLabel(q, app.sidebar.conversations.value.get(q.convId)?.provider)}${q.command ? ` · ${q.command.name}` : ""}`}
+        {removing ? "Removing…" : error ? error : `${why ? `${why} · ` : ""}${tuiQueueLabel(q, app.sidebar.conversations.value.get(q.convId)?.provider)}${q.command ? ` · ${q.command.name}` : ""}`}
       </div>
     </div>
   );

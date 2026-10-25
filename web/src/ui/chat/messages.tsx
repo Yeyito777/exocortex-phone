@@ -18,7 +18,7 @@ import { metadataLabel, metadataParts, metadataText, metadataWhen } from "./meta
 import { openMessageActions, registerMessageAction, type MessageActionContext } from "./message-actions";
 import { msgPlainText } from "./plaintext";
 import { useLocalDay, useSecondTick } from "../time";
-import { AUTOMATION_LABELS, notificationLabel, notificationPreview, ownerRelay, userBubble, type AssistantFold, type GutterEntry, type MergedFold, type LiveFold, type RunFold } from "./fold";
+import { AUTOMATION_LABELS, notificationBubble, notificationLabel, notificationPreview, ownerRelay, userBubble, type AssistantFold, type GutterEntry, type MergedFold, type LiveFold, type RunFold, type UserBubble } from "./fold";
 import { userMessageActions } from "../turns/RewindSheet";
 
 /** Assistant messages show at most this many blocks before "Open all N blocks" (PAR-134). */
@@ -45,11 +45,16 @@ registerMessageAction({
   run: (m, ctx) => { openReader({ title: m.kind === "assistant" ? "Response" : m.kind === "user" ? "Message" : "System notice", text: msgPlainText(m, plainEnv(ctx)) }); },
 });
 
-export const MessageRow = memo(function MessageRow({ msg, store, meta, live, fold, run, merged, gutter }: { msg: Msg; store: TranscriptStore; meta: MessageMetadata | null; live?: boolean; fold?: AssistantFold | LiveFold | null; run?: RunFold | null; merged?: MergedFold | null; gutter?: GutterEntry | null }) {
+/**
+ * `note`: a user message's notification label (fold.ts notificationLabel with the
+ * conversation's own subagents), when the transcript worked it out; else it is
+ * read from the message alone.
+ */
+export const MessageRow = memo(function MessageRow({ msg, store, meta, live, fold, run, merged, gutter, note }: { msg: Msg; store: TranscriptStore; meta: MessageMetadata | null; live?: boolean; fold?: AssistantFold | LiveFold | null; run?: RunFold | null; merged?: MergedFold | null; gutter?: GutterEntry | null; note?: string | null }) {
   // Gutter style (PAR-407): folded work and notifications leave no row, only a thin mark at the left edge.
   if (gutter && !gutter.open && gutter.role === "hidden") return <div data-key={msg.key} class="row-hidden" />;
   if (gutter && !gutter.open && gutter.role === "line") return <div data-key={msg.key} data-fold={gutter.group} class="gutter-line">{gutter.mark && <GutterMark gutter={gutter} store={store} />}</div>;
-  const row = messageRow(msg, store, meta, live, fold, run, merged);
+  const row = messageRow(msg, store, meta, live, fold, run, merged, note);
   return gutter?.mark ? <div data-key={msg.key} data-fold={gutter.group} class="gutter-host">{row}<GutterMark gutter={gutter} store={store} /></div> : row;
 });
 
@@ -72,7 +77,7 @@ function toggleFold(e: Event, store: TranscriptStore, key: string): void {
   if (top !== undefined) transcriptControl(store.convId)?.pinFold(key, top);
 }
 
-function messageRow(msg: Msg, store: TranscriptStore, meta: MessageMetadata | null, live: boolean | undefined, fold: AssistantFold | LiveFold | null | undefined, run: RunFold | null | undefined, merged: MergedFold | null | undefined) {
+function messageRow(msg: Msg, store: TranscriptStore, meta: MessageMetadata | null, live: boolean | undefined, fold: AssistantFold | LiveFold | null | undefined, run: RunFold | null | undefined, merged: MergedFold | null | undefined, note: string | null | undefined) {
   // A closed run of background turns: one row on its first message, the rest hidden.
   if (run && !run.open) return run.header === null ? <div data-key={msg.key} class="row-hidden" /> : <RunRow run={run} store={store} rowKey={msg.key} />;
   // A notification folded into its turn's work row shows only while that turn is open.
@@ -80,7 +85,7 @@ function messageRow(msg: Msg, store: TranscriptStore, meta: MessageMetadata | nu
   switch (msg.kind) {
     case "user": {
       if (msg.metadata?.system) return <SystemRow msg={{ kind: "system", key: msg.key, text: msg.text }} store={store} />;
-      const label = notificationLabel(msg);
+      const label = note !== undefined ? note : notificationLabel(msg);
       return label ? <NotificationRow msg={msg} store={store} label={label} run={run ?? null} {...(merged ? { merged } : {})} /> : <UserRow msg={msg} store={store} />;
     }
     case "assistant":
@@ -112,19 +117,34 @@ function shouldIgnoreTap(e: MouseEvent): boolean {
   return !!sel && !sel.isCollapsed;
 }
 
+/** A conversation's title by id, for the line under a message another conversation sent. */
+function useConversationTitle(): (id: string) => string | undefined {
+  const app = useApp();
+  return (id) => app.sidebar.conversations.value.get(id)?.title?.split("\n")[0];
+}
+
 function UserRow({ msg, store }: { msg: UserMsg; store: TranscriptStore }) {
+  // Only the owner's own words get their bubble; another conversation's prompt is automated, labelled with its sender.
+  const bubble = userBubble(msg, useConversationTitle());
+  return (
+    <div class={`row-user${msg.optimistic ? " optimistic" : ""}${bubble.automated ? " automated" : ""}`} data-key={msg.key}>
+      <BubbleBody msg={msg} store={store} bubble={bubble} />
+    </div>
+  );
+}
+
+/** A user-role message's bubble, its images, and the line under it (why it is there, or where the owner's words came from). */
+function BubbleBody({ msg, store, bubble }: { msg: UserMsg; store: TranscriptStore; bubble: UserBubble }) {
   const app = useApp();
   // The owner's own relayed Discord/WhatsApp message reads as theirs.
   const relay = ownerRelay(msg);
   const parts = splitUserText(relay?.text ?? msg.text);
-  // Only the owner's own words get their bubble; another conversation's prompt is automated, labelled with its sender.
-  const bubble = userBubble(msg, (id) => app.sidebar.conversations.value.get(id)?.title?.split("\n")[0]);
   const automated = bubble.automated;
   const ctx = { app, store, convId: store.convId };
   const images = msg.images ?? [];
   const viewable = images.filter((i) => i.base64 || i.imageId);
   return (
-    <div class={`row-user${msg.optimistic ? " optimistic" : ""}${automated ? " automated" : ""}`} data-key={msg.key}>
+    <>
       <div class="bubble selectable" onClick={(e) => onMessageTap(e, msg, ctx)} role="article" aria-label={automated ? `Automated message, ${bubble.label?.replace(/^⚙ /, "")}` : "Your message"}>
         {parts.map((p, i) => p.kind === "text"
           ? <div class="bubble-text" key={i}>{p.text}</div>
@@ -134,15 +154,10 @@ function UserRow({ msg, store }: { msg: UserMsg; store: TranscriptStore }) {
       {viewable.length > 0 && <ImageStrip images={viewable} convId={store.convId} square />}
       {images.length > viewable.length && <div class="image-count meta">{images.length - viewable.length} image attachment{images.length - viewable.length === 1 ? "" : "s"}</div>}
       {bubble.label && <div class="automation-label meta">{bubble.label}</div>}
-    </div>
+    </>
   );
 }
 
-/**
- * A notification (subagent completion, wake, message from another conversation…)
- * is never drawn as the user's bubble: on the assistant's side, one tappable
- * line when folded, its full text behind a muted rail when open.
- */
 /**
  * A run of background turns (PAR-406): `3 BACKGROUND TURNS · 9 TOOL CALLS`, or
  * one turn's label and preview. Tapping opens the run into its turns.
@@ -164,27 +179,35 @@ function RunRow({ run, store, rowKey }: { run: RunFold; store: TranscriptStore; 
   return <div class="row-run" data-key={rowKey} data-fold={run.run}><RunHead run={run} store={store} /></div>;
 }
 
+/**
+ * A notification (subagent completion or message, wake, external message…) is
+ * never drawn as the owner's bubble: folded, one tappable line on the
+ * assistant's side; shown (Show all work, an opened fold, a tap), the automated
+ * bubble with `⚙ <reason> · from <source>` below it (TUI: Ctrl+O).
+ */
 function NotificationRow({ msg, store, label, run, merged }: { msg: UserMsg; store: TranscriptStore; label: string; run: RunFold | null; merged?: MergedFold }) {
   const app = useApp();
+  const title = useConversationTitle();
   const showAll = app.settings.value.value.showTurnWork;
   // Folded into its turn: shown (in full) only while that turn is open, which also closes it.
   const open = showAll || merged?.open === true || isExpanded(store.convId, msg.key, false);
   if (merged && !merged.open && !showAll) return <div class="row-notification" data-key={msg.key}>{run?.open && run.header !== null && <RunHead run={run} store={store} />}</div>;
-  const ctx = { app, store, convId: store.convId };
-  const images = (msg.images ?? []).filter((i) => i.base64 || i.imageId);
+  // Opened on its own (a tap on its line), its line stays to fold it again.
+  const toggles = !showAll && !merged;
   return (
     <div class={`row-notification${open ? " open" : ""}`} data-key={msg.key} data-fold={foldKeys(run?.open && run.header !== null ? run.run : null, merged?.lead ? merged.turn : null)}>
       {run?.open && run.header !== null && <RunHead run={run} store={store} />}
       {merged?.lead && <TurnFoldRow fold={{ hidden: null, summary: merged.lead, turn: merged.turn, open: true }} store={store} working={false} />}
-      <button class="notif-head" aria-expanded={open} disabled={showAll || !!merged}
-        aria-label={open ? `Notification, ${label}` : `Notification, ${label}: ${notificationPreview(msg.text).slice(0, 200)}`}
-        onClick={() => { app.haptic("selection"); toggleExpanded(store.convId, msg.key); }}>
-        {!showAll && <span class="disc-chevron"><IconChevronRight /></span>}
-        <span class="eyebrow notif-label">{label}</span>
-        {!open && <span class="disc-preview">{notificationPreview(msg.text)}</span>}
-      </button>
-      {open && <div class="notif-body selectable" onClick={(e) => onMessageTap(e, msg, ctx)}>{msg.text}</div>}
-      {open && images.length > 0 && <ImageStrip images={images} convId={store.convId} square />}
+      {(!open || toggles) && (
+        <button class="notif-head" aria-expanded={open}
+          aria-label={open ? `Notification, ${label}` : `Notification, ${label}: ${notificationPreview(msg.text).slice(0, 200)}`}
+          onClick={() => { app.haptic("selection"); toggleExpanded(store.convId, msg.key); }}>
+          <span class="disc-chevron"><IconChevronRight /></span>
+          <span class="eyebrow notif-label">{label}</span>
+          {!open && <span class="disc-preview">{notificationPreview(msg.text)}</span>}
+        </button>
+      )}
+      {open && <div class="row-user automated notif-bubble"><BubbleBody msg={msg} store={store} bubble={notificationBubble(msg.text, msg.automation ?? msg.metadata?.automation, label, title)} /></div>}
     </div>
   );
 }

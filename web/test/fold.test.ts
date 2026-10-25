@@ -2,7 +2,7 @@
 import { expect, test } from "bun:test";
 import type { Block } from "../src/daemon/types";
 import type { AssistantMsg, Msg, UserMsg } from "../src/state/transcript/model";
-import { notificationLabel, notificationPreview, planFold as planAny, sameFold, turnKey, userBubble, type FoldStyle } from "../src/ui/chat/fold";
+import { notificationBubble, notificationLabel, notificationPreview, ownSubagentIds, planFold as planAny, sameFold, turnKey, userBubble, type FoldStyle } from "../src/ui/chat/fold";
 
 // The earlier rows look (kept behind the hidden `foldStyle: "rows"` setting); gutter tests at the end.
 const planFold = (msgs: readonly Msg[], live: Block[] | null, isOpen: (key: string) => boolean) => planAny(msgs, live, isOpen, "rows");
@@ -377,4 +377,43 @@ test("gutter: images the attach tool added stay in view when a message went into
   // A turn that only attached them keeps them before the next prompt too.
   const only: Msg[] = [user("u:0", "send the chart"), ai("a:0", attach), user("u:1", "thanks"), ai("a:1", [text("Sure.")])];
   expect(planAny(only, null, closed).gutter.get("a:0")?.role ?? "shown").not.toBe("hidden");
+});
+
+test("a top-level conversation's own subagents' messages fold like notifications; a subagent's parent's prompts never do", () => {
+  const conversations = new Map([
+    ["wren", { id: "wren" }],
+    ["timeline", { id: "timeline", parentConversationId: "wren" }],
+    ["stranger", { id: "stranger" }],
+  ]);
+  const own = ownSubagentIds("wren", conversations)!;
+  expect([...own]).toEqual(["timeline"]);
+  expect(ownSubagentIds("timeline", conversations)).toBeNull();
+  expect(ownSubagentIds("missing", conversations)).toBeNull();
+  const ownSubagent = (id: string) => own.has(id);
+  const up = user("u:2", "FYI: the feed API changed.", { kind: "exo_send", sourceId: "timeline" });
+  const stranger = user("u:3", "Heads up.", { kind: "exo_send", sourceId: "stranger" });
+  expect(notificationLabel(up, ownSubagent)).toBe("Exo delegation");
+  expect(notificationLabel(up)).toBeNull();
+  expect(notificationLabel(stranger, ownSubagent)).toBeNull();
+  // Gutter style: the message folds away with the turn it led, the reply carries the mark.
+  const msgs: Msg[] = [user("u:1", "build it"), ai("a:1", [text("Delegated.")]), up, ai("a:2", [...call("c1"), text("Noted.")])];
+  const plan = planAny(msgs, null, closed, "gutter", true, undefined, ownSubagent);
+  expect(plan.gutter.get("u:2")?.role).toBe("hidden");
+  expect(plan.gutter.get("a:2")?.role).toBe("host");
+  expect(planAny(msgs, null, closed, "gutter", true).gutter.get("u:2")).toBeUndefined();
+  // Live: it leads the working row like a notification.
+  const live = planAny([...msgs.slice(0, 3)], [...call("c2"), ...call("c3")], closed, "gutter", true, undefined, ownSubagent);
+  expect(live.live!.summary).toBe("Exo delegation · 1 tool call");
+});
+
+test("shown in full, a notification is the automated bubble with why it is there and who sent it", () => {
+  const title = (id: string) => (id === "timeline" ? "You are the timeline feature agent" : undefined);
+  const bubble = (m: UserMsg, label: string) => notificationBubble(m.text, m.automation, label, title);
+  expect(bubble(user("n:1", "[notification] Subagent stopped: exo:timeline", { kind: "subagent_completion", sourceId: "timeline" }), "Subagent completion"))
+    .toEqual({ automated: true, label: "⚙ Subagent completion · from You are the timeline feature agent" });
+  expect(bubble(user("n:2", "FYI", { kind: "exo_send", sourceId: "timeline" }), "Exo delegation").label).toBe("⚙ Exo delegation · from You are the timeline feature agent");
+  expect(bubble(user("n:3", "[notification] Discord/paramount · DM\nFede [ch:1]\n\n→ Fede <@4>:\nhey", { kind: "external_notification" }), "Notification").label).toBe("⚙ Notification · from Discord/paramount · DM");
+  expect(bubble(user("n:4", "Process the latest subscription event.", { kind: "external_notification" }), "Notification").label).toBe("⚙ Notification");
+  expect(bubble(user("n:5", "[chrono wake: chrono:abc] check", { kind: "chrono_wake", sourceId: "chrono:abc" }), "Chrono").label).toBe("⚙ Chrono");
+  expect(bubble(user("n:6", "[notification] Subagent completed: exo:old"), "Notification").label).toBe("⚙ Notification");
 });

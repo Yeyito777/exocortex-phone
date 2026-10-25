@@ -168,7 +168,7 @@ assert((await p.locator(".blk-tool").allTextContents()).some((t) => t.includes("
 await shot("05b-find-opened-turn");
 await p.locator(".gutter-mark.open").first().click();
 
-// 4c. The queue shows only the owner's own messages; Show all work adds notifications, on the left.
+// 4c. The queue shows only the owner's own messages; Show all work adds notifications, in the automated bubble.
 await p.evaluate(() => {
   const app = (window as any).__exoApp;
   app.sidebar.queue.value = [
@@ -177,12 +177,13 @@ await p.evaluate(() => {
   ];
 });
 await p.waitForTimeout(300);
-assert(await count(".row-user.queued") === 1 && await count(".row-notification.queued") === 0, "folded: only the owner's queued message shows");
+assert(await count(".row-user.queued") === 1 && await count(".row-user.queued.automated") === 0, "folded: only the owner's queued message shows");
 await toBottom();
 await shot("11-queue-folded");
 await p.evaluate(() => (window as any).__exoApp.settings.update({ showTurnWork: true }));
 await p.waitForTimeout(400);
-assert(await count(".row-notification.queued") === 1, "Show all work: the queued notification shows, on the left");
+assert(await count(".row-user.queued.automated") === 1, "Show all work: the queued notification shows, in the automated bubble");
+assert((await p.locator(".row-user.queued.automated .queued-label").textContent())?.startsWith("⚙ Notification · from Gmail · new mail from TA"), "its label says why it is there");
 await toBottom();
 await shot("12-queue-show-all");
 await p.evaluate(() => { const app = (window as any).__exoApp; app.settings.update({ showTurnWork: false }); app.sidebar.queue.value = []; });
@@ -207,7 +208,7 @@ await p.locator(".turn-fold", { hasText: /Subagent completion/i }).first().click
 await p.waitForTimeout(400);
 const rowsOpen = await p.evaluate(() => {
   const head = document.querySelector<HTMLElement>(".turn-fold.open")!;
-  const note = document.querySelector<HTMLElement>(".row-notification.open .notif-body")!;
+  const note = document.querySelector<HTMLElement>(".row-notification.open .bubble")!;
   const tool = document.querySelector<HTMLElement>(".blk-tool")!;
   return { head: head.getBoundingClientRect().top, note: note.getBoundingClientRect().top, tool: tool.getBoundingClientRect().top, inNote: !!head.closest(".row-notification") };
 });
@@ -228,6 +229,32 @@ await show("split", [
   ai([["ssh zurich df", "ok"]], "All healthy."),
 ]);
 assert(await count(".meta-line") === 2, `no lone footer before the notice (${await count(".meta-line")} footers)`);
+
+// 4f. A top-level conversation's own subagents: their messages and notices fold away; Show all work
+// shows them as the automated bubble, from the subagent. A subagent's own conversation keeps its parent's prompts.
+await p.evaluate(() => {
+  const app = (window as any).__exoApp;
+  const summary = (id: string, title: string, parentConversationId?: string) => [id, { id, title, provider: "anthropic", model: "claude-opus-5-5", effort: "high", fastMode: false, createdAt: 1, updatedAt: 1, messageCount: 2, marked: false, pinned: false, streaming: false, unread: false, sortOrder: 0, folderId: null, ...(parentConversationId ? { parentConversationId } : {}) }];
+  app.sidebar.conversations.value = new Map([...app.sidebar.conversations.value, summary("wren", "rebuild twitter iphone app"), summary("timeline", "You are the timeline feature agent", "wren")]);
+});
+const childEntries = [
+  user("build the timeline"), ai([], "Delegated to the timeline agent."),
+  user("FYI: the feed API changed shape.", { kind: "exo_send", sourceId: "timeline" }), ai([], "Noted the API change."),
+  user("[notification] Subagent replied (still working): exo:timeline\nTask: timeline\nWoken by: your message\n\nResult:\nfeed half done", { kind: "subagent_completion", sourceId: "timeline" }), ai([], "It is still working."),
+  user("[notification] Subagent completed: exo:timeline\nTask: timeline\n\nResult:\nTimeline merged as 3f2a1c.", { kind: "subagent_completion", sourceId: "timeline" }), ai([["git log -1", "3f2a1c"]], "Timeline is in."),
+];
+await show("wren", childEntries);
+assert(await count(".row-user.automated") === 0 && await count(".row-notification") === 0, "top-level: its subagents' messages leave no row");
+assert((await p.locator(".transcript").textContent())?.includes("Timeline is in.") && !(await p.locator(".transcript").textContent())?.includes("feed API changed"), "top-level: the replies stay, the subagent's words fold");
+await shot("10b-subagent-folded");
+await p.evaluate(() => (window as any).__exoApp.settings.update({ showTurnWork: true }));
+await p.waitForTimeout(400);
+const childLabels = await p.locator(".row-notification.open .automation-label").allTextContents();
+assert(JSON.stringify(childLabels) === JSON.stringify(["⚙ Exo delegation · from You are the timeline feature agent", "⚙ Subagent completion · from You are the timeline feature agent", "⚙ Subagent completion · from You are the timeline feature agent"]), `Show all work: automated bubbles from the subagent: ${JSON.stringify(childLabels)}`);
+await shot("10c-subagent-show-all");
+await p.evaluate(() => (window as any).__exoApp.settings.update({ showTurnWork: false }));
+await show("timeline", [user("Rebuild the timeline.", { kind: "exo_send", sourceId: "wren" }), ai([], "On it.")]);
+assert((await p.locator(".row-user.automated .automation-label").allTextContents()).join() === "⚙ Exo delegation · from rebuild twitter iphone app", "a subagent keeps its parent's prompt in view");
 
 // 5. The live turn: only the newest command, under a working row.
 await show("live", [user("Run ls, sleep 20, uname -a and sleep 40, one per tool call, then say done.")]);

@@ -35,7 +35,7 @@ import { onTranscriptClick, onTranscriptCopy } from "./interactions";
 import { registerTranscriptControl } from "./control";
 import { openFileLink } from "./filelinks";
 import { closeFoldsOnShowAll, disclosureSet, loadDisclosures } from "./expansion";
-import { notificationLabel, planFold, sameFold, sameGutter, sameRun, type GutterEntry, type AssistantFold, type LiveFold, type MergedFold, type RunFold } from "./fold";
+import { notificationLabel, ownSubagentIds, planFold, sameFold, sameGutter, sameRun, type GutterEntry, type AssistantFold, type LiveFold, type MergedFold, type OwnSubagent, type RunFold } from "./fold";
 import { textScale } from "../a11y/textsize";
 import "./transcript.css";
 
@@ -83,9 +83,11 @@ interface Row {
   merged: MergedFold | null;
   /** Its place in a fold group (gutter style). */
   gutter: GutterEntry | null;
+  /** A user message's notification label, or null for a prompt. */
+  note: string | null;
 }
 
-function buildRows(messages: readonly Msg[], tail: readonly Msg[], pendingFollows: boolean, folds: ReadonlyMap<string, AssistantFold> | null, runs: ReadonlyMap<string, RunFold>, merged: ReadonlyMap<string, MergedFold>, gutter: ReadonlyMap<string, GutterEntry>, isOpen: (key: string) => boolean): Row[] {
+function buildRows(messages: readonly Msg[], tail: readonly Msg[], pendingFollows: boolean, folds: ReadonlyMap<string, AssistantFold> | null, runs: ReadonlyMap<string, RunFold>, merged: ReadonlyMap<string, MergedFold>, gutter: ReadonlyMap<string, GutterEntry>, isOpen: (key: string) => boolean, ownSubagent: OwnSubagent | undefined): Row[] {
   const all = tail.length ? [...messages, ...tail] : messages;
   const metas = footerMetadata(all, pendingFollows && !tail.length);
   // Folded work that shows nothing (a turn a notice split, its first part all folded) leaves no lone footer.
@@ -98,15 +100,19 @@ function buildRows(messages: readonly Msg[], tail: readonly Msg[], pendingFollow
     for (let j = i; j >= 0 && all[j]!.kind === "assistant"; j--) if (shows(all[j]!)) return true;
     return false;
   };
-  return all.map((msg, i) => ({
-    msg,
-    meta: metas.has(i) && (!folds || footerShows(i)) ? metas.get(i)! : null,
-    fold: folds?.get(msg.key) ?? null,
-    folded: !!folds && msg.kind === "user" && !msg.metadata?.system && !isOpen(msg.key) && notificationLabel(msg) !== null,
-    run: runs.get(msg.key) ?? null,
-    merged: merged.get(msg.key) ?? null,
-    gutter: gutter.get(msg.key) ?? null,
-  }));
+  return all.map((msg, i) => {
+    const note = msg.kind === "user" && !msg.metadata?.system ? notificationLabel(msg, ownSubagent) : null;
+    return {
+      msg,
+      meta: metas.has(i) && (!folds || footerShows(i)) ? metas.get(i)! : null,
+      fold: folds?.get(msg.key) ?? null,
+      folded: !!folds && note !== null && !isOpen(msg.key),
+      run: runs.get(msg.key) ?? null,
+      merged: merged.get(msg.key) ?? null,
+      gutter: gutter.get(msg.key) ?? null,
+      note,
+    };
+  });
 }
 
 type MergedMap = ReadonlyMap<string, MergedFold>;
@@ -148,8 +154,13 @@ function useStableMerged(next: MergedMap | null): MergedMap {
   return prev.current.out;
 }
 
-/** Folded history hides queued notifications too: only the owner's own (typed or relayed) messages wait at the bottom. */
-function ownQueued(q: QueuedMessageInfo): boolean {
+/**
+ * Folded history hides queued notifications too: only prompts wait at the bottom
+ * (the owner's own, typed or relayed, and a parent conversation's), not a
+ * top-level conversation's own subagents' messages.
+ */
+function ownQueued(q: QueuedMessageInfo, ownSubagent: OwnSubagent | undefined): boolean {
+  if (q.automation?.kind === "exo_send") return !(q.automation.sourceId && ownSubagent?.(q.automation.sourceId));
   return !q.automation || ownerRelayedText(q.text, { automation: q.automation }) !== null;
 }
 
@@ -255,9 +266,20 @@ export function Transcript({ store }: { store: TranscriptStore }) {
   const foldMarks = app.settings.value.value.foldMarks !== false;
   const toggled = disclosureSet(store.convId).value;
   const isOpen = (key: string) => toggled.has(key);
+  // A top-level conversation's own subagents: their messages fold like notifications.
+  // Keyed by the id list so a sidebar update that changes no parent keeps the plan.
+  const subagentList = useMemo(() => {
+    const ids = ownSubagentIds(store.convId, app.sidebar.conversations.value);
+    return ids ? [...ids].sort().join(" ") : null;
+  }, [store.convId, app.sidebar.conversations.value]);
+  const ownSubagent = useMemo<OwnSubagent | undefined>(() => {
+    if (subagentList === null) return undefined;
+    const ids = new Set(subagentList ? subagentList.split(" ") : []);
+    return (id) => ids.has(id);
+  }, [subagentList]);
   const plan = useMemo(
-    () => (collapse ? planFold(state.tail.length ? [...messages, ...state.tail] : messages, pending && !state.tail.length ? pending.blocks : null, isOpen, foldStyle, foldMarks, pending?.metadata.startedAt) : null),
-    [collapse, messages, state.tail, pending?.blocks, pending?.metadata.startedAt, toggled, foldStyle, foldMarks],
+    () => (collapse ? planFold(state.tail.length ? [...messages, ...state.tail] : messages, pending && !state.tail.length ? pending.blocks : null, isOpen, foldStyle, foldMarks, pending?.metadata.startedAt, ownSubagent) : null),
+    [collapse, messages, state.tail, pending?.blocks, pending?.metadata.startedAt, toggled, foldStyle, foldMarks, ownSubagent],
   );
   const folds = useStableFolds(plan?.byKey ?? null, plan?.live ?? null, (keys) => { for (const key of keys) heights.current.delete(key); });
   const lastCollapse = useRef(collapse);
@@ -265,7 +287,7 @@ export function Transcript({ store }: { store: TranscriptStore }) {
   const runs = useStableRuns(plan?.runs ?? null, (keys) => { for (const key of keys) heights.current.delete(key); });
   const merged = useStableMerged(plan?.merged ?? null);
   const gutter = useStableGutter(plan?.gutter ?? null, (keys) => { for (const key of keys) heights.current.delete(key); });
-  const rows = useMemo(() => buildRows(messages, state.tail, !!pending, folds.byKey, runs, merged, gutter, isOpen), [messages, state.tail, !!pending, folds.byKey, runs, merged, gutter, toggled]);
+  const rows = useMemo(() => buildRows(messages, state.tail, !!pending, folds.byKey, runs, merged, gutter, isOpen, ownSubagent), [messages, state.tail, !!pending, folds.byKey, runs, merged, gutter, toggled, ownSubagent]);
   const pendingMeta = useMemo(() => (pending ? segmentMetadata(messages, messages.length - 1, pending.metadata) : null), [pending, messages]);
   const indexByKey = useMemo(() => new Map(rows.map((r, i) => [r.msg.key, i])), [rows]);
 
@@ -721,9 +743,9 @@ export function Transcript({ store }: { store: TranscriptStore }) {
           </div>
           <div class="vrows" ref={vrows}>
             {/* One keyed list: the live tail keeps its element when it completes into a history row. */}
-            {visibleRows.map((r) => <MessageRow key={r.msg.key} msg={r.msg} store={store} meta={r.meta} fold={r.fold} run={r.run} merged={r.merged} gutter={r.gutter} />)
+            {visibleRows.map((r) => <MessageRow key={r.msg.key} msg={r.msg} store={store} meta={r.meta} fold={r.fold} run={r.run} merged={r.merged} gutter={r.gutter} note={r.note} />)
               .concat(atEnd && pending ? [<MessageRow key={pending.key} msg={pendingAsMsg(pending)} store={store} meta={pendingMeta} live fold={folds.live} />] : [])}
-            {atEnd && orderQueued(collapse ? queued.filter(ownQueued) : queued).map((q) => <QueuedRow key={`q:${q.id}`} q={q} />)}
+            {atEnd && orderQueued(collapse ? queued.filter((q) => ownQueued(q, ownSubagent)) : queued).map((q) => <QueuedRow key={`q:${q.id}`} q={q} />)}
           </div>
           {!atEnd && <div class="vspacer" data-key="__below" style={{ height: `${Math.round(estBelow)}px` }} />}
           <TranscriptStatus store={store} empty={!rows.length && !pending} />
