@@ -5,9 +5,6 @@
 .row-user.queued > .queued-hit:active { opacity: 0.4; }
 .row-user.queued .image-strip { opacity: 0.62; }
 .row-user.queued.removing > .queued-hit { opacity: 0.3; }
-.row-notification.queued > .queued-hit { display: flex; flex-wrap: wrap; align-items: baseline; gap: 6px 8px; max-width: 100%; text-align: left; opacity: 0.62; }
-.row-notification.queued > .queued-hit > .notif-body { flex-basis: 100%; }
-.row-notification.queued.removing > .queued-hit { opacity: 0.3; }
 .queued-label { display: inline-flex; align-items: center; gap: 6px; opacity: 0.8; }
 .queued-label.error-text { color: var(--error); opacity: 1; font-style: normal; }
 .queued-spin { width: 10px; height: 10px; }

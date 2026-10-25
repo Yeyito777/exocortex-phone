@@ -43,6 +43,12 @@ export interface OpenAIProviderConfig {
      * stream open and retries when the usage window resets. Defaults to false.
      */
     retryOnUsageLimitReset?: boolean;
+    /**
+     * Monthly spending budget in USD for an API-key login. The status bar then
+     * draws the key's spend as bars: the month against it, today against what
+     * was left of it this morning spread over the days left. Unset: plain amounts.
+     */
+    monthlyBudgetUsd?: number;
 }
 export interface DeepSeekProviderConfig {
     /** Override the OpenAI-compatible DeepSeek API base URL. Defaults to https://api.deepseek.com. */
@@ -135,6 +141,8 @@ export interface TuiConfig {
     sidebarFolders?: "navigate" | "tree";
     /** Display math: typeset images on Kitty-graphics terminals ("auto", default), always "text", or force "image". */
     math?: "auto" | "text" | "image";
+    /** Scroll the message area with terminal scroll regions (DECSTBM + SU/SD) and draw only exposed rows; default true. */
+    scrollRegions?: boolean;
 }
 export interface ExocortexConfig {
     /** Active TUI theme name. */

@@ -168,14 +168,6 @@
 .notif-label { font-style: italic; }
 .notif-head:disabled { opacity: 1; }
 .row-notification { display: flex; flex-direction: column; gap: 6px; min-width: 0; }
-.notif-body {
-  padding: 2px 0 2px 10px;
-  border-left: 2px solid color-mix(in srgb, var(--muted) 45%, transparent);
-  font-size: calc(12.5px * var(--text-scale));
-  line-height: 1.5;
-  white-space: pre-wrap;
-  overflow-wrap: anywhere;
-}
 
 /* Gutter style (PAR-407): a hairline in the left padding where work is folded; tapping it opens that spot. */
 .gutter-host { position: relative; display: flex; flex-direction: column; min-width: 0; }

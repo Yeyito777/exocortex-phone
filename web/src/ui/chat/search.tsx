@@ -16,7 +16,7 @@ import { transcriptControl } from "./control";
 import { isHiddenMsg } from "./messages";
 import { msgPlainText, roleLabel, type PlainTextEnv } from "./plaintext";
 import { disclosureSet, toggleExpanded } from "./expansion";
-import { notificationLabel, planFold } from "./fold";
+import { notificationLabel, ownSubagentIds, planFold } from "./fold";
 import "./search.css";
 
 export const SEARCH_DEBOUNCE_MS = 180;
@@ -85,10 +85,13 @@ export function openFoldedHit(app: App, store: TranscriptStore, key: string, que
   const msg = msgs.find((m) => m.key === key);
   if (!msg) return;
   const settings = app.settings.value.peek();
+  // A top-level conversation's own subagents' messages fold like notifications (Transcript).
+  const subagents = ownSubagentIds(store.convId, app.sidebar.conversations.peek());
+  const ownSubagent = subagents ? (id: string) => subagents.has(id) : undefined;
   if ((settings.foldStyle ?? "gutter") === "gutter") {
     // Gutter style: open the folded stretch holding the hit (a reply's own words already show).
     const toggledNow = disclosureSet(store.convId).peek();
-    const plan = planFold(msgs, null, (k) => toggledNow.has(k), "gutter", settings.foldMarks !== false);
+    const plan = planFold(msgs, null, (k) => toggledNow.has(k), "gutter", settings.foldMarks !== false, undefined, ownSubagent);
     const entry = plan.gutter.get(key);
     if (!entry || entry.open) return;
     const own = msg.kind === "assistant" ? plan.byKey.get(key) : null;
@@ -96,18 +99,18 @@ export function openFoldedHit(app: App, store: TranscriptStore, key: string, que
     return;
   }
   // A hit inside a closed run of background turns opens the run first.
-  const run = planFold(msgs, null, (k) => disclosureSet(store.convId).peek().has(k), "rows").runs.get(key);
+  const run = planFold(msgs, null, (k) => disclosureSet(store.convId).peek().has(k), "rows", true, undefined, ownSubagent).runs.get(key);
   if (run && !run.open) toggleExpanded(store.convId, run.run);
   const toggled = disclosureSet(store.convId).peek();
   if (msg.kind === "user") {
     // A notification folded into its turn's work row opens with that turn.
-    const merged = planFold(msgs, null, (k) => toggled.has(k), "rows").merged.get(key);
+    const merged = planFold(msgs, null, (k) => toggled.has(k), "rows", true, undefined, ownSubagent).merged.get(key);
     if (merged) { if (!merged.open) toggleExpanded(store.convId, merged.turn); return; }
-    if (notificationLabel(msg) && !toggled.has(msg.key)) toggleExpanded(store.convId, msg.key);
+    if (notificationLabel(msg, ownSubagent) && !toggled.has(msg.key)) toggleExpanded(store.convId, msg.key);
     return;
   }
   if (msg.kind !== "assistant") return;
-  const plan = planFold(msgs, null, (turn) => toggled.has(turn), "rows").byKey.get(key);
+  const plan = planFold(msgs, null, (turn) => toggled.has(turn), "rows", true, undefined, ownSubagent).byKey.get(key);
   if (!plan?.hidden?.size || plan.open) return;
   if (hiddenHas(msg.blocks, plan.hidden, query)) toggleExpanded(store.convId, plan.turn);
 }
