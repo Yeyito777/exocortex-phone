@@ -2,7 +2,7 @@
 import { expect, test } from "bun:test";
 import type { Block } from "../src/daemon/types";
 import type { AssistantMsg, Msg, UserMsg } from "../src/state/transcript/model";
-import { notificationLabel, notificationPreview, planFold as planAny, sameFold, turnKey, type FoldStyle } from "../src/ui/chat/fold";
+import { notificationLabel, notificationPreview, planFold as planAny, sameFold, turnKey, userBubble, type FoldStyle } from "../src/ui/chat/fold";
 
 // The earlier rows look (kept behind the hidden `foldStyle: "rows"` setting); gutter tests at the end.
 const planFold = (msgs: readonly Msg[], live: Block[] | null, isOpen: (key: string) => boolean) => planAny(msgs, live, isOpen, "rows");
@@ -342,4 +342,19 @@ test("a notification delivered after a typed message: the command still stays un
   r.send(typed("also check memory", 5_000, "q1"));
   r.send({ type: "user_message", text: "[notification] Subagent completed: exo:1", startedAt: 6_000, queueId: "n1", automation: { kind: "subagent_completion" } });
   expect(frame(r.state)).toEqual(["run the checks", "also check memory", "* Working · Subagent completion", "bash uptime"]);
+});
+
+test("only the owner's own words get their bubble; another conversation's prompt is automated, from its sender", () => {
+  const titles = new Map([["gap354", "You are GAP354, a research agent"]]);
+  const title = (id: string) => titles.get(id);
+  const relay = "[notification] Discord/paramount · DM\nYeyito [ch:1]\n\n→ Yeyito <@3> [owner]:\nfix it\n[msg:5]";
+  expect(userBubble(user("u:1", "typed"), title)).toEqual({ automated: false, label: null });
+  expect(userBubble(user("u:2", relay, { kind: "external_notification" }), title)).toEqual({ automated: false, label: "via Discord/paramount · DM" });
+  expect(userBubble(user("u:3", "[GAP354 → manager] done", { kind: "exo_send", sourceId: "gap354" }), title))
+    .toEqual({ automated: true, label: "⚙ Exo delegation · from You are GAP354, a research agent" });
+  expect(userBubble(user("u:4", "by id", { kind: "exo_send", sourceId: "1791667824123-k14mhj" }), title))
+    .toEqual({ automated: true, label: "⚙ Exo delegation · from 1791667824123-k14mhj" });
+  expect(userBubble(user("u:5", "no id", { kind: "exo_send" }), title)).toEqual({ automated: true, label: "⚙ Exo delegation · from another conversation" });
+  expect(userBubble(user("u:6", "quoting\n→ Yeyito <@3> [owner]:\nhi", { kind: "exo_send", sourceId: "gap354" }), title).automated).toBe(true);
+  expect(userBubble(user("u:7", "wake", { kind: "chrono_wake" }), title)).toEqual({ automated: true, label: "⚙ Chrono" });
 });

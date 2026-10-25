@@ -18,7 +18,7 @@ import { metadataLabel, metadataParts, metadataText, metadataWhen } from "./meta
 import { openMessageActions, registerMessageAction, type MessageActionContext } from "./message-actions";
 import { msgPlainText } from "./plaintext";
 import { useLocalDay, useSecondTick } from "../time";
-import { AUTOMATION_LABELS, notificationLabel, notificationPreview, ownerRelay, type AssistantFold, type GutterEntry, type MergedFold, type LiveFold, type RunFold } from "./fold";
+import { AUTOMATION_LABELS, notificationLabel, notificationPreview, ownerRelay, userBubble, type AssistantFold, type GutterEntry, type MergedFold, type LiveFold, type RunFold } from "./fold";
 import { userMessageActions } from "../turns/RewindSheet";
 
 /** Assistant messages show at most this many blocks before "Open all N blocks" (PAR-134). */
@@ -117,17 +117,15 @@ function UserRow({ msg, store }: { msg: UserMsg; store: TranscriptStore }) {
   // The owner's own relayed Discord/WhatsApp message reads as theirs.
   const relay = ownerRelay(msg);
   const parts = splitUserText(relay?.text ?? msg.text);
-  // A parent conversation's delegation or follow-up reads as a prompt, labelled with its sender.
-  const sender = msg.automation?.kind === "exo_send"
-    ? app.sidebar.conversations.value.get(msg.automation.sourceId ?? "")?.title?.split("\n")[0] || "another conversation"
-    : null;
-  const automated = !!msg.automation && !relay && !sender;
+  // Only the owner's own words get their bubble; another conversation's prompt is automated, labelled with its sender.
+  const bubble = userBubble(msg, (id) => app.sidebar.conversations.value.get(id)?.title?.split("\n")[0]);
+  const automated = bubble.automated;
   const ctx = { app, store, convId: store.convId };
   const images = msg.images ?? [];
   const viewable = images.filter((i) => i.base64 || i.imageId);
   return (
     <div class={`row-user${msg.optimistic ? " optimistic" : ""}${automated ? " automated" : ""}`} data-key={msg.key}>
-      <div class="bubble selectable" onClick={(e) => onMessageTap(e, msg, ctx)} role="article" aria-label={automated ? `Automated message, ${AUTOMATION_LABELS[msg.automation!.kind] ?? "automation"}` : "Your message"}>
+      <div class="bubble selectable" onClick={(e) => onMessageTap(e, msg, ctx)} role="article" aria-label={automated ? `Automated message, ${bubble.label?.replace(/^⚙ /, "")}` : "Your message"}>
         {parts.map((p, i) => p.kind === "text"
           ? <div class="bubble-text" key={i}>{p.text}</div>
           : <FileChip key={i} name={p.name} size={p.sizeBytes} truncated={p.truncated} body={p.body} />)}
@@ -135,9 +133,7 @@ function UserRow({ msg, store }: { msg: UserMsg; store: TranscriptStore }) {
       </div>
       {viewable.length > 0 && <ImageStrip images={viewable} convId={store.convId} square />}
       {images.length > viewable.length && <div class="image-count meta">{images.length - viewable.length} image attachment{images.length - viewable.length === 1 ? "" : "s"}</div>}
-      {automated && <div class="automation-label meta">⚙ {AUTOMATION_LABELS[msg.automation!.kind] ?? msg.automation!.kind}</div>}
-      {relay && <div class="automation-label meta">via {relay.source}</div>}
-      {sender && <div class="automation-label meta">from {sender}</div>}
+      {bubble.label && <div class="automation-label meta">{bubble.label}</div>}
     </div>
   );
 }
