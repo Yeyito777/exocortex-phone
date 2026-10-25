@@ -395,8 +395,11 @@ function planGutter(
       const hidden = byKey.get(m.key)?.hidden;
       let shows = false;
       m.blocks.forEach((b, i) => {
+        // Attached images show under their message even when its tool calls fold: a message
+        // delivered into the turn after them must not fold them away with the work before it.
+        if (b.type === "tool_result" && b.images?.length) shows = true;
         if (hidden?.has(i)) { if (b.type === "tool_call" || hasText(b)) folded = true; }
-        else if (hasText(b) || (b.type === "tool_result" && b.images?.length)) shows = true;
+        else if (hasText(b)) shows = true;
       });
       if (shows) { reply = true; if (host < 0) host = j; }
     }
