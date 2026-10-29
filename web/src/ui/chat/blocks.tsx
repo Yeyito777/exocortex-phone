@@ -137,7 +137,7 @@ registerBlockRenderer<ToolCallBlock>("tool_call", ({ block, ctx }) => {
   const childKnown = child ? ctx.app.sidebar.conversations.value.has(child) : false;
   return (
     <div
-      class={`blk-tool${open ? " open" : ""}${result?.isError ? " error" : ""}`}
+      class={`blk-tool${open ? " open" : ""}${result?.isError ? " error" : ""}${block.elided ? " elided" : ""}`}
       style={{ "--tool-color": color }}
       data-tool-id={result && out.output === null && !out.loading && !out.error ? block.toolCallId : undefined}
     >

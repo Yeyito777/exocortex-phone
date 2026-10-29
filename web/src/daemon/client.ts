@@ -19,6 +19,8 @@ export const CLIENT_CAPABILITIES: ClientCapability[] = [
   "sidebar-reorder-delta",
   "sidebar-state-patch",
   "history-block-pagination",
+  // Folded pages leave out the work they hide; it is fetched with load_display_blocks (state/elided-loader.ts).
+  "history-folded-elision",
 ];
 
 export type DaemonStatus = "offline" | "connecting" | "handshaking" | "ready";

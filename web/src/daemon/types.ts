@@ -18,6 +18,7 @@ export {
 } from "./protocol/messages";
 export type {
   ModelInfo,
+  ElidedBlockRef,
   ThinkingBlock,
   TextBlock,
   ToolCallBlock,

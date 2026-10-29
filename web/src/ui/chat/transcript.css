@@ -179,6 +179,11 @@
 .gutter-mark::before { content: ""; position: absolute; left: 5px; top: 3px; bottom: 3px; width: 2px; border-radius: 1px; background: color-mix(in srgb, var(--muted) 30%, transparent); }
 .gutter-line > .gutter-mark::before { top: 9px; bottom: 9px; }
 .gutter-mark.open::before { background: color-mix(in srgb, var(--muted) 45%, transparent); }
+/* A fold whose work its folded page left out pulses while that work comes in, then opens. */
+.gutter-mark.fetching::before { background: color-mix(in srgb, var(--accent) 60%, transparent); animation: pulse 0.9s ease-in-out infinite; }
+.turn-fold.fetching .turn-fold-label { animation: pulse 0.9s ease-in-out infinite; }
+/* A shown tool call whose content is still coming (folded history left it out): its label alone. */
+.blk-tool.elided .tool-lines { opacity: 0.6; }
 .gutter-mark:active::before { background: var(--muted); }
 
 /* ── system notices (PAR-128) ─────────────────────────── */

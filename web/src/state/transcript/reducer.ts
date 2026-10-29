@@ -39,6 +39,7 @@ import {
   type TranscriptState,
   type UserMsg,
 } from "./model";
+import { applyDisplayBlocks, keepFetched } from "./elided";
 
 /** Local (client-originated) actions. */
 export type TranscriptAction =
@@ -61,7 +62,7 @@ export const TRANSCRIPT_EVENTS = new Set<string>([
   "streaming_started", "streaming_stopped", "block_start", "text_chunk", "thinking_chunk", "streaming_sync",
   "tool_call", "tool_result", "tokens_update", "context_update", "message_complete",
   "user_message", "system_message", "stream_retry", "context_compaction_status", "connection_wait_status",
-  "goal_updated", "conversation_unwound", "system_instructions_updated",
+  "goal_updated", "conversation_unwound", "system_instructions_updated", "display_blocks_loaded",
 ]);
 
 export function reduceTranscript(state: TranscriptState, input: TranscriptInput): TranscriptState {
@@ -69,6 +70,10 @@ export function reduceTranscript(state: TranscriptState, input: TranscriptInput)
     case "conversation_loaded": return onLoaded(state, input);
     case "conversation_history_loaded": return onHistoryPage(state, input);
     case "history_updated": return onHistoryUpdated(state, input);
+    case "display_blocks_loaded": {
+      const messages = applyDisplayBlocks(state.messages, input.ranges);
+      return messages === state.messages ? state : { ...state, messages };
+    }
 
     case "streaming_started": {
       let s = state;
@@ -498,7 +503,7 @@ function blocksSame(a: readonly Block[], b: readonly Block[]): boolean {
 }
 
 function finalize(prev: TranscriptState, messages: Msg[]): Msg[] {
-  return reuseIdentical(prev.messages, assignKeys(dedupeUsers(messages)));
+  return reuseIdentical(prev.messages, keepFetched(prev.messages, assignKeys(dedupeUsers(messages))));
 }
 
 function windowFrom(ev: { historyStartIndex?: number; historyStartBlockIndex?: number; historyStartUserIndex?: number; historyTotalEntries?: number; hasOlderHistory?: boolean }, entries: DisplayEntry[]) {

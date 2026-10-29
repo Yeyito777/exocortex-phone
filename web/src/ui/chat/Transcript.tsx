@@ -261,7 +261,8 @@ export function Transcript({ store }: { store: TranscriptStore }) {
 
   const messages = state.messages;
   // Folding (TUI turn collapse): "Show all work" off folds finished turns and notifications.
-  const collapse = !app.settings.value.value.showTurnWork;
+  // Turned on, it waits folded for the work its folded pages left out (App.showWork).
+  const collapse = !app.settings.value.value.showTurnWork || store.unfolding.value;
   const foldStyle = app.settings.value.value.foldStyle ?? "gutter";
   const foldMarks = app.settings.value.value.foldMarks !== false;
   const toggled = disclosureSet(store.convId).value;
@@ -656,7 +657,17 @@ export function Transcript({ store }: { store: TranscriptStore }) {
   };
   const revealRef = useRef(reveal);
   revealRef.current = reveal;
-  useEffect(() => registerTranscriptControl(store.convId, { reveal: (k) => revealRef.current(k), pinFold: (fold, top) => { foldPin.current = { fold, top }; } }), [store.convId]);
+  const rowsRef = useRef(rows);
+  rowsRef.current = rows;
+  /** Rows a fold opens: its turn's messages, its gutter group, its run, the notifications merged into it. */
+  const foldMembers = (fold: string): Msg[] => rowsRef.current
+    .filter((r) => r.gutter?.group === fold || r.fold?.turn === fold || r.run?.run === fold || r.merged?.turn === fold)
+    .map((r) => r.msg);
+  useEffect(() => registerTranscriptControl(store.convId, {
+    reveal: (k) => revealRef.current(k),
+    pinFold: (fold, top) => { foldPin.current = { fold, top }; },
+    foldMembers,
+  }), [store.convId]);
 
   useEffect(() => { void loadDisclosures(app.persist); closeFoldsOnShowAll(app.settings); }, []);
 
