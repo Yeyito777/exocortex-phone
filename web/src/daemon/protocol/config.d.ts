@@ -49,6 +49,19 @@ export interface OpenAIProviderConfig {
      * was left of it this morning spread over the days left. Unset: plain amounts.
      */
     monthlyBudgetUsd?: number;
+    /**
+     * A prepaid credit grant funding the API key. The status bar then shows the
+     * spend counted since `since` against `amountUsd`, what is left, and how long
+     * it lasts at the last week's pace. Takes precedence over `monthlyBudgetUsd`.
+     */
+    credit?: OpenAICreditConfig;
+}
+export interface OpenAICreditConfig {
+    amountUsd: number;
+    /** Day the grant was credited, YYYY-MM-DD (local time). */
+    since: string;
+    /** Day it expires, YYYY-MM-DD. */
+    expires?: string;
 }
 export interface DeepSeekProviderConfig {
     /** Override the OpenAI-compatible DeepSeek API base URL. Defaults to https://api.deepseek.com. */
@@ -58,8 +71,62 @@ export interface OpenCodeProviderConfig {
     /** Override the OpenCode Zen API base URL. Defaults to https://opencode.ai/zen/v1. */
     baseUrl?: string;
 }
+export interface AnthropicProviderConfig {
+    /** /proxy: send Claude requests through another machine's logins (daemon/src/provider-proxy/manager.ts). */
+    proxy?: {
+        ssh?: string;
+    };
+    /**
+     * Run Claude turns on Claude API credits (an API key) while every Claude
+     * subscription account is at a usage limit (docs/claude-accounts.md).
+     */
+    apiCreditFallback?: AnthropicApiCreditFallbackConfig;
+}
+export interface AnthropicApiCreditFallbackConfig {
+    enabled?: boolean;
+    /** Keys in the order they are used: put the credits that expire soonest first. */
+    keys?: AnthropicApiCreditKeyConfig[];
+}
+export interface AnthropicApiCreditKeyConfig {
+    /** Name of the API key in the `secrets` store, e.g. ANTHROPIC_API_KEY_MAX2_CREDITS. Never the key itself. */
+    secret: string;
+    /** Short name shown in the status bar, e.g. "max2". Defaults to the secret name. */
+    label?: string;
+    /** The Claude account (`main`, `max2`, …) whose plan grants these credits: its row on the Accounts screen shows them. */
+    account?: string;
+    /**
+     * Day of the month its credits are granted again (the plan's billing day).
+     * A key out of credits waits until then; without it, the expiry day of its
+     * monthly grant, else a day. The status bar counts "this cycle" from it
+     * (else from the 1st).
+     */
+    renewsOnDay?: number;
+    /**
+     * The credit grants on the key's organization, for the balance on the
+     * Accounts screen: each grant's amount less what Exocortex counted the key
+     * spending, the soonest-expiring grant first (the API does not report the
+     * balance to an ordinary key). Spend made elsewhere with the key is not seen.
+     */
+    grants?: AnthropicApiCreditGrantConfig[];
+}
+export interface AnthropicApiCreditGrantConfig {
+    amountUsd: number;
+    /** Last day it can be used, YYYY-MM-DD (local time); it expires at the end of that day. */
+    expires: string;
+    /** Day it was credited, YYYY-MM-DD; spend before it is not counted against it. */
+    since?: string;
+    /**
+     * Granted again every month (a Claude Max plan's $200): each grant expires
+     * on `expires`' day of the month and the next one, of the same amount,
+     * starts then. An assumption: the plan's credits renew on that day.
+     */
+    monthly?: boolean;
+    /** Short name, e.g. "Max" or "YC". */
+    label?: string;
+}
 export interface ProvidersConfig {
     openai?: OpenAIProviderConfig;
+    anthropic?: AnthropicProviderConfig;
     deepseek?: DeepSeekProviderConfig;
     opencode?: OpenCodeProviderConfig;
     /** OpenRouter API base URL override (API keys belong in provider auth or OPENROUTER_API_KEY). */
@@ -76,6 +143,18 @@ export interface AgentConfig {
     proxyOutageWaitMinutes?: number;
     /** How deep native exo subagents may nest: 1 = only top-level conversations delegate, 2 (default) = their children may too. */
     maxSubagentDepth?: number;
+}
+export interface ClientHostsConfig {
+    /**
+     * Client IDs for the user's machines: the name client_bash's host takes and
+     * the model sees. Lowercase letters, digits and dashes, up to 32. Keyed by
+     * user@hostname as a machine announces itself ("root@localhost": "phone"),
+     * which names every machine announcing it (the second gets phone-2), or by
+     * one install's ID (its data/client-install-id), which names that machine
+     * alone. An unnamed machine gets one from its platform or hostname (mac,
+     * windows, toronto). IDs are kept across reconnects and restarts.
+     */
+    names?: Record<string, string>;
 }
 export type PingMode = "sound" | "notif" | "both";
 export interface PingConfig {
@@ -157,6 +236,8 @@ export interface ExocortexConfig {
     defaults?: DefaultsConfig;
     /** Agent/runtime behavior. */
     agent?: AgentConfig;
+    /** The user's machines client_bash reaches. */
+    clientHosts?: ClientHostsConfig;
     /** TUI ping behavior when an assistant stream finishes. */
     ping?: PingConfig;
     /** TUI display/privacy preferences. */

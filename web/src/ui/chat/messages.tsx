@@ -1,5 +1,8 @@
 /** Message rows: user bubble, assistant blocks + metadata line, system notices, queued shadows. */
 import { memo } from "preact/compat";
+import { useEffect } from "preact/hooks";
+import type { App } from "../../state/app";
+import { elidedRef, elidedRefs } from "../../state/transcript/elided";
 import type { Block, MessageMetadata, ToolResultBlock, ImageRef } from "../../daemon/types";
 import { LEGACY_CALL_STATUS_KIND, MODEL_ONLY_NOTICE_KINDS, CONTEXT_COMPACTION_FINISHED_KIND } from "../../daemon/types";
 import type { AssistantMsg, InstructionsMsg, Msg, PendingAI, SystemMsg, UserMsg } from "../../state/transcript/model";
@@ -10,7 +13,7 @@ import { formatDuration } from "../format";
 import { openReader, shareText } from "../reader";
 import { IconChevronRight, IconCopy, IconDoc, IconInfo, IconShare } from "../icons";
 import { BlockView, ImageStrip, type BlockContext } from "./blocks";
-import { isExpanded, toggleExpanded } from "./expansion";
+import { disclosureSet, isExpanded, toggleExpanded } from "./expansion";
 import { transcriptControl } from "./control";
 import { formatBytes, splitUserText } from "./fileenvelope";
 import { Markdown } from "./Markdown";
@@ -37,12 +40,17 @@ function plainEnv(ctx: MessageActionContext) {
   return { tools: ctx.app.daemon.tools.peek(), styles: ctx.app.daemon.externalStyles.peek(), outputs: ctx.store.toolOutputs.peek(), withOutputs: true };
 }
 
+/** The message's text with its work, which folded history may have left out (fetched first). */
+function fullText(m: Msg, ctx: MessageActionContext, run: (text: string) => void): void {
+  void ctx.app.elided.fillMessage(ctx.convId, m).then((full) => run(msgPlainText(full, plainEnv(ctx))));
+}
+
 // Built-in message actions (others register more, e.g. Edit / rewind).
-registerMessageAction({ id: "copy", label: "Copy message", order: 10, icon: <IconCopy />, run: (m, ctx) => ctx.app.copy(msgPlainText(m, plainEnv(ctx))) });
-registerMessageAction({ id: "share", label: "Share", order: 30, icon: <IconShare />, when: (m) => m.kind !== "instructions", run: (m, ctx) => shareText(ctx.app, msgPlainText(m, plainEnv(ctx))) });
+registerMessageAction({ id: "copy", label: "Copy message", order: 10, icon: <IconCopy />, run: (m, ctx) => fullText(m, ctx, (text) => ctx.app.copy(text)) });
+registerMessageAction({ id: "share", label: "Share", order: 30, icon: <IconShare />, when: (m) => m.kind !== "instructions", run: (m, ctx) => fullText(m, ctx, (text) => shareText(ctx.app, text)) });
 registerMessageAction({
   id: "read", label: "Read in full", order: 40, icon: <IconDoc />,
-  run: (m, ctx) => { openReader({ title: m.kind === "assistant" ? "Response" : m.kind === "user" ? "Message" : "System notice", text: msgPlainText(m, plainEnv(ctx)) }); },
+  run: (m, ctx) => fullText(m, ctx, (text) => openReader({ title: m.kind === "assistant" ? "Response" : m.kind === "user" ? "Message" : "System notice", text })),
 });
 
 /**
@@ -62,19 +70,42 @@ function GutterMark({ gutter, store }: { gutter: GutterEntry; store: TranscriptS
   const app = useApp();
   return (
     <button class={`gutter-mark${gutter.open ? " open" : ""}`} aria-expanded={gutter.open} aria-label={gutter.open ? "Hide the work shown here" : "Show the work folded here"}
-      onClick={(e) => { e.stopPropagation(); app.haptic("selection"); toggleFold(e, store, gutter.group); }} />
+      onClick={(e) => { e.stopPropagation(); app.haptic("selection"); toggleFold(e, app, store, gutter.group); }} />
   );
 }
+
+/** Folds waiting for their work to come in before they open (`conv\u0000fold`): one tap is enough. */
+const fetchingFolds = new Set<string>();
 
 /**
  * Open or close a fold. Its toggle keeps the tapped spot on screen, wherever
  * it lands (an opened group's first row, a turn's first notification), so what
  * opened reads below it in order (TUI: toggleHistoryItemPreservingViewport).
+ * Work its folded page left out comes first, so it opens whole (the TUI's
+ * Ctrl+O waits the same way); the newest screen's is usually in already.
  */
-function toggleFold(e: Event, store: TranscriptStore, key: string): void {
-  const top = (e.currentTarget as HTMLElement | null)?.closest<HTMLElement>(".vrows > [data-key]")?.getBoundingClientRect().top;
-  toggleExpanded(store.convId, key);
-  if (top !== undefined) transcriptControl(store.convId)?.pinFold(key, top);
+function toggleFold(e: Event, app: App, store: TranscriptStore, key: string): void {
+  const button = e.currentTarget as HTMLElement | null;
+  const row = button?.closest<HTMLElement>(".vrows > [data-key]") ?? null;
+  const toggle = () => {
+    const top = row?.isConnected ? row.getBoundingClientRect().top : undefined;
+    toggleExpanded(store.convId, key);
+    if (top !== undefined) transcriptControl(store.convId)?.pinFold(key, top);
+  };
+  const opening = !disclosureSet(store.convId).peek().has(key);
+  const members = opening ? transcriptControl(store.convId)?.foldMembers(key) ?? [] : [];
+  // What the opened rows render: a message shows its last MAX_BLOCKS_PER_MESSAGE blocks.
+  const refs = elidedRefs(members.map((m) => (m.kind === "assistant" && m.blocks.length > MAX_BLOCKS_PER_MESSAGE ? { ...m, blocks: m.blocks.slice(-MAX_BLOCKS_PER_MESSAGE) } : m)), store.elidedUnavailable);
+  if (!refs.length) { toggle(); return; }
+  const id = `${store.convId}\u0000${key}`;
+  if (fetchingFolds.has(id)) return;
+  fetchingFolds.add(id);
+  button?.classList.add("fetching");
+  void app.elided.fillRefs(store.convId, refs).finally(() => {
+    fetchingFolds.delete(id);
+    button?.classList.remove("fetching");
+    if (!disclosureSet(store.convId).peek().has(key)) toggle();
+  });
 }
 
 function messageRow(msg: Msg, store: TranscriptStore, meta: MessageMetadata | null, live: boolean | undefined, fold: AssistantFold | LiveFold | null | undefined, run: RunFold | null | undefined, merged: MergedFold | null | undefined, note: string | null | undefined) {
@@ -167,7 +198,7 @@ function RunHead({ run, store }: { run: RunFold; store: TranscriptStore }) {
   return (
     <button class={`turn-fold run-head${run.open ? " open" : ""}`} aria-expanded={run.open}
       aria-label={`${run.header}${run.preview ? `: ${run.preview.slice(0, 200)}` : ""}, ${run.open ? "shown" : "folded"}`}
-      onClick={(e) => { app.haptic("selection"); toggleFold(e, store, run.run); }}>
+      onClick={(e) => { app.haptic("selection"); toggleFold(e, app, store, run.run); }}>
       <span class="disc-chevron"><IconChevronRight /></span>
       <span class={`eyebrow turn-fold-label${run.label ? " notif-label" : ""}`}>{run.header}</span>
       {run.preview && <span class="disc-preview">{run.preview}</span>}
@@ -219,7 +250,7 @@ function TurnFoldRow({ fold, store, working }: { fold: AssistantFold | LiveFold;
   return (
     <button class={`turn-fold${fold.open ? " open" : ""}${working ? " working-row" : ""}`} aria-expanded={fold.open}
       aria-label={`${working ? "Working" : "Folded work"}${label ? `, ${label}` : ""}, ${fold.open ? "shown" : "hidden"}`}
-      onClick={(e) => { app.haptic("selection"); toggleFold(e, store, fold.turn); }}>
+      onClick={(e) => { app.haptic("selection"); toggleFold(e, app, store, fold.turn); }}>
       {working && <span class="spinner mini" />}
       {working && <span class="eyebrow shimmer">Working</span>}
       {label && <span class="disc-chevron"><IconChevronRight /></span>}
@@ -343,12 +374,18 @@ function AssistantRow({ msg, store, meta, fold, live = false }: { msg: Assistant
   const visible = all.some(({ block: b }) => (b.type !== "text" && b.type !== "thinking") || b.text.trim());
   const status = s ? !!(s.retry || s.compactionStartedAt || s.connectionWait) : false;
   const ctx: MessageActionContext = { app, store, convId: store.convId };
+  // Shown work its folded page left out (a fold restored open, a page that came folded): fetch what renders.
+  const from = blocks[0]?.index ?? msg.blocks.length;
+  useEffect(() => {
+    const refs = msg.blocks.flatMap((b, i) => { const ref = i < from || hidden?.has(i) ? undefined : elidedRef(b); return ref ? [ref] : []; });
+    app.elided.want(store.convId, refs);
+  }, [msg.blocks, hidden, from]);
   // Wholly folded (the live turn's earlier rounds): no row, so no gap where it was.
   if (!live && fold?.hidden && !all.length && !fold.summary && !images.length && (!meta || (fold as AssistantFold).metaHidden)) return <div data-key={msg.key} class="row-hidden" />;
   return (
     <div class={`row-assistant${live ? " live" : ""}${msg.suspended ? " suspended" : ""}`} data-key={msg.key} data-fold={fold?.summary ? fold.turn : undefined}>
       {capped && (
-        <button class="md-more" onClick={() => openReader({ title: "Response", text: msgPlainText(msg, { tools: app.daemon.tools.peek(), styles: app.daemon.externalStyles.peek(), outputs: store.toolOutputs.peek(), withOutputs: true }) })}>
+        <button class="md-more" onClick={() => fullText(msg, ctx, (text) => openReader({ title: "Response", text }))}>
           {MAX_BLOCKS_PER_MESSAGE}-block preview · Open all {all.length} blocks
         </button>
       )}
@@ -371,6 +408,7 @@ function RevealedStep({ step, store }: { step: { msg: AssistantMsg; block: numbe
   const app = useApp();
   const { results, calls } = collectResults(step.msg.blocks);
   const block = step.msg.blocks[step.block];
+  useEffect(() => { const ref = block && elidedRef(block); if (ref) app.elided.want(store.convId, [ref]); }, [block]);
   if (!block) return null;
   const bctx: BlockContext = { app, store, convId: store.convId, key: `${step.msg.key}/${(step.msg.blockStart ?? 0) + step.block}`, live: true, growing: false, results, calls };
   return <BlockView block={block} ctx={bctx} />;

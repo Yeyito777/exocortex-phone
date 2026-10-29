@@ -28,6 +28,8 @@ import { SettingsStore } from "./settings";
 import { SidebarStore } from "./sidebar";
 import { SidebarActions } from "./sidebar-actions";
 import { TRANSCRIPT_EVENTS } from "./transcript/reducer";
+import { PREFETCH_SCREEN_BYTES, bottomScreenRefs, hasElided, refsFromView } from "./transcript/elided";
+import { ElidedLoader } from "./elided-loader";
 import { Transcripts } from "./transcripts";
 import { TurnOps, TURN_TEXT } from "./turns";
 import { UiStore, type Page, type UiSnapshot } from "./ui";
@@ -46,6 +48,14 @@ import { loadHighlight, loadKatex } from "../markdown/lazy";
 
 const OLDER_PAGE_TURNS = 15;
 const INITIAL_BACKFILL_TURNS = 10;
+
+/** The history viewport in terminal cells, as the daemon sizes windows (load_conversation viewport). */
+function historyViewport(): { rows: number; cols: number } {
+  return {
+    rows: Math.max(20, Math.round((globalThis.innerHeight || 844) / 22)),
+    cols: Math.max(30, Math.round((globalThis.innerWidth || 390) / 8.6)),
+  };
+}
 
 /** Which draft a send came from, and the text to put back if it fails. */
 export interface SendOrigin {
@@ -71,6 +81,8 @@ export class App {
   readonly drafts: DraftStore;
   readonly ui: UiStore;
   readonly transcripts: Transcripts;
+  /** Work that folded history pages left out, fetched before it shows (state/elided-loader.ts). */
+  readonly elided: ElidedLoader;
   readonly images: ImageStore;
   readonly updates: UpdatesStore;
   /** Model/effort/speed of chats and drafts, daemon defaults (§13). */
@@ -112,6 +124,7 @@ export class App {
     this.drafts = new DraftStore(this.persist, bridge);
     this.ui = new UiStore(this.persist, () => [...this.sidebar.expanded.value]);
     this.transcripts = new Transcripts(this.persist);
+    this.elided = new ElidedLoader(this.client, this.transcripts);
     this.images = new ImageStore(this.client);
     this.generation = new GenerationStore(this.persist, this.daemon, this.client, () => this.sidebar.conversations.value, (id) => {
       const s = this.transcripts.peek(id)?.current;
@@ -165,7 +178,10 @@ export class App {
     applyTheme(this.settings.value.value.theme, this.bridge);
     await this.transcripts.loadCacheIndex();
     const open = this.ui.openConvId.value;
-    if (open) await this.transcripts.hydrateFromCache([open]);
+    if (open) {
+      await this.transcripts.hydrateFromCache([open]);
+      if (this.settings.value.peek().showTurnWork) this.showWork(open);
+    }
   }
 
   /** Start network + background work (after first render). */
@@ -195,6 +211,16 @@ export class App {
       }),
       this.bridge.on("memory.warning", () => this.bridge.send("shell.log", { level: "warn", message: "memory warning" })),
       this.settings.watch((s) => applyTheme(s.theme, this.bridge)),
+      // Show all work (the TUI's Ctrl+O) turned on: the open chat fetches the work its folded pages left out.
+      (() => {
+        let showAll = this.settings.value.peek().showTurnWork;
+        return this.settings.watch((s) => {
+          if (s.showTurnWork === showAll) return;
+          showAll = s.showTurnWork;
+          const open = this.ui.openConvId.peek();
+          if (showAll && open) this.showWork(open);
+        });
+      })(),
       // The open chat's local live turn lights its sidebar row before the daemon summary does.
       effect(() => {
         const id = this.ui.openConvId.value;
@@ -312,6 +338,12 @@ export class App {
         store.dispatch(e);
         store.loading.value = false;
         store.loadError.value = null;
+        // The daemon follows the page with the next older one (the open's initialBackfill): wait for it.
+        if (e.initialBackfillReqId && e.reqId === store.loadReqId) {
+          store.historyReqId = e.initialBackfillReqId;
+          store.loadingOlder.value = true;
+          store.olderError.value = null;
+        }
         this.afterLoaded(store.convId, e);
         this.transcripts.saveSoon(e.convId);
         break;
@@ -342,9 +374,17 @@ export class App {
         if (!convId || convId !== this.ui.openConvId.value || this.ui.page.value !== "chat") this.ui.toast(e.message, color);
         break;
       }
-      case "error":
+      case "error": {
         if (!e.reqId && (!convId || convId === this.ui.openConvId.value)) this.notice(`✗ ${e.message}`, "error");
+        // A pushed initial backfill that failed: nobody else is waiting on its reqId.
+        const store = convId ? this.transcripts.peek(convId) : undefined;
+        if (store && e.reqId && store.historyReqId === e.reqId) {
+          store.historyReqId = null;
+          store.loadingOlder.value = false;
+          store.olderError.value = e.message;
+        }
         break;
+      }
       default:
         if (this.sidebar.apply(e)) {
           if (e.type === "conversation_unwound") this.transcripts.route(e);
@@ -367,9 +407,31 @@ export class App {
   private afterLoaded(convId: string, e: ConversationLoadedEvent): void {
     const store = this.transcripts.peek(convId);
     if (!store) return;
-    // Pre-buffer one more page so the first upward scroll never waits.
+    // Pre-buffer one more page so the first upward scroll never waits (an older daemon did not push it).
     const visible = store.current.messages.length;
     if (e.hasOlderHistory && visible < 24) this.loadOlder(convId, "initial-backfill");
+    if (this.settings.value.peek().showTurnWork) return;
+    // Folded: fetch the newest screen's work in the background, so opening the newest fold or
+    // Show all work at the bottom needs no round trip (TUI: prefetchBottomScreen).
+    const { rows, cols } = historyViewport();
+    void this.elided.fill(convId, (msgs, skip) => bottomScreenRefs(msgs, rows, Math.max(20, cols - 6), skip), { maxBytes: PREFETCH_SCREEN_BYTES, perBlock: true });
+  }
+
+  /**
+   * Show all work (the TUI's Ctrl+O) in a chat whose folded pages left the work
+   * out: the work around the view comes first and the chat stays folded until
+   * it is in (TUI: unfoldAfterElidedLoad). Rows further up fetch theirs as they
+   * mount.
+   */
+  showWork(convId: string): void {
+    const store = this.transcripts.peek(convId);
+    if (!store || store.unfolding.peek() || !hasElided(store.current.messages, store.elidedUnavailable)) return;
+    const anchor = this.ui.anchors.get(convId);
+    const topKey = anchor && !anchor.bottom ? anchor.key : null;
+    const wanted = refsFromView(store.current.messages, topKey, store.elidedUnavailable);
+    if (!wanted.length) return;
+    store.unfolding.value = true;
+    void this.elided.fillRefs(convId, wanted).finally(() => { store.unfolding.value = false; });
   }
 
   private onNotificationTap(data: unknown, threadId?: string): void {
@@ -411,6 +473,7 @@ export class App {
     const store = this.transcripts.get(convId);
     if (!store.current.loaded && !store.current.fromCache) void this.transcripts.hydrateFromCache([convId]);
     if (prev !== convId || (!store.current.loaded && !store.loading.peek())) this.requestLoad(convId);
+    if (this.settings.value.peek().showTurnWork) this.showWork(convId);
   }
 
   /** load_conversation (implicitly subscribes). Stale answers are ignored by reqId. */
@@ -422,11 +485,13 @@ export class App {
     store.historyReqId = null;
     store.loadingOlder.value = false;
     store.loading.value = true;
-    const rows = Math.max(20, Math.round((globalThis.innerHeight || 844) / 22));
-    const cols = Math.max(30, Math.round((globalThis.innerWidth || 390) / 8.6));
-    // Folded turns are a few rows each, so the daemon sends more of them (PAR-403).
+    const { rows, cols } = historyViewport();
+    // Folded turns are a few rows each, so the daemon sends more of them (PAR-403), and
+    // without the work they hide (history-folded-elision; fetched when shown).
     const folded = !this.settings.value.peek().showTurnWork;
-    const cmd = { type: "load_conversation" as const, reqId, convId, requestedAt: Date.now(), turns: 10, viewport: { rows, cols, ...(folded ? { folded } : {}) } };
+    // The next older page follows from the same snapshot: opening is one round trip.
+    const initialBackfill = { reqId: this.client.newReqId("hist"), turns: INITIAL_BACKFILL_TURNS };
+    const cmd = { type: "load_conversation" as const, reqId, convId, requestedAt: Date.now(), turns: 10, viewport: { rows, cols, ...(folded ? { folded } : {}) }, initialBackfill };
     const req = ctx ? ctx.request(cmd, { accept: (e) => e.type === "conversation_loaded" }) : this.client.request(cmd, { accept: (e) => e.type === "conversation_loaded" });
     req.catch((err: unknown) => {
       if (store.loadReqId !== reqId) return;
@@ -450,6 +515,7 @@ export class App {
       beforeEntryIndex: s.window.startIndex,
       ...(s.window.startBlockIndex > 0 ? { beforeBlockIndex: s.window.startBlockIndex } : {}),
       turns: source === "initial-backfill" ? INITIAL_BACKFILL_TURNS : OLDER_PAGE_TURNS,
+      ...(!this.settings.value.peek().showTurnWork ? { folded: true } : {}),
     }, { accept: (e) => e.type === "conversation_history_loaded" }).catch((err: unknown) => {
       if (store.historyReqId !== reqId) return;
       store.historyReqId = null;

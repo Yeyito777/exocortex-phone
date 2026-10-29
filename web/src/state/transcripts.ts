@@ -35,6 +35,12 @@ export class TranscriptStore {
   /** reqId of the load whose answer we accept (stale answers are ignored). */
   loadReqId: string | null = null;
   historyReqId: string | null = null;
+  /** Elided blocks (refKey) the daemon no longer has: never asked for again (state/elided-loader.ts). */
+  readonly elidedUnavailable = new Set<string>();
+  /** load_display_blocks requests in flight, by the refKey of each block they ask for. */
+  readonly elidedInflight = new Map<string, Promise<boolean>>();
+  /** Show all work waits for the work folded pages left out (TUI: unfoldAfterElidedLoad); the view stays folded meanwhile. */
+  readonly unfolding = signal(false);
 
   readonly messages: ReadonlySignal<Msg[]>;
   readonly pending: ReadonlySignal<TranscriptState["pending"]>;

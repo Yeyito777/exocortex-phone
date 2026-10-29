@@ -155,6 +155,8 @@ function FindSheet({ store, onPick }: { store: TranscriptStore; onPick(key: stri
     return () => clearTimeout(t);
   }, [query]);
   const state = store.state.value!;
+  // Folded history left the work out: search it too once it is in (the TUI's / fetches it first).
+  useEffect(() => { void app.elided.fillAll(store.convId); }, [state.messages]);
   const hits = useMemo(() => searchMessages([...state.messages, ...state.tail], debounced, {
     tools: app.daemon.tools.peek(), styles: app.daemon.externalStyles.peek(), outputs: store.toolOutputs.peek(), withOutputs: false,
   }), [state.messages, state.tail, debounced]);
