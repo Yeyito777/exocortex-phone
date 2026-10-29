@@ -1,4 +1,5 @@
-/home/yeyito/Workspace/exocortex @ ad9e0542
+/home/yeyito/Workspace/exocortex @ c73b6afc
+app-api.ts
 chrono.ts
 config.d.ts
 generation-throughput.ts
@@ -7,5 +8,6 @@ model-display.ts
 protocol.ts
 provider-proxy.ts
 sidebar-digest.d.ts
+sidebar-first-page.ts
 updatecheck.d.ts
 user-macros.ts

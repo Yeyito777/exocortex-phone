@@ -3,6 +3,10 @@
 // @ts-nocheck
 export declare const UPDATE_CHECK_INTERVAL_MS = 120000;
 export declare const DAEMON_STATUS_INTERVAL_MS = 10000;
+/** How often a daemon's status service looks at the checkout (a few stat calls). */
+export declare const CHECKOUT_POLL_INTERVAL_MS = 2000;
+/** Unknown checks in a row before a known status gives way (git timing out on a loaded machine). */
+export declare const UNKNOWN_CHECKS_BEFORE_SHOWN = 3;
 export type UpdateRequest = (url: string, init: RequestInit) => Promise<Response>;
 export type UpdateStatus = "none" | "update_available" | "restart_needed" | "disabled" | "unknown";
 /** Only the primary upstream checkout on main participates; never linked worktrees. */
@@ -19,3 +23,33 @@ export declare function checkForUpdate(root: string, request?: UpdateRequest): P
  */
 export declare function createUpdateStatusChecker(root: string, request?: UpdateRequest, now?: () => number): () => Promise<UpdateStatus>;
 export declare function startUpdateChecks(check: () => Promise<boolean>, onChange: (available: boolean) => void, intervalMs?: number): () => void;
+/**
+ * Everything a pull, commit, branch switch or remote change rewrites under
+ * .git: when this is unchanged, so is the answer that needs no network.
+ */
+export declare function checkoutFingerprint(root: string): Promise<string>;
+export interface UpdateStatusService {
+    /** The status as of now: waits for the first check, rechecks if the checkout changed. */
+    current(): Promise<UpdateStatus>;
+    /** The last published status without waiting; null before the first check. */
+    peek(): UpdateStatus | null;
+    /** Called with each published change. */
+    subscribe(listener: (status: UpdateStatus) => void): () => void;
+    /** Keep the status warm in the background: stat the checkout, ask GitHub every refresh. */
+    start(): void;
+    stop(): void;
+}
+/**
+ * The daemon's update status, kept ready instead of computed per request. The
+ * checkout is stat'ed every couple of seconds (no git process) and classified
+ * again only when it changed; GitHub is asked again when its cached answer
+ * expires. Unknown (git timing out) replaces a known status only after
+ * UNKNOWN_CHECKS_BEFORE_SHOWN checks in a row, so clients can show pushes as is.
+ */
+export declare function createUpdateStatusService(root: string, check?: () => Promise<UpdateStatus>, options?: {
+    pollMs?: number;
+    refreshMs?: number;
+    retryMs?: number;
+    fingerprint?: (root: string) => Promise<string>;
+    now?: () => number;
+}): UpdateStatusService;

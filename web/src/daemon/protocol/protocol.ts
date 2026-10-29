@@ -5,6 +5,7 @@ import type { FastMode } from "./messages";
 import type { ConversationDefaults } from "./config";
 import type { ActiveTaskInfo } from "./messages";
 import type { GenerationThroughput } from "./messages";
+import type { MessageBilling } from "./messages";
 /**
  * @exocortex/shared — IPC protocol.
  *
@@ -19,14 +20,24 @@ import type { ProviderId, ProviderInfo, ModelId, EffortLevel, Block, MessageMeta
 import type { UpdateStatus } from "./updatecheck";
 import type { ChronoRecurrence } from "./chrono";
 import type { SidebarDigest } from "./sidebar-digest";
+import type { SidebarViewHint } from "./sidebar-first-page";
+export type { SidebarViewHint };
 import type { ProviderProxiesEvent, ProviderProxyCommand, ProviderProxyInfo, ProviderProxyLinkCommand, ProviderProxyLinkEvent } from "./provider-proxy";
 import type { UserMacro } from "./user-macros";
 export type { UserMacro };
+import type { AppClientInfo, AppConversationInfo, AppLifetime, AppSystemSpec, AppToolsSpec, TurnStopReason } from "./app-api";
+export type { AppBuiltinTool, AppClientInfo, AppConversationInfo, AppLifetime, AppSystemBase, AppSystemSpec, AppToolDef, AppToolsSpec, TurnStopReason } from "./app-api";
 export type * from "./provider-proxy";
 export type { ProviderId, ProviderInfo, ModelId, EffortLevel, Block, MessageMetadata, UsageData, ConversationSummary, FolderSummary, SidebarItemRef, ToolDisplayInfo, ExternalToolStyle, ToolCallPresentation, ImageAttachment, ImageRef, TokenStatsSnapshot, TokenUsageSource, ConversationGoal, ConversationGoalStatus, ConversationBtw, UserMessageContextCheckpoint, ExternalNotificationDelivery, UserMessageAutomation };
 
 // ── Commands (client → daemon) ──────────────────────────────────────
 
+/**
+ * The connection bootstrap: answered with `pong`, then tools_available,
+ * user_macros, usage_update per provider, update_status (with the
+ * update-status-push capability, once known) and the large conversations_list,
+ * queue_updated and connectivity_status. See docs/daemon-ipc.md.
+ */
 export interface PingCommand {
   type: "ping";
   reqId?: string;
@@ -158,6 +169,21 @@ export interface NewConversationCommand {
   goalMaxTimeMs?: number;
   /** @deprecated Retired; daemon rejects requests containing this field. */
   draftToolPolicyId?: string;
+  /**
+   * App conversation (docs/app-api.md): the app's name. Defaults to the name
+   * the connection declared in client_capabilities; the fields below need it.
+   */
+  app?: string;
+  /** App conversations only; default "saved". */
+  lifetime?: AppLifetime;
+  /** Temporary app conversations only: deleted this long after their last activity (default 1 h). */
+  idleTtlMs?: number;
+  /** App conversations only: the app's system prompt and what it is added to (default base "none"). */
+  system?: AppSystemSpec;
+  /** App conversations only: an existing absolute directory tools run in. Never created, moved or deleted. */
+  cwd?: string;
+  /** App conversations only: built-in tools by neutral name and the app's own tools (default none). */
+  tools?: AppToolsSpec;
 }
 
 export interface ParentNotificationTarget {
@@ -192,6 +218,8 @@ export interface SendMessageCommand {
   detached?: boolean;
   /** Optional parent conversation to notify when the detached turn completes. */
   notifyParent?: ParentNotificationTarget;
+  /** Answer this request with turn_result when the turn ends (docs/app-api.md). */
+  awaitResult?: boolean;
 }
 
 export interface ReplayConversationCommand {
@@ -281,8 +309,13 @@ export interface PrewarmConversationCommand {
  *
  * sidebar-digest-sync: the client can rebuild a conversations_list that
  * carries `sidebarBuckets` (see ClientCapabilitiesCommand.sidebarDigest).
+ *
+ * history-folded-elision: history pages requested folded (viewport.folded,
+ * load_conversation_history `folded`) leave out the content of the work a
+ * folded client hides (see ElidedBlockRef); the client fetches it with
+ * load_display_blocks before showing it.
  */
-export type ClientCapability = "targeted-unwind" | "sidebar-reorder-delta" | "sidebar-state-patch" | "history-block-pagination" | "token-stats-on-demand" | "sidebar-digest-sync";
+export type ClientCapability = "targeted-unwind" | "sidebar-reorder-delta" | "sidebar-state-patch" | "history-block-pagination" | "token-stats-on-demand" | "sidebar-digest-sync" | "update-status-push" | "sidebar-incremental" | "client-exec-alive" | "history-folded-elision";
 
 /** Answered with token_stats carrying the same reqId. Older daemons answer with an Unknown command error. */
 export interface GetTokenStatsCommand {
@@ -293,7 +326,15 @@ export interface GetTokenStatsCommand {
 /** Connection-scoped feature negotiation for backwards-compatible events. */
 export interface ClientCapabilitiesCommand {
   type: "client_capabilities";
+  /** Answered with app_welcome when `app` is set; otherwise unanswered. */
+  reqId?: string;
   capabilities: ClientCapability[];
+  /**
+   * This connection is an app client (docs/app-api.md): it gets answers to its
+   * own requests and events for the conversations it owns or subscribes to,
+   * never the TUI's broadcasts. Answered with app_welcome.
+   */
+  app?: AppClientInfo;
   /**
    * The machine a TUI connected over /ssh runs on. The daemon sends that
    * connection client_exec_request for the model's client_bash calls.
@@ -306,15 +347,36 @@ export interface ClientCapabilitiesCommand {
    * Used once; older daemons ignore it.
    */
   sidebarDigest?: SidebarDigest;
+  /**
+   * With sidebar-incremental: what the sidebar will draw first. The next
+   * ping bootstrap (without a digest) sends the conversation list in two
+   * parts, a first page for this view, then the rest. Used once.
+   */
+  sidebarView?: SidebarViewHint;
 }
 
-/** The user's own machine, as announced by an SSH-connected TUI. */
+/** The user's own machine, as announced by an SSH-connected TUI or a linking daemon. */
 export interface ClientHostInfo {
   hostname: string;
   user: string;
   /** Node's process.platform, e.g. "linux", "darwin", "win32". */
   platform: string;
   home: string;
+  /**
+   * The announcing install's random ID (clientInstallId), so two machines
+   * with the same user@hostname are told apart. Older clients send none.
+   */
+  installId?: string;
+}
+
+/**
+ * With client-exec-alive: the TUI has client_exec_requests running (sent at
+ * once for a new one, then every EXEC_ALIVE_INTERVAL_MS), so the daemon fails
+ * a call fast when the TUI is frozen or gone instead of waiting out its timeout.
+ */
+export interface ClientExecAliveCommand {
+  type: "client_exec_alive";
+  execIds: string[];
 }
 
 /** The outcome of one client_exec_request, run on the TUI's machine. */
@@ -375,9 +437,19 @@ export interface LoadConversationCommand extends CachedHistoryRequest {
    * fill two of these screens, still within the byte budget; `turns` is then
    * ignored. Older daemons ignore it and honor `turns`. `folded` says the
    * client folds each turn's work and each notification to one row, so turns
-   * are estimated that way.
+   * are estimated that way; with `history-folded-elision` the opening window
+   * and its initialBackfill also leave out the content of that work.
    */
   viewport?: { rows: number; cols: number; folded?: boolean };
+  /**
+   * The history page the client would request next (older than the opening
+   * window): the daemon sends it right after this conversation_loaded, as the
+   * conversation_history_loaded answer to `reqId`, from the same snapshot, so
+   * opening takes one round trip instead of two. The loaded event names
+   * `reqId` in `initialBackfillReqId` when the page follows; otherwise (no
+   * older history, an older daemon) the client requests it as before.
+   */
+  initialBackfill?: { reqId: string; turns: number } & CachedHistoryRequest;
 }
 
 export interface LoadConversationHistoryCommand extends CachedHistoryRequest {
@@ -392,6 +464,25 @@ export interface LoadConversationHistoryCommand extends CachedHistoryRequest {
   beforeBlockIndex?: number;
   /** Maximum number of user turns to load before the cursor. */
   turns: number;
+  /**
+   * The client folds each turn's work (as viewport.folded on an open). With
+   * `history-folded-elision`, the page leaves out the content of that work.
+   */
+  folded?: boolean;
+}
+
+/**
+ * Fetch the content of elided blocks (ElidedBlockRef): for each range, blocks
+ * [start, end) of the display entry at `entry`. Answered with
+ * display_blocks_loaded; older daemons answer with an Unknown command error.
+ */
+export interface LoadDisplayBlocksCommand {
+  type: "load_display_blocks";
+  reqId?: string;
+  convId: string;
+  ranges: Array<{ entry: number; start: number; end: number }>;
+  /** Stop the reply at about this many serialized bytes (still at least one block); default and cap 2 MB. */
+  maxBytes?: number;
 }
 
 /**
@@ -929,8 +1020,8 @@ export interface LoadInstructionsCommand {
 /**
  * Read what the model is told about each tool on a conversation's provider and
  * route: internal tools (schema description and prompt hint) and external tools
- * (manifest systemHint), exactly as injected. Read-only; answered with
- * tool_instructions_loaded.
+ * (manifest systemHint), exactly as injected. Answered with
+ * tool_instructions_loaded; save_tool_instructions writes edited blocks back.
  */
 export interface LoadToolInstructionsCommand {
   type: "load_tool_instructions";
@@ -940,6 +1031,35 @@ export interface LoadToolInstructionsCommand {
   /** A draft's provider and model; ignored with convId. Defaults to the daemon's. */
   provider?: ProviderId;
   model?: ModelId;
+}
+
+/** One edited block of /instructions tools. */
+export interface ToolInstructionsEdit {
+  /** The block's id from tool_instructions_loaded. */
+  id: string;
+  /** The new text as the model should get it; empty clears a hint. */
+  text: string;
+  /** The block's text as loaded; when the daemon's differs the save is refused unless `force`. */
+  expected: string;
+}
+
+/**
+ * Write edited /instructions tools blocks to the files they come from (a
+ * built-in tool's text file, an external tool's manifest systemHint), commit
+ * each repository with exactly those paths, pull --rebase and push. Answered
+ * with tool_instructions_saved, or an error when nothing was written. The
+ * next turn of every conversation gets the new text.
+ */
+export interface SaveToolInstructionsCommand {
+  type: "save_tool_instructions";
+  reqId?: string;
+  /** As in load_tool_instructions: the route the blocks were loaded for, so placeholders expand alike. */
+  convId?: string;
+  provider?: ProviderId;
+  model?: ModelId;
+  edits: ToolInstructionsEdit[];
+  /** Overwrite blocks that changed since they were loaded. */
+  force?: boolean;
 }
 
 /** Set this install's app-wide instructions (config/system.md), layered after the read-only base. */
@@ -1143,6 +1263,20 @@ export interface ClaudeAccountInfo {
   conversations: AccountConversationInfo[];
   /** The terminal command that signs it in, when it is not signed in with a subscription. */
   loginCommand: string | null;
+  /** Its plan's Claude API credits, when the API-credit fallback has a key for it with grants configured. */
+  credits?: AccountCredits | null;
+}
+
+/** Prepaid API credits: what is left of the grants that have not expired. */
+export interface AccountCredits {
+  /** Estimated balance: the grants less the spend Exocortex counted. */
+  balanceUsd: number;
+  /** What those grants granted. */
+  grantedUsd: number;
+  /** When each of them expires (ms), soonest first. */
+  expiresAt: number[];
+  /** A turn is spending these credits now. */
+  active: boolean;
 }
 
 export interface ClaudeRoutingInfo {
@@ -1217,6 +1351,71 @@ export interface LogoutCommand {
   provider?: ProviderId;
 }
 
+// ── App API (docs/app-api.md) ───────────────────────────────────────
+
+/**
+ * Become the owner of an app conversation: its app tool calls come here (any
+ * still unanswered are sent again), and its events (it subscribes). Counts as
+ * activity. `tools.app` replaces the conversation's app tool definitions.
+ * Answered with app_conversation_attached.
+ */
+export interface AttachAppConversationCommand {
+  type: "attach_app_conversation";
+  reqId?: string;
+  convId: string;
+  tools?: Pick<AppToolsSpec, "app">;
+}
+
+/** The owner's answer to an app_tool_call. Unanswered; a late or duplicate result is ignored. */
+export interface AppToolResultCommand {
+  type: "app_tool_result";
+  convId: string;
+  callId: string;
+  output: string;
+  isError?: boolean;
+}
+
+/**
+ * Create an app conversation, send `prompt` and answer turn_result when the
+ * turn ends; conversation_created (same reqId) announces it first. App tools
+ * work during the call. An ephemeral one (the default) is deleted after the
+ * turn unless `keep`.
+ */
+export interface AppRunCommand {
+  type: "app_run";
+  reqId?: string;
+  /** Default: the name the connection declared. */
+  app?: string;
+  /** Optional client-generated conversation id (like new_conversation's). */
+  convId?: string;
+  /** Default "ephemeral". */
+  lifetime?: AppLifetime;
+  idleTtlMs?: number;
+  title?: string;
+  system?: AppSystemSpec;
+  tools?: AppToolsSpec;
+  provider?: ProviderId;
+  model?: ModelId;
+  effort?: EffortLevel;
+  cwd?: string;
+  prompt: string;
+  images?: ImageAttachment[];
+  /** The prompt's time in ms (the daemon's clock when absent); the turn_result's turnId is it as a string. */
+  startedAt?: number;
+  /** Keep an ephemeral conversation after the turn (it still ends with the connection). */
+  keep?: boolean;
+}
+
+/** List live app conversations (debugging, `exo list --apps`). Answered with app_conversations_list. */
+export interface ListAppConversationsCommand {
+  type: "list_app_conversations";
+  reqId?: string;
+  /** Only this app's. */
+  app?: string;
+  /** Also list saved ones (by default only hidden ones: temporary and ephemeral). */
+  includeSaved?: boolean;
+}
+
 export type Command =
   | PingCommand
   | GetTokenStatsCommand
@@ -1230,6 +1429,7 @@ export type Command =
   | ResolveFileLinkCommand
   | ClientCapabilitiesCommand
   | ClientExecResultCommand
+  | ClientExecAliveCommand
   | PrepareShutdownCommand
   | RestartDaemonCommand
   | NewConversationCommand
@@ -1262,6 +1462,7 @@ export type Command =
   | LoadConversationCommand
   | LoadConversationHistoryCommand
   | LoadToolOutputsCommand
+  | LoadDisplayBlocksCommand
   | GetImageCommand
   | DeleteConversationCommand
   | DeleteConversationsCommand
@@ -1292,6 +1493,7 @@ export type Command =
   | SetSystemInstructionsCommand
   | LoadInstructionsCommand
   | LoadToolInstructionsCommand
+  | SaveToolInstructionsCommand
   | SetGlobalInstructionsCommand
   | LlmCompleteCommand
   | GetSystemPromptCommand
@@ -1304,7 +1506,11 @@ export type Command =
   | AccountCommand
   | AccountsCommand
   | ConsumeUsageResetCommand
-  | LogoutCommand;
+  | LogoutCommand
+  | AttachAppConversationCommand
+  | AppToolResultCommand
+  | AppRunCommand
+  | ListAppConversationsCommand;
 
 // ── Events (daemon → client) ────────────────────────────────────────
 
@@ -1313,6 +1519,17 @@ export interface PongEvent {
   reqId?: string;
   /** Omitted by older daemons; clients must treat that as unknown, not current. */
   updateStatus?: UpdateStatus;
+}
+
+/**
+ * The daemon's update status (see docs/update-status.md), sent to connections
+ * that declared the update-status-push capability: in the ping bootstrap
+ * before the conversation list (once known), then on every change. The
+ * daemon keeps it warm, so clients need not poll. Older daemons never send it.
+ */
+export interface UpdateStatusEvent {
+  type: "update_status";
+  status: UpdateStatus;
 }
 
 /**
@@ -1383,6 +1600,8 @@ export interface ConversationCreatedEvent {
   effort: EffortLevel;
   fastMode: FastMode;
   goal?: ConversationGoal | null;
+  /** App conversations: how the daemon recorded it. */
+  app?: AppConversationInfo;
 }
 
 export interface BtwStartedEvent {
@@ -1641,6 +1860,8 @@ export interface MessageCompleteEvent {
   endedAt: number;
   tokens: number;
   generationThroughput?: GenerationThroughput;
+  /** The turn ran on API credits. */
+  billing?: MessageBilling;
 }
 
 export interface UsageUpdateEvent {
@@ -1687,6 +1908,18 @@ export interface ConversationsListEvent {
    * list before handling it.
    */
   sidebarBuckets?: number[];
+  /**
+   * sidebar-incremental first page: every folder, the conversations on the
+   * first rows of the client's sidebarView, every conversation that shows
+   * activity (streaming, unread, tasks, subagents, background work, queued
+   * messages) and the ones the view named. `folderConversationCounts` are
+   * the full list's per-folder counts (subfolders included). The rest
+   * follows later in the same bootstrap as a list with `sidebarRest`; nothing
+   * that changes the sidebar comes between them.
+   */
+  sidebarPartial?: { remaining: number; folderConversationCounts: Record<string, number> };
+  /** The conversations the first page left out; folders omitted. Clients rebuild the full list. */
+  sidebarRest?: true;
 }
 
 export interface AIMessagePayload {
@@ -1734,6 +1967,8 @@ export interface ConversationLoadedEvent extends CachedHistoryResponse {
   historyTotalEntries?: number;
   /** Whether older history can be requested before historyStartIndex. */
   hasOlderHistory?: boolean;
+  /** The request's initialBackfill.reqId when that page follows this event. */
+  initialBackfillReqId?: string;
   /** Live assistant snapshot for actively streaming conversations. */
   pendingAI?: AIMessagePayload;
   /** Last known input token count for this conversation. */
@@ -1837,7 +2072,11 @@ export interface ConversationUnwoundEvent {
 
 export interface ConversationDeletedEvent {
   type: "conversation_deleted";
+  /** Set on the answer to the delete request of an app conversation. */
+  reqId?: string;
   convId: string;
+  /** App conversations: why it ended. */
+  reason?: "deleted" | "expired" | "owner_disconnected" | "run_finished";
 }
 
 export interface ConversationRestoredEvent {
@@ -2112,6 +2351,20 @@ export interface ImageDataEvent {
   base64: string;
 }
 
+/**
+ * Blocks for a load_display_blocks request, in its order. Blocks that no
+ * longer exist (the history changed) are left out. `truncated`: the response
+ * reached its size limit, so later ranges (or the end of the last one) are
+ * missing and should be asked for again.
+ */
+export interface DisplayBlocksLoadedEvent {
+  type: "display_blocks_loaded";
+  reqId?: string;
+  convId: string;
+  ranges: Array<{ entry: number; start: number; blocks: Block[] }>;
+  truncated?: boolean;
+}
+
 export interface ToolOutputsLoadedEvent {
   type: "tool_outputs_loaded";
   reqId?: string;
@@ -2169,6 +2422,25 @@ export interface ToolInstructionsEntry {
   hint?: string;
   /** Where `hint` comes from when it is not `source`. */
   hintSource?: string;
+  /**
+   * The tool's text as separately stored pieces, in the order the view shows
+   * them; save_tool_instructions writes them by id. Absent from older daemons.
+   */
+  blocks?: ToolInstructionsBlock[];
+}
+
+/** One stored piece of a tool's text: a text file or a manifest's systemHint. */
+export interface ToolInstructionsBlock {
+  /** Names it for save_tool_instructions, e.g. "internal:exo:hint" or "external:cal". */
+  id: string;
+  /** What it is: "Description" or "Hint". */
+  label: string;
+  /** The text as the model gets it; "" when there is none yet. */
+  text: string;
+  /** The file it is stored in. */
+  source: string;
+  /** False when it cannot be saved from /instructions tools. */
+  editable: boolean;
 }
 
 export interface ToolInstructionsLoadedEvent {
@@ -2181,6 +2453,25 @@ export interface ToolInstructionsLoadedEvent {
   route: string;
   internal: ToolInstructionsEntry[];
   external: ToolInstructionsEntry[];
+}
+
+/** One repository save_tool_instructions wrote to. */
+export interface ToolInstructionsCommit {
+  /** The repository's top-level directory. */
+  repo: string;
+  /** Short hash of the commit made; null when none was made. */
+  commit: string | null;
+  pushed: boolean;
+  /** Why committing, pulling or pushing failed; the files are written either way. */
+  error?: string;
+}
+
+export interface ToolInstructionsSavedEvent {
+  type: "tool_instructions_saved";
+  reqId?: string;
+  /** Each saved block's text as the model now gets it. */
+  saved: Array<{ id: string; text: string }>;
+  commits: ToolInstructionsCommit[];
 }
 
 export interface GlobalInstructionsUpdatedEvent {
@@ -2288,6 +2579,75 @@ export interface AuthStatusEvent {
   deviceCode?: DeviceCodeAuthPrompt;
 }
 
+// ── App API events (docs/app-api.md) ────────────────────────────────
+
+/** Answer to client_capabilities with `app`. */
+export interface AppWelcomeEvent {
+  type: "app_welcome";
+  reqId?: string;
+  /** APP_API_VERSION of this daemon; refuse one you do not support. */
+  appApiVersion: number;
+  app: string;
+  /** The daemon instance (`main`, or a worktree's name). */
+  instance: string;
+  pid: number;
+}
+
+/** The model called one of the app's tools: answer with app_tool_result. Sent to the conversation's owner. */
+export interface AppToolCallEvent {
+  type: "app_tool_call";
+  convId: string;
+  callId: string;
+  name: string;
+  input: Record<string, unknown>;
+}
+
+/** Stop working on an app tool call: its answer is no longer wanted. */
+export interface AppToolCancelEvent {
+  type: "app_tool_cancel";
+  convId: string;
+  callId: string;
+  reason: "aborted" | "timeout" | "ended";
+}
+
+/** Answer to send_message with awaitResult, and to app_run: the turn ended. */
+export interface TurnResultEvent {
+  type: "turn_result";
+  /** Only on the connection whose send_message/app_run awaited this turn. */
+  reqId?: string;
+  convId: string;
+  /**
+   * The turn's identity: the startedAt (ms, as a decimal string) of the prompt
+   * that started it. Unchanged when a turn interrupted by a daemon restart is
+   * replayed. Send a unique startedAt to match it after a reconnect.
+   */
+  turnId: string;
+  /** The final assistant message's text. */
+  text: string;
+  stopReason: TurnStopReason;
+  error?: string;
+  usage?: {
+    /** Output tokens over the whole turn (every model round). */
+    outputTokens: number;
+    durationMs: number;
+  };
+}
+
+export interface AppConversationAttachedEvent {
+  type: "app_conversation_attached";
+  reqId?: string;
+  convId: string;
+  conversation: AppConversationInfo;
+  /** The conversation's most recent turn_result (without reqId), so a turn that ended while no owner was connected still resolves. */
+  lastTurnResult?: TurnResultEvent;
+}
+
+export interface AppConversationsListEvent {
+  type: "app_conversations_list";
+  reqId?: string;
+  conversations: AppConversationInfo[];
+}
+
 export interface ErrorEvent {
   type: "error";
   reqId?: string;
@@ -2297,6 +2657,7 @@ export interface ErrorEvent {
 
 export type Event =
   | PongEvent
+  | UpdateStatusEvent
   | ProviderProxiesEvent
   | ProviderProxyLinkEvent
   | ConversationDefaultsEvent
@@ -2363,12 +2724,14 @@ export type Event =
   | ToolsAvailableEvent
   | HistoryUpdatedEvent
   | ToolOutputsLoadedEvent
+  | DisplayBlocksLoadedEvent
   | ImageDataEvent
   | SystemInstructionsUpdatedEvent
   | FolderInstructionsLoadedEvent
   | FolderInstructionsUpdatedEvent
   | InstructionsLoadedEvent
   | ToolInstructionsLoadedEvent
+  | ToolInstructionsSavedEvent
   | GlobalInstructionsUpdatedEvent
   | LlmCompleteResultEvent
   | SystemPromptEvent
@@ -2383,4 +2746,10 @@ export type Event =
   | ExternalNotificationSubscriptionsEvent
   | ExternalNotificationPublishResultEvent
   | AuthStatusEvent
+  | AppWelcomeEvent
+  | AppToolCallEvent
+  | AppToolCancelEvent
+  | TurnResultEvent
+  | AppConversationAttachedEvent
+  | AppConversationsListEvent
   | ErrorEvent;

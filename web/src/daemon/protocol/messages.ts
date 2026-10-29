@@ -178,9 +178,23 @@ export interface ImageRef {
 
 // ── Blocks ──────────────────────────────────────────────────────────
 
+/**
+ * Where an elided block's content lives: the display entry (absolute history
+ * index, as history cursors count) and its block index. A history page for a
+ * client that folds turns (`history-folded-elision`) sends the work it hides
+ * with its content left out and this reference set; load_display_blocks
+ * fetches it. Never persisted.
+ */
+export interface ElidedBlockRef {
+  entry: number;
+  block: number;
+}
+
 export interface ThinkingBlock {
   type: "thinking";
+  /** Empty while `elided` is set. */
   text: string;
+  elided?: ElidedBlockRef;
 }
 
 export interface TextBlock {
@@ -205,10 +219,13 @@ export interface ToolCallBlock {
   type: "tool_call";
   toolCallId: string;
   toolName: string;
+  /** Empty (`{}`) while `elided` is set. */
   input: Record<string, unknown>;
+  /** Empty while `elided` is set. */
   summary: string;
   /** Snapshotted at invocation time so history never depends on the live filesystem. */
   presentation?: ToolCallPresentation;
+  elided?: ElidedBlockRef;
 }
 
 export interface ToolResultBlock {
@@ -424,7 +441,18 @@ export interface MessageMetadata {
   queueEntryId?: string;
   /** Provenance for a non-human prompt intentionally represented as a user turn. */
   automation?: UserMessageAutomation;
+  /**
+   * On a client_host or remote_host notice: the one machine client_bash or
+   * remote_bash may run on without naming it, as the notice told the model.
+   */
+  defaultHost?: string;
+  /** On a client_host notice: the machine (user@hostname) the user last wrote from. */
+  clientOrigin?: string;
+  /** Set when the turn ran on API credits instead of a Claude subscription. */
+  billing?: MessageBilling;
 }
+
+export type MessageBilling = "api-credits";
 
 /** Build standard message metadata with sensible defaults. */
 export function createMessageMetadata(
@@ -859,6 +887,22 @@ export interface UsageData {
    * the key spent through this daemon, counted from response usage.
    */
   apiKey?: ApiKeyUsage | null;
+  /** Claude: the API-credit fallback (providers.anthropic.apiCreditFallback), when it is configured. */
+  apiCredits?: ApiCreditsUsage | null;
+}
+
+/** Claude turns running on API credits while every subscription account is at a limit. */
+export interface ApiCreditsUsage {
+  /** Turns go to API credits now, or one is still running on them. */
+  active: boolean;
+  /** A key can take a turn now (some subscription account may still be preferred). */
+  ready: boolean;
+  /** Label of the key credit turns use now; null when none is left. */
+  label: string | null;
+  /** Estimated spend this billing cycle, every key together, from the local ledger. */
+  spentUsd: number;
+  /** With no key ready: when one can take turns again (a rate limit ends), if known. */
+  resetAt: number | null;
 }
 
 /** Spend counted from the usage OpenAI reported for API-key requests. */
@@ -882,6 +926,29 @@ export interface ApiKeyUsage {
   month: ApiKeySpend;
   /** `providers.openai.monthlyBudgetUsd`: draws the spend as bars against it; unset shows plain amounts. */
   monthlyBudgetUsd?: number | null;
+  /** `providers.openai.credit`: the spend against a prepaid credit grant. Takes precedence over the budget. */
+  credit?: ApiKeyCredit | null;
+}
+
+/** A prepaid credit grant and what the local ledger has counted against it (an estimate, not OpenAI's balance). */
+export interface ApiKeyCredit {
+  amountUsd: number;
+  /** Local day (YYYY-MM-DD) the grant was credited. */
+  since: string;
+  /** Local day it expires, if it does. */
+  expires: string | null;
+  /** The daemon's local day these figures are for. */
+  asOf: string;
+  /** Estimated spend from `since` through today. */
+  usedUsd: number;
+  /**
+   * First day on or after `since` the ledger has requests for; null when none.
+   * Later than `since` means the days between were not tracked.
+   */
+  firstTrackedDay: string | null;
+  /** Estimated spend over the last `paceDays` days (at most 7, today included, not before `firstTrackedDay`). */
+  paceUsd: number;
+  paceDays: number;
 }
 
 // ── Token stats ─────────────────────────────────────────────────────
