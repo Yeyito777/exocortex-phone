@@ -24,9 +24,10 @@ import type { SidebarViewHint } from "./sidebar-first-page";
 export type { SidebarViewHint };
 import type { ProviderProxiesEvent, ProviderProxyCommand, ProviderProxyInfo, ProviderProxyLinkCommand, ProviderProxyLinkEvent } from "./provider-proxy";
 import type { UserMacro } from "./user-macros";
+import type { VideoControlAction, VideoPlaybackLink } from "./video";
 export type { UserMacro };
-import type { AppClientInfo, AppConversationInfo, AppLifetime, AppSystemSpec, AppToolsSpec, TurnStopReason } from "./app-api";
-export type { AppBuiltinTool, AppClientInfo, AppConversationInfo, AppLifetime, AppSystemBase, AppSystemSpec, AppToolDef, AppToolsSpec, TurnStopReason } from "./app-api";
+import type { AppClientInfo, AppConversationInfo, AppLifetime, AppRouteSpec, AppSystemSpec, AppToolsSpec, TurnStopReason } from "./app-api";
+export type { AppBuiltinTool, AppClientInfo, AppConversationInfo, AppLifetime, AppRouteSpec, AppSystemBase, AppSystemSpec, AppToolDef, AppToolsSpec, TurnStopReason } from "./app-api";
 export type * from "./provider-proxy";
 export type { ProviderId, ProviderInfo, ModelId, EffortLevel, Block, MessageMetadata, UsageData, ConversationSummary, FolderSummary, SidebarItemRef, ToolDisplayInfo, ExternalToolStyle, ToolCallPresentation, ImageAttachment, ImageRef, TokenStatsSnapshot, TokenUsageSource, ConversationGoal, ConversationGoalStatus, ConversationBtw, UserMessageContextCheckpoint, ExternalNotificationDelivery, UserMessageAutomation };
 
@@ -38,6 +39,17 @@ export type { ProviderId, ProviderInfo, ModelId, EffortLevel, Block, MessageMeta
  * update-status-push capability, once known) and the large conversations_list,
  * queue_updated and connectivity_status. See docs/daemon-ipc.md.
  */
+/**
+ * Another process committed these conversations to the store: read them again.
+ * The backup job on a second machine sends it after each sync.
+ */
+export interface ReloadStoreChangesCommand {
+  type: "reload_store_changes";
+  reqId?: string;
+  changed: string[];
+  removed: string[];
+}
+
 export interface PingCommand {
   type: "ping";
   reqId?: string;
@@ -184,6 +196,8 @@ export interface NewConversationCommand {
   cwd?: string;
   /** App conversations only: built-in tools by neutral name and the app's own tools (default none). */
   tools?: AppToolsSpec;
+  /** App conversations only: how its Claude turns may be billed (default: as an ordinary conversation). */
+  route?: AppRouteSpec;
 }
 
 export interface ParentNotificationTarget {
@@ -314,8 +328,18 @@ export interface PrewarmConversationCommand {
  * load_conversation_history `folded`) leave out the content of the work a
  * folded client hides (see ElidedBlockRef); the client fetches it with
  * load_display_blocks before showing it.
+ *
+ * history-revisions: the daemon pushes history_revisions whenever what a
+ * conversation's history pages show may have changed (see HistoryRevisionsEvent),
+ * so a client that keeps opened pages can tell a current copy from a stale one.
+ *
+ * history-push: the client keeps the pages it opens (or peeks) with `watch`,
+ * live part included; the daemon keeps them current with history_push (see
+ * HistoryPushEvent), sends a running turn's live blocks without tool output
+ * and against the client's liveBase, and leaves the blocks out of a streaming
+ * conversation's subscription catch-up (the loaded event has them).
  */
-export type ClientCapability = "targeted-unwind" | "sidebar-reorder-delta" | "sidebar-state-patch" | "history-block-pagination" | "token-stats-on-demand" | "sidebar-digest-sync" | "update-status-push" | "sidebar-incremental" | "client-exec-alive" | "history-folded-elision";
+export type ClientCapability = "targeted-unwind" | "sidebar-reorder-delta" | "sidebar-state-patch" | "history-block-pagination" | "token-stats-on-demand" | "sidebar-digest-sync" | "update-status-push" | "sidebar-incremental" | "client-exec-alive" | "history-folded-elision" | "history-revisions" | "history-push" | "turn-catchup";
 
 /** Answered with token_stats carrying the same reqId. Older daemons answer with an Unknown command error. */
 export interface GetTokenStatsCommand {
@@ -450,6 +474,62 @@ export interface LoadConversationCommand extends CachedHistoryRequest {
    * older history, an older daemon) the client requests it as before.
    */
   initialBackfill?: { reqId: string; turns: number } & CachedHistoryRequest;
+  /**
+   * Fetch the pages without opening the conversation: no subscription, no
+   * unread change, no prewarm, no streaming or BTW catch-up. A client keeping
+   * a copy of recently opened conversations refreshes it this way. Only for
+   * daemons that answered get_history_revisions: an older daemon ignores the
+   * flag and opens the conversation.
+   */
+  peek?: true;
+  /**
+   * With history-push: the client keeps these pages (and the live part), and
+   * the daemon keeps them current with history_push until it says otherwise.
+   * The answer carries copySeq. Older daemons ignore it.
+   */
+  watch?: true;
+  /** The client's copy of the running turn's live blocks; the answer's pendingAI is sent against it. */
+  liveBase?: LiveBlocksBase;
+  /**
+   * The copySeq of the watched copy the client holds: the answer (and its
+   * initialBackfill) is then sent against the daemon's record of that copy,
+   * marked with baseCopy, and needs no cachedEntryHashes or liveBase. A copy
+   * the daemon no longer keeps gets an ordinary answer.
+   */
+  baseCopy?: number;
+}
+
+/**
+ * A client's copy of a running turn's live blocks, by content: liveBlockHash
+ * of each block (shared/src/live-delta.ts), and the length of the last one's
+ * text when it is text or thinking, which may since have grown.
+ */
+export interface LiveBlocksBase {
+  hashes: string[];
+  tailChars?: number;
+}
+
+/**
+ * Live blocks sent against a LiveBlocksBase: the base's first `keep` blocks,
+ * the base block at `keep` with `extend` appended when set, then the payload's
+ * blocks. Clients rebuild them before UI handlers.
+ */
+export interface LiveBlocksDelta {
+  keep: number;
+  extend?: string;
+}
+
+/**
+ * The current history revision of each named conversation (see
+ * HistoryRevisionsEvent), answered with history_revisions carrying the same
+ * reqId. Unknown and deleted conversations are left out. Older daemons
+ * answer with an Unknown command error.
+ */
+export interface GetHistoryRevisionsCommand {
+  type: "get_history_revisions";
+  reqId?: string;
+  /** At most 512 conversation ids. */
+  convIds: string[];
 }
 
 export interface LoadConversationHistoryCommand extends CachedHistoryRequest {
@@ -502,6 +582,55 @@ export interface GetImageCommand {
   height: number;
   /** png: a history thumbnail, which the daemon may quantize to 256 colours. Older daemons ignore it. */
   purpose?: "thumbnail";
+}
+
+/**
+ * Play a stored video in this client's terminal (st's `a=v` video), streamed
+ * by `st-play --pipe` on the daemon's host (docs/video-attachments.md). The
+ * client writes each `video_output` to its terminal unchanged, relays the
+ * terminal's replies about `kittyId` with video_input, and places and
+ * deletes the video itself. A playback lives until video_stop, its client
+ * disconnects, or it fails (`video_ended`).
+ */
+export interface VideoPlayCommand {
+  type: "video_play";
+  /** Chosen by the client; names the playback in every later message. */
+  playbackId: string;
+  /** `VideoRef.id`. */
+  videoId: string;
+  /** Kitty image id the video gets in the client's terminal. */
+  kittyId: number;
+  /** The placement in pixels: the resolution sent never exceeds it. */
+  width: number;
+  height: number;
+  /** Whether the terminal is on this machine's side of any network link. */
+  link: VideoPlaybackLink;
+  startMs?: number;
+  /** 0..1 */
+  volume?: number;
+}
+
+/** Terminal replies about a playing video (Kitty graphics APCs for its kittyId), unchanged. */
+export interface VideoInputCommand {
+  type: "video_input";
+  playbackId: string;
+  data: string;
+}
+
+export interface VideoControlCommand {
+  type: "video_control";
+  playbackId: string;
+  action: VideoControlAction;
+  /** seek: seconds from the start; skip: seconds (negative goes back); volume: 0..1; mute: 0 or 1. */
+  value?: number;
+  /** size: the placement's new size in pixels. */
+  width?: number;
+  height?: number;
+}
+
+export interface VideoStopCommand {
+  type: "video_stop";
+  playbackId: string;
 }
 
 export interface LoadToolOutputsCommand {
@@ -1269,7 +1398,10 @@ export interface ClaudeAccountInfo {
 
 /** Prepaid API credits: what is left of the grants that have not expired. */
 export interface AccountCredits {
-  /** Estimated balance: the grants less the spend Exocortex counted. */
+  /**
+   * The balance: the Claude Console's at its last sync less what Exocortex
+   * counted since, else the configured grants less what it counted.
+   */
   balanceUsd: number;
   /** What those grants granted. */
   grantedUsd: number;
@@ -1277,6 +1409,10 @@ export interface AccountCredits {
   expiresAt: number[];
   /** A turn is spending these credits now. */
   active: boolean;
+  /** Only an estimate: never synced from the provider's console, or synced hours ago. */
+  approximate?: boolean;
+  /** The console session the balance is read through is signed out. */
+  signInNeeded?: boolean;
 }
 
 export interface ClaudeRoutingInfo {
@@ -1320,6 +1456,8 @@ export interface ClaudeAccountsRemoteInfo {
   state: ProviderProxyInfo["state"];
   /** Why the link is down or the remote cannot serve Claude. */
   message?: string;
+  /** This machine's API-credit keys for that case, when configured. */
+  apiCredits?: ProviderProxyInfo["apiCredits"];
 }
 
 export interface OpenAIAccountInfo {
@@ -1364,6 +1502,17 @@ export interface AttachAppConversationCommand {
   reqId?: string;
   convId: string;
   tools?: Pick<AppToolsSpec, "app">;
+  /** Replaces its route preferences from the next turn on. */
+  route?: AppRouteSpec;
+}
+
+/**
+ * The app client is done with its session: its ephemeral conversations end
+ * now instead of waiting the reconnect grace. Answered with app_session_ended.
+ */
+export interface EndAppSessionCommand {
+  type: "end_app_session";
+  reqId?: string;
 }
 
 /** The owner's answer to an app_tool_call. Unanswered; a late or duplicate result is ignored. */
@@ -1398,11 +1547,12 @@ export interface AppRunCommand {
   model?: ModelId;
   effort?: EffortLevel;
   cwd?: string;
+  route?: AppRouteSpec;
   prompt: string;
   images?: ImageAttachment[];
   /** The prompt's time in ms (the daemon's clock when absent); the turn_result's turnId is it as a string. */
   startedAt?: number;
-  /** Keep an ephemeral conversation after the turn (it still ends with the connection). */
+  /** Keep an ephemeral conversation after the turn (it still ends with the session). */
   keep?: boolean;
 }
 
@@ -1418,6 +1568,7 @@ export interface ListAppConversationsCommand {
 
 export type Command =
   | PingCommand
+  | ReloadStoreChangesCommand
   | GetTokenStatsCommand
   | ProviderProxyCommand
   | ProviderProxyLinkCommand
@@ -1461,9 +1612,14 @@ export type Command =
   | ListConversationsCommand
   | LoadConversationCommand
   | LoadConversationHistoryCommand
+  | GetHistoryRevisionsCommand
   | LoadToolOutputsCommand
   | LoadDisplayBlocksCommand
   | GetImageCommand
+  | VideoPlayCommand
+  | VideoInputCommand
+  | VideoControlCommand
+  | VideoStopCommand
   | DeleteConversationCommand
   | DeleteConversationsCommand
   | MarkConversationCommand
@@ -1508,11 +1664,21 @@ export type Command =
   | ConsumeUsageResetCommand
   | LogoutCommand
   | AttachAppConversationCommand
+  | EndAppSessionCommand
   | AppToolResultCommand
   | AppRunCommand
   | ListAppConversationsCommand;
 
 // ── Events (daemon → client) ────────────────────────────────────────
+
+export interface StoreChangesReloadedEvent {
+  type: "store_changes_reloaded";
+  reqId?: string;
+  changed: string[];
+  removed: string[];
+  /** Conversations with work in flight, left as they are. */
+  skipped: string[];
+}
 
 export interface PongEvent {
   type: "pong";
@@ -1927,6 +2093,12 @@ export interface AIMessagePayload {
   metadata: MessageMetadata | null;
   /** Canonical active-turn blocks represented by entries before this live tail. */
   blockOffset?: number;
+  /** Only against a liveBase (or in history_push): `blocks` follow these blocks of the base. */
+  blocksBase?: LiveBlocksDelta;
+  /** With history-push: the turn's status rows, as a subscription catch-up carries them. */
+  compactionStartedAt?: number | null;
+  connectionWaitStartedAt?: number | null;
+  connectionWaitLabel?: string | null;
 }
 
 export type DisplayEntry =
@@ -1945,6 +2117,14 @@ export interface ToolOutputInfo {
  * Clients must reconstruct entries before passing the event to UI handlers. */
 export interface CachedHistoryResponse {
   entryOrder?: number[];
+  /**
+   * Only in history_push: [entriesIndex, baseIndex, blockOrder] — that fresh
+   * AI entry's blocks in order: nonnegative indices select its own blocks,
+   * negative ones the blocks of the base page's entry at baseIndex via -index - 1.
+   */
+  entryBlocks?: Array<[number, number, number[]]>;
+  /** Only in answers to a baseCopy: entries (entryOrder, entryBlocks) and pendingAI are against that copy. */
+  baseCopy?: number;
 }
 
 export interface ConversationLoadedEvent extends CachedHistoryResponse {
@@ -1969,6 +2149,10 @@ export interface ConversationLoadedEvent extends CachedHistoryResponse {
   hasOlderHistory?: boolean;
   /** The request's initialBackfill.reqId when that page follows this event. */
   initialBackfillReqId?: string;
+  /** The conversation's history revision this page was built at (HistoryRevisionsEvent). */
+  historyRev?: string;
+  /** With `watch`: this copy's number, which history_push updates name as their base. */
+  copySeq?: number;
   /** Live assistant snapshot for actively streaming conversations. */
   pendingAI?: AIMessagePayload;
   /** Last known input token count for this conversation. */
@@ -2005,6 +2189,47 @@ export interface ConversationHistoryLoadedEvent extends CachedHistoryResponse {
   historyTotalEntries: number;
   /** Whether more history exists before historyStartIndex. */
   hasOlderHistory: boolean;
+  /** The conversation's history revision this page was built at (HistoryRevisionsEvent). */
+  historyRev?: string;
+}
+
+/**
+ * Opaque history revisions by conversation id. A revision changes whenever
+ * anything a history page shows may have changed: messages appended, edited,
+ * unwound, trimmed or compacted, a turn starting or ending, its instructions
+ * or folder. Equal revisions mean equal pages for the same request; a
+ * restarted daemon starts new revisions. Pinned folder instructions (not
+ * drawn by the TUI) and the live pendingAI of a running turn are not
+ * covered. Pushed without reqId to `history-revisions` clients (coalesced, a
+ * few times a second at most) and sent with reqId to answer
+ * get_history_revisions.
+ */
+/**
+ * With history-push: an update of a copy the client keeps (a load with
+ * `watch`), coalesced to a few a second at most. Applies only to the copy
+ * numbered `base`; a client holding another copy ignores it (and may peek).
+ * Never sent for a conversation the client is subscribed to: its events
+ * follow it. `unwatched`: the daemon no longer keeps that copy current.
+ */
+export interface HistoryPushEvent {
+  type: "history_push";
+  convId: string;
+  base?: number;
+  copySeq?: number;
+  rev?: string;
+  /** The new opening page (entries against the base's, see entryBlocks), without pendingAI. */
+  loaded?: ConversationLoadedEvent;
+  /** Its new initial backfill; null when there is none any more. */
+  backfill?: ConversationHistoryLoadedEvent | null;
+  /** The running turn's live part (blocks against the base's); null when no turn runs. */
+  live?: AIMessagePayload | null;
+  unwatched?: true;
+}
+
+export interface HistoryRevisionsEvent {
+  type: "history_revisions";
+  reqId?: string;
+  revs: Record<string, string>;
 }
 
 export interface GoalUpdatedEvent {
@@ -2075,7 +2300,11 @@ export interface ConversationDeletedEvent {
   /** Set on the answer to the delete request of an app conversation. */
   reqId?: string;
   convId: string;
-  /** App conversations: why it ended. */
+  /**
+   * App conversations: why it ended. `owner_disconnected`: an ephemeral
+   * conversation's session did not come back within its reconnect grace, or
+   * ended (end_app_session, a daemon stop).
+   */
   reason?: "deleted" | "expired" | "owner_disconnected" | "run_finished";
 }
 
@@ -2204,6 +2433,10 @@ export interface ConnectionWaitStatusEvent {
   label?: string;
   /** When the turn started waiting (stable across brief reconnect attempts). */
   startedAt?: number;
+  /** What it waits for (active only). */
+  reason?: "network" | "proxy_link" | "usage_limit";
+  /** Usage waits: when the soonest limit resets (ms), when known. */
+  resetAt?: number | null;
 }
 
 /** The daemon's shared connectivity monitor (one per daemon, not per conversation). */
@@ -2223,6 +2456,23 @@ export interface SystemMessageEvent {
   streamSeq?: number;
   text: string;
   color?: string;
+  /** A provider notice about where the turn runs, for programs (the text says the same). */
+  route?: ConversationRouteNotice;
+  /** For programs only: chat views don't show it and it isn't kept in history (moves onto or off API credits, which the usage block shows). */
+  hidden?: boolean;
+}
+
+/**
+ * Where a conversation's Claude turns run, when it changes:
+ * `account`: it moved to another subscription account; `api_credits`: it now
+ * runs on API credits (`creditKey` names the key); `subscription`: it is back
+ * on a subscription account.
+ */
+export interface ConversationRouteNotice {
+  kind: "account" | "api_credits" | "subscription";
+  account?: string;
+  movedFrom?: string;
+  creditKey?: string;
 }
 
 export interface ProviderAuthInfo {
@@ -2339,6 +2589,37 @@ export interface HistoryUpdatedEvent {
   toolOutputsIncluded: boolean;
   /** Authoritative live tail when this canonical update occurs during a stream. */
   pendingAI?: AIMessagePayload | null;
+}
+
+/** Bytes for the client's terminal: whole Kitty graphics APCs, never part of a chunked transfer. */
+export interface VideoOutputEvent {
+  type: "video_output";
+  playbackId: string;
+  data: string;
+}
+
+/** What the sender is doing, about once a second when it changes. */
+export interface VideoStatusEvent {
+  type: "video_status";
+  playbackId: string;
+  /** Video bitrate being sent. */
+  kbps: number;
+  /** Resolution being sent. */
+  width: number;
+  height: number;
+  /** Passing the original H.264 through. */
+  copy: boolean;
+  /** Measured delivery rate to the terminal, kbit/s. */
+  rateKbps: number;
+  rttMs: number;
+}
+
+/** The playback is over: stopped (video_stop, or the sender quit) or failed. */
+export interface VideoEndedEvent {
+  type: "video_ended";
+  playbackId: string;
+  reason: "stopped" | "error";
+  message?: string;
 }
 
 export interface ImageDataEvent {
@@ -2591,6 +2872,23 @@ export interface AppWelcomeEvent {
   /** The daemon instance (`main`, or a worktree's name). */
   instance: string;
   pid: number;
+  /** The session token: send it as client_capabilities.app.session when reconnecting. */
+  session?: string;
+  /** How long the session's ephemeral conversations wait for it after its connection drops. */
+  reconnectGraceMs?: number;
+  /** The session was known: the conversations it owns are this connection's again (`conversations`). */
+  resumed?: boolean;
+  /** Conversations the session owns. */
+  conversations?: string[];
+  /** The connection declared the turn-catchup capability and gets turn_catchup events (and turn_result.blocks). */
+  turnCatchup?: boolean;
+}
+
+export interface AppSessionEndedEvent {
+  type: "app_session_ended";
+  reqId?: string;
+  /** The ephemeral conversations that ended with it. */
+  ended: string[];
 }
 
 /** The model called one of the app's tools: answer with app_tool_result. Sent to the conversation's owner. */
@@ -2631,6 +2929,47 @@ export interface TurnResultEvent {
     outputTokens: number;
     durationMs: number;
   };
+  /** The turn ran on Claude API credits (some of it, at least). */
+  billing?: MessageBilling;
+  /**
+   * The turn ended because nothing it may use could run it (`route.whenLimited: "error"`):
+   * every Claude subscription account at a usage limit, and API credits not allowed or spent.
+   * `resetAt`: when the soonest one resets (ms), when known.
+   */
+  limited?: { resetAt: number | null };
+  /**
+   * With turn-catchup: the whole turn as its streams built it (every stream
+   * of it, also one before a daemon restart). Not in lastTurnResult.
+   */
+  blocks?: Block[];
+}
+
+/**
+ * A turn in progress as it has streamed so far, for an app client with the
+ * turn-catchup capability (docs/app-api.md, "Catching up with a turn"). Sent
+ * when the client becomes the conversation's owner or takes its session back
+ * while a turn runs, when a turn's stream starts (also a replay after a daemon
+ * restart), and after a streaming_sync replaced part of what was streamed.
+ * It holds every event of the current stream up to and including `streamSeq`;
+ * the stream events that follow it on the connection have higher streamSeqs,
+ * until a streaming_started (snapshotKind "start") begins the next stream.
+ */
+export interface TurnCatchupEvent {
+  type: "turn_catchup";
+  convId: string;
+  /** As turn_result.turnId: the startedAt of the prompt that started the turn. */
+  turnId: string;
+  /** The current stream's sequence number this catch-up is as of. */
+  streamSeq: number;
+  /** The turn so far: its text, thinking, tool_call and tool_result blocks. */
+  blocks: Block[];
+  /**
+   * How many of `blocks` came before the current stream (a stream of the same
+   * turn before a daemon restart). This stream's message_complete holds the rest.
+   */
+  streamOffset: number;
+  /** When the current stream started. */
+  startedAt: number;
 }
 
 export interface AppConversationAttachedEvent {
@@ -2659,6 +2998,7 @@ export type Event =
   | PongEvent
   | UpdateStatusEvent
   | ProviderProxiesEvent
+  | StoreChangesReloadedEvent
   | ProviderProxyLinkEvent
   | ConversationDefaultsEvent
   | UserMacrosEvent
@@ -2702,6 +3042,8 @@ export type Event =
   | ConversationsListEvent
   | ConversationLoadedEvent
   | ConversationHistoryLoadedEvent
+  | HistoryRevisionsEvent
+  | HistoryPushEvent
   | GoalUpdatedEvent
   | ChronoResultEvent
   | ConversationUpdatedEvent
@@ -2726,6 +3068,9 @@ export type Event =
   | ToolOutputsLoadedEvent
   | DisplayBlocksLoadedEvent
   | ImageDataEvent
+  | VideoOutputEvent
+  | VideoStatusEvent
+  | VideoEndedEvent
   | SystemInstructionsUpdatedEvent
   | FolderInstructionsLoadedEvent
   | FolderInstructionsUpdatedEvent
@@ -2747,9 +3092,11 @@ export type Event =
   | ExternalNotificationPublishResultEvent
   | AuthStatusEvent
   | AppWelcomeEvent
+  | AppSessionEndedEvent
   | AppToolCallEvent
   | AppToolCancelEvent
   | TurnResultEvent
+  | TurnCatchupEvent
   | AppConversationAttachedEvent
   | AppConversationsListEvent
   | ErrorEvent;

@@ -84,8 +84,24 @@ export interface AnthropicProviderConfig {
 }
 export interface AnthropicApiCreditFallbackConfig {
     enabled?: boolean;
-    /** Keys in the order they are used: put the credits that expire soonest first. */
+    /** The keys. With `strategy: "order"` (or no Console balances to go by), the order they are used in. */
     keys?: AnthropicApiCreditKeyConfig[];
+    /**
+     * Which key new credit turns take: `expiry` (default), the one whose Console
+     * organization has the credit that expires soonest; `order`, the first in
+     * `keys`. Either way a conversation stays on its key while its cache is warm.
+     */
+    strategy?: "expiry" | "order";
+    /** A key with less left than this (USD, default 2) is used only when every key has. */
+    minBalanceUsd?: number;
+    /**
+     * While Claude goes through /proxy and the proxy cannot serve it, run turns
+     * directly on these keys (docs/provider-proxy.md). `afterSeconds`: how long
+     * the link must stay down first (default 60). Unset: turns wait for the link.
+     */
+    whenProxyDown?: {
+        afterSeconds?: number;
+    };
 }
 export interface AnthropicApiCreditKeyConfig {
     /** Name of the API key in the `secrets` store, e.g. ANTHROPIC_API_KEY_MAX2_CREDITS. Never the key itself. */
@@ -102,12 +118,25 @@ export interface AnthropicApiCreditKeyConfig {
      */
     renewsOnDay?: number;
     /**
-     * The credit grants on the key's organization, for the balance on the
-     * Accounts screen: each grant's amount less what Exocortex counted the key
-     * spending, the soonest-expiring grant first (the API does not report the
-     * balance to an ordinary key). Spend made elsewhere with the key is not seen.
+     * The key's Claude Console organization, for its real balance: the daemon
+     * reads it about hourly through a vimbrowser tab signed into that account
+     * (providers/anthropic/credit-sync.ts). Without it, or until a sync
+     * succeeds, the balance is estimated from `grants`.
+     */
+    console?: AnthropicApiCreditConsoleConfig;
+    /**
+     * The credit grants on the key's organization, for an estimated balance
+     * while the Console's is unknown (no `console`, or no sync yet): each
+     * grant's amount less what Exocortex counted the key spending, the
+     * soonest-expiring grant first. Spend made elsewhere with the key is not seen.
      */
     grants?: AnthropicApiCreditGrantConfig[];
+}
+export interface AnthropicApiCreditConsoleConfig {
+    /** Organization UUID, as in the Console's `/api/organizations` (not a secret). */
+    org: string;
+    /** The vimbrowser context signed into its account; unset: the default context. */
+    browserContext?: string;
 }
 export interface AnthropicApiCreditGrantConfig {
     amountUsd: number;
@@ -223,7 +252,16 @@ export interface TuiConfig {
     /** Scroll the message area with terminal scroll regions (DECSTBM + SU/SD) and draw only exposed rows; default true. */
     scrollRegions?: boolean;
 }
+/** The app API (docs/app-api.md). */
+export interface AppApiConfig {
+    /** How long a disconnected app session's ephemeral conversations wait for it (ms); default 2 minutes. A client may ask for its own. */
+    reconnectGraceMs?: number;
+    /** Hand ephemeral app conversations to the next daemon on a graceful restart; default true. */
+    ephemeralSurvivesRestart?: boolean;
+}
 export interface ExocortexConfig {
+    /** The app API: reconnect grace and restart handoff. */
+    appApi?: AppApiConfig;
     /** Active TUI theme name. */
     theme?: string;
     /** Experimental/product feature gates. */

@@ -261,3 +261,11 @@ test("subtractCommitted removes committed prefixes and falls back on mismatch", 
   expect(subtractCommitted([text("hello world"), text("x")], [text("hello ")])).toEqual([text("world"), text("x")]);
   expect(subtractCommitted([text("abc")], [text("zzz")])).toEqual([text("abc")]);
 });
+
+test("hidden system messages (API-credit route moves) leave no notice, shown ones do (Exocortex 438ac89f)", () => {
+  const base = reduceTranscript(emptyTranscript(C), loaded([user(1)]));
+  const hidden: Event = { type: "system_message", convId: C, streamSeq: 1, text: "Running on Claude API credits", color: "muted", hidden: true, route: { kind: "api_credits", creditKey: "k" } };
+  expect(reduceTranscript(base, hidden)).toBe(base);
+  const shown = reduceTranscript(base, { ...hidden, hidden: undefined, text: "Moved to account b", route: { kind: "account", account: "b" } });
+  expect(shown.messages.filter((m) => m.kind === "system").length).toBe(1);
+});
