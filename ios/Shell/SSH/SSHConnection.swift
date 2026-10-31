@@ -111,6 +111,11 @@ final class SSHConnection {
         identity = loaded
         // Public material only: lets an operator authorise a new device/simulator.
         log.info("device key \(loaded.publicKeyOpenSSH, privacy: .public) (\(loaded.fingerprint, privacy: .public))")
+        // Also as a file, so an operator can copy it out of the app container
+        // (devicectl device copy from) without reading logs. Public key only.
+        if let support = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first {
+            try? Data((loaded.publicKeyOpenSSH + "\n").utf8).write(to: support.appendingPathComponent("device-key.pub"), options: .atomic)
+        }
         return loaded
     }
 
