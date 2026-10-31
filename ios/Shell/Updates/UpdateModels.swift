@@ -41,8 +41,12 @@ struct UpdateState: Codable, Sendable {
         /// Reached `shell.ready` at least once.
         var healthy = false
         var failedBoots = 0
-        /// Failed (boot timeout / crash loop) or rolled back: never staged again.
+        /// Never became healthy and failed (boot timeout / crash loop): never staged again.
         var rejected = false
+        /// Rollbacks of this once-healthy bundle (escape hatch / crash loop).
+        var rollbacks: Int?
+        /// Epoch seconds before which a rolled-back healthy bundle is not staged again.
+        var retryAfter: Double?
     }
 
     /// Active downloaded bundle; nil means the embedded bundle.
@@ -52,9 +56,13 @@ struct UpdateState: Codable, Sendable {
     var records: [String: Record] = [:]
     /// Newest server version already processed: the long-poll `have`.
     var lastSeen: String?
-    /// Launches since the last `shell.ready` (escape hatch after 2).
-    var launchesWithoutReady = 0
+    /// Launches that kept a downloaded bundle on screen for the watchdog
+    /// window without `shell.ready`, since the last `shell.ready` (escape
+    /// hatch at 2; LaunchGuard).
+    var unreadyLaunches: Int?
     var skippedMinShellReported: [String] = []
+
+    var unready: Int { unreadyLaunches ?? 0 }
 
     func record(_ version: String) -> Record { records[version] ?? Record() }
 }
