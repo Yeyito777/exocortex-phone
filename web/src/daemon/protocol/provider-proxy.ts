@@ -67,6 +67,22 @@ export const PROVIDER_PROXY_ACCOUNT_MOVE_HEADER = "x-exocortex-claude-account-mo
  */
 export const PROVIDER_PROXY_API_CREDITS_HEADER = "x-exocortex-claude-api-credits";
 
+/**
+ * A Claude Messages API path (`/v1/messages`, `/v1/messages/count_tokens`, an
+ * optional query): the requests API credits may pay for. A successful one
+ * without PROVIDER_PROXY_API_CREDITS_HEADER ran on a subscription account.
+ */
+export function isClaudeMessagesPath(path: string): boolean {
+  return /^\/v1\/messages(?:\/count_tokens)?\/?(?:\?.*)?$/.test(path);
+}
+
+/**
+ * Request header (`1`) of a conversation whose turns may not run on API
+ * credits (an app's `route.credits: "never"`, docs/app-api.md): the remote
+ * never bills its requests to a key. Taken off before the upstream.
+ */
+export const PROVIDER_PROXY_NO_API_CREDITS_HEADER = "x-exocortex-claude-no-api-credits";
+
 export interface ProviderProxyAccountMove {
   from: string;
   to: string;
@@ -467,6 +483,18 @@ export interface ProviderProxyInfo {
   remoteHost?: string;
   remoteLoggedIn?: boolean;
   remoteAccount?: string | null;
+  /** Claude only, when `apiCreditFallback.whenProxyDown` is set. */
+  apiCredits?: ProviderProxyApiCredits;
+}
+
+/** This machine's own API-credit keys, which take turns while the proxy cannot serve them. */
+export interface ProviderProxyApiCredits {
+  /** How long the link must stay down first. */
+  afterSeconds: number;
+  /** Turns run on the keys now. */
+  active: boolean;
+  /** The key new turns take; null when none can. */
+  label: string | null;
 }
 
 /** The daemon's proxies, sent on change, in answer to `provider_proxy`, and at bootstrap. */

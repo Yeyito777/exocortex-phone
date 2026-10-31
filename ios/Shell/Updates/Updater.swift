@@ -34,9 +34,16 @@ final class Updater {
     private var watchdogTask: Task<Void, Never>?
     private var watchdogArmed = false
     private var readyThisPage = false
+    /// Foreground time on the current page, for the watchdog and the launch counter.
+    private var bootClock = ForegroundClock()
+    /// This process already counted as a launch without `shell.ready`.
+    private var countedThisProcess = false
+    /// Versions whose retry cool-down expired and were re-checked this process.
+    private var retryChecked = Set<String>()
     private var crashTimes: [Date] = []
     private var crashVersion: String?
-    private var appActive = true
+    /// False until the scene reports active: a background launch must not run the boot clock.
+    private var appActive = false
     private var backgroundedAt: Date?
 
     /// Version that the next page load should report as `launch.rolledBackFrom`.
@@ -73,20 +80,25 @@ final class Updater {
     /// Cold-launch decisions: activate staged, escape hatch, embedded floor.
     private func prepareLaunch() {
         if let staged = state.staged {
-            if store.isComplete(staged.version), !state.record(staged.version).rejected {
+            if store.isComplete(staged.version), LaunchGuard.mayStage(state.record(staged.version), now: Date()) {
                 activateStagedInState(reason: "cold_launch")
             } else {
                 state.staged = nil
             }
         }
-        if state.launchesWithoutReady >= 2, let active = state.active {
-            // The previous two launches never reached shell.ready.
+        if let active = LaunchGuard.escapeHatch(&state, now: Date()) {
+            // The previous two foreground launches never reached shell.ready.
             log.error("escape hatch: \(active, privacy: .public) never became ready twice; booting embedded")
-            state.records[active, default: .init()].rejected = true
-            state.active = nil
             rolledBackFrom = active
-            reporter.report("rollback", message: "escape hatch: two launches without shell.ready",
-                            data: ["from": .string(active), "to": .string(embedded.version), "reason": "escape_hatch"])
+            var data: [String: JSONValue] = ["from": .string(active), "to": .string(embedded.version), "reason": "escape_hatch"]
+            let record = state.record(active)
+            if let retryAfter = record.retryAfter {
+                data["retryAfter"] = .string(ISO8601DateFormatter().string(from: Date(timeIntervalSince1970: retryAfter)))
+                data["rollbacks"] = .int(record.rollbacks ?? 1)
+            } else {
+                data["rejected"] = .bool(true)
+            }
+            reporter.report("rollback", message: "escape hatch: two foreground launches without shell.ready", data: .object(data))
         }
         if let active = state.active {
             if !store.isComplete(active) {
@@ -98,7 +110,6 @@ final class Updater {
                 state.active = nil
             }
         }
-        state.launchesWithoutReady += 1
         store.saveStateSync(state)
         boot = makeBoot()
         enqueue { [weak self] in await self?.collectGarbage() }
@@ -121,6 +132,7 @@ final class Updater {
         if currentHealthy { state.previousGood = state.active }
         state.active = staged.version
         state.staged = nil
+        LaunchGuard.noteReady(&state)
         log.info("activated \(staged.version, privacy: .public) (\(reason, privacy: .public))")
         reporter.report("applied", message: staged.version, data: ["reason": .string(reason)])
     }
@@ -136,7 +148,7 @@ final class Updater {
     func pageWillLoad() {
         readyThisPage = false
         reporter.pageDidReload()
-        armWatchdogIfNeeded()
+        armBootTimer()
     }
 
     /// Consumed by `shell.hello`.
@@ -160,7 +172,7 @@ final class Updater {
         let wasFirstBoot = boot.firstBoot
         // Later reloads of this bundle are not first boots (no watchdog).
         boot.firstBoot = false
-        state.launchesWithoutReady = 0
+        LaunchGuard.noteReady(&state)
         persist()
         reporter.report("booted", message: boot.version,
                         data: ["source": .string(boot.source.rawValue), "firstBoot": .bool(wasFirstBoot)])
@@ -182,18 +194,25 @@ final class Updater {
     }
 
     /// Reverts to previous-good (or embedded) and reloads. `reject` keeps the
-    /// abandoned version from being staged again.
+    /// abandoned version from being staged again; without it a once-healthy
+    /// bundle is retried after a cool-down (LaunchGuard.strand).
     func rollback(reason: String, reject: Bool = true) {
         let from = boot.version
         if boot.source == .downloaded {
-            if reject { state.records[from, default: .init()].rejected = true }
+            if reject {
+                state.records[from, default: .init()].rejected = true
+            } else {
+                LaunchGuard.strand(from, in: &state, now: Date())
+            }
             var target: String?
             if let previous = state.previousGood, previous != from, store.isComplete(previous),
-               state.record(previous).healthy, !state.record(previous).rejected, previous >= embedded.version {
+               state.record(previous).healthy, LaunchGuard.mayStage(state.record(previous), now: Date()),
+               previous >= embedded.version {
                 target = previous
             }
             state.active = target
             state.previousGood = nil
+            LaunchGuard.noteReady(&state)
             rolledBackFrom = from
         }
         persist()
@@ -212,7 +231,7 @@ final class Updater {
         reporter.report("webview_crash", message: boot.version, data: ["recentCrashes": .int(crashTimes.count)])
         if crashTimes.count >= Self.crashLimit, boot.source == .downloaded {
             crashTimes = []
-            rollback(reason: "\(Self.crashLimit) web content crashes within \(Int(Self.crashWindow)) s")
+            rollback(reason: "\(Self.crashLimit) web content crashes within \(Int(Self.crashWindow)) s", reject: false)
         } else {
             reloadPage()
         }
@@ -220,9 +239,13 @@ final class Updater {
 
     // MARK: Watchdog
 
-    private func armWatchdogIfNeeded() {
+    /// Runs for every downloaded bundle until it calls `shell.ready`. After the
+    /// watchdog window of foreground time without it, the launch counts toward
+    /// the escape hatch (once per process) and a first boot is rolled back.
+    private func armBootTimer() {
         disarmWatchdog()
-        guard boot.source == .downloaded, boot.firstBoot else { return }
+        bootClock.restart(at: Date())
+        guard boot.source == .downloaded else { return }
         watchdogArmed = true
         resumeWatchdogTimer()
     }
@@ -231,8 +254,9 @@ final class Updater {
         watchdogTask?.cancel()
         guard watchdogArmed, appActive else { return }
         let version = boot.version
+        let wait = bootClock.remaining(limit: Self.watchdogSeconds, at: Date())
         watchdogTask = Task { [weak self] in
-            try? await Task.sleep(for: .seconds(Self.watchdogSeconds))
+            try? await Task.sleep(for: .seconds(wait))
             guard !Task.isCancelled, let self, self.watchdogArmed, self.boot.version == version else { return }
             self.watchdogFired()
         }
@@ -246,17 +270,26 @@ final class Updater {
 
     private func watchdogFired() {
         disarmWatchdog()
-        state.records[boot.version, default: .init()].failedBoots += 1
-        reporter.report("boot_timeout", message: "\(boot.version) did not call shell.ready within \(Int(Self.watchdogSeconds)) s")
-        rollback(reason: "boot_timeout")
+        if boot.firstBoot {
+            state.records[boot.version, default: .init()].failedBoots += 1
+            reporter.report("boot_timeout", message: "\(boot.version) did not call shell.ready within \(Int(Self.watchdogSeconds)) s")
+            rollback(reason: "boot_timeout", reject: false)
+        } else if !countedThisProcess {
+            countedThisProcess = true
+            LaunchGuard.noteUnreadyLaunch(&state)
+            persist()
+            reporter.report("launch_unready", message: boot.version,
+                            data: ["count": .int(state.unready), "limit": .int(LaunchGuard.escapeLimit)])
+        }
     }
 
     // MARK: App lifecycle
 
     func appDidBecomeActive() {
         appActive = true
-        // The watchdog only counts foreground time: a launch straight into
+        // The boot clock only counts foreground time: a launch straight into
         // the background must not fail a healthy-but-suspended bundle.
+        bootClock.activate(at: Date())
         resumeWatchdogTimer()
         if let backgroundedAt, Date().timeIntervalSince(backgroundedAt) >= Self.backgroundApplyAfter, state.staged != nil {
             self.backgroundedAt = nil
@@ -271,6 +304,7 @@ final class Updater {
     func appDidEnterBackground() {
         appActive = false
         backgroundedAt = Date()
+        bootClock.deactivate(at: Date())
         watchdogTask?.cancel()
         stopPolling()
     }
@@ -304,7 +338,7 @@ final class Updater {
                         throw UpdateHTTPClient.HTTPError(message: lastError ?? "staging failed")
                     }
                 case 204:
-                    break
+                    if let due = retryDueVersion(), retryChecked.insert(due).inserted { await checkNow() }
                 case 404:
                     // No release published yet: stay on the embedded bundle
                     // and ask again later (never a hot retry loop).
@@ -355,6 +389,16 @@ final class Updater {
         } catch {
             noteError(error)
         }
+    }
+
+    /// A rolled-back version whose cool-down has passed and that is not
+    /// running or staged: ask the server again (it may still be current).
+    private func retryDueVersion() -> String? {
+        let now = Date().timeIntervalSince1970
+        return state.records.first { version, record in
+            guard let retryAfter = record.retryAfter, retryAfter <= now, !record.rejected else { return false }
+            return version != boot.version && version != state.active && version != state.staged?.version
+        }?.key
     }
 
     /// The server has no current release (404): not an error.
@@ -410,8 +454,8 @@ final class Updater {
             return true
         }
         if state.staged?.version == version, store.isComplete(version) { return true }
-        if state.record(version).rejected {
-            log.info("skipping rejected release \(version, privacy: .public)")
+        if !LaunchGuard.mayStage(state.record(version), now: Date()) {
+            log.info("skipping rejected or cooling-down release \(version, privacy: .public)")
             return true
         }
         if let minShell = manifest.minShellBuild, minShell > DeviceInfo.shellBuild {
@@ -434,12 +478,15 @@ final class Updater {
             try await store.materialise(manifest)
             state.staged = UpdateState.Staged(version: version, createdAt: manifest.createdAt,
                                               notes: manifest.notes, applyImmediately: manifest.applyImmediately)
+            let retry = state.record(version).retryAfter != nil
             state.records[version, default: .init()].createdAt = manifest.createdAt
+            state.records[version, default: .init()].retryAfter = nil
             persist()
             phase = .staged
             lastError = nil
             log.info("staged \(version, privacy: .public)")
-            reporter.report("staged", message: version, data: ["files": .int(manifest.files.count)])
+            reporter.report("staged", message: version,
+                            data: ["files": .int(manifest.files.count), "retry": .bool(retry)])
             var staged: [String: JSONValue] = ["version": .string(version)]
             if let notes = manifest.notes { staged["notes"] = .string(notes) }
             if let applyImmediately = manifest.applyImmediately { staged["applyImmediately"] = .bool(applyImmediately) }

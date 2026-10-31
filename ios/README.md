@@ -69,6 +69,7 @@ Shell/Capabilities/ Storage, Notifications, AudioRecorder, MediaPicker,
                     MediaNormalizer, Haptics
 Harness/            Bridge diagnostics page (embedded when web/dist is absent)
 UITests/            XCUITests that drive the harness in the simulator
+UnitTests/          Logic tests (launch counter, rollback policy); scheme ShellUnitTests
 ```
 
 ## How it works

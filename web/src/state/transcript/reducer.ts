@@ -237,6 +237,8 @@ export function reduceTranscript(state: TranscriptState, input: TranscriptInput)
     }
 
     case "system_message": {
+      // For programs only (route moves the usage block shows); the TUI skips them too.
+      if (input.hidden) return state;
       const terminal = input.color === "error" || input.text.startsWith("✗");
       const notice: SystemMsg = { kind: "system", key: `n:${input.streamSeq ?? ""}:${hash(input.text)}`, text: input.text, local: true };
       if (input.color) notice.color = input.color;

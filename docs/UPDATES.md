@@ -103,6 +103,20 @@ small and content-addressed).
   `previousGood` (or embedded) and reloads. Web-content-process crashes reload;
   3 crashes within 60 s on a bundle also roll it back. Every boot, failure and
   rollback is POSTed to `/v1/report` with shell build and bundle version.
+- **Escape hatch:** a launch counts only after a downloaded bundle sat on screen
+  for the 15 s watchdog window (foreground time on that page, summed over short
+  foregrounds) without `shell.ready`, once per process, reported as
+  `launch_unready`. Background launches, suspends and swipes during startup
+  never count. Two counted launches in a row make the next cold launch boot the
+  embedded bundle (`rollback`, reason `escape_hatch`). Staging or activating a
+  bundle and `shell.ready` reset the count; embedded boots never count.
+- **Retry after rollback:** a bundle that had reached `shell.ready` before and is
+  rolled back by the escape hatch or a crash loop is not rejected: it is staged
+  again after a cool-down (30 min, then 2 h, 8 h, 24 h per further rollback), found
+  by the next foreground check or the long-poll loop once the cool-down passed
+  (`staged` report with `retry: true`). A bundle that never became healthy
+  (boot timeout on its first boot) and a manual `updates.rollback` stay rejected
+  until a newer release is published.
 - Old bundles/objects beyond the active, previous-good and staged ones are
   garbage-collected.
 
@@ -110,6 +124,6 @@ small and content-addressed).
 
 The shell POSTs `{ at, device, shellBuild, bundleVersion, event, message?, data? }`
 with `event` in `booted`, `staged`, `applied`, `rollback`, `boot_timeout`,
-`webview_crash`, `skipped_min_shell`, `js_error`, `log`. This is how a
+`webview_crash`, `launch_unready`, `skipped_min_shell`, `js_error`, `log`. This is how a
 publisher (human or agent) verifies an update actually landed on the phone
 without touching it.

@@ -78,6 +78,20 @@ targets:
         GENERATE_INFOPLIST_FILE: YES
         TEST_TARGET_NAME: Exocortex
         TARGETED_DEVICE_FAMILY: "1"
+  # Pure logic (launch counter, rollback policy); no host app. Run in the simulator:
+  # xcodebuild test -scheme ShellUnitTests -destination 'platform=iOS Simulator,name=iPhone 17'
+  ShellUnitTests:
+    type: bundle.unit-test
+    platform: iOS
+    sources:
+      - path: UnitTests
+      - path: Shell/Updates/LaunchGuard.swift
+      - path: Shell/Updates/UpdateModels.swift
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: dev.yeyito.exocortex-phone.unittests
+        GENERATE_INFOPLIST_FILE: YES
+        TARGETED_DEVICE_FAMILY: "1"
 schemes:
   Exocortex:
     build:
@@ -90,5 +104,13 @@ schemes:
       config: Debug
       targets:
         - ShellUITests
+  ShellUnitTests:
+    build:
+      targets:
+        ShellUnitTests: [test]
+    test:
+      config: Debug
+      targets:
+        - ShellUnitTests
     archive:
       config: Release
