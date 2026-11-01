@@ -38,6 +38,19 @@ final class AudioRecorder: NSObject, AVAudioPlayerDelegate {
     private(set) var lastStopped: JSONValue?
 
     var currentId: String? { current?.id }
+    /// May fall back to a session that mixes with other audio: the Action Button
+    /// starts from the background, where a session that interrupts is refused.
+    var mayMixWithOthers = false
+    /// How the last session became active, for reports.
+    private(set) var sessionNote = ""
+
+    /// The message, and the code iOS gave (a four-character code such as `!int`).
+    private static func describeSessionError(_ error: Error) -> String {
+        let code = (error as NSError).code
+        let bytes = (0..<4).map { UInt8(truncatingIfNeeded: code >> (8 * (3 - $0))) }
+        let chars = bytes.allSatisfy { (32..<127).contains($0) } ? " '\(String(decoding: bytes, as: UTF8.self))'" : ""
+        return "\(error.localizedDescription) [\(code)\(chars)]"
+    }
 
     /// Not "recordings": the old app's `Recordings/` must stay a distinct
     /// directory on case-insensitive file systems (simulator) for migration.
@@ -103,9 +116,20 @@ final class AudioRecorder: NSObject, AVAudioPlayerDelegate {
             // `.record` setup fail with OSStatus -50 (learned in the old app).
             try session.setCategory(.record, mode: .default, options: [])
             try session.setPreferredSampleRate(16_000)
-            try session.setActive(true, options: [])
+            do {
+                try session.setActive(true, options: [])
+                sessionNote = "record"
+            } catch where mayMixWithOthers {
+                // iOS refuses a session that would interrupt others from the
+                // background (`.record` always would), so this one doesn't.
+                let refused = Self.describeSessionError(error)
+                try session.setCategory(.playAndRecord, mode: .default, options: [.mixWithOthers])
+                try session.setPreferredSampleRate(16_000)
+                try session.setActive(true, options: [])
+                sessionNote = "playAndRecord+mix after record: \(refused)"
+            }
         } catch {
-            throw BridgeError.failed("Audio session: \(error.localizedDescription)")
+            throw BridgeError.failed("Audio session: \(Self.describeSessionError(error))")
         }
 
         let id = UUID().uuidString.lowercased()

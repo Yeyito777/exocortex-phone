@@ -44,7 +44,7 @@ struct StopVoiceMessageIntent: LiveActivityIntent {
 
     func perform() async throws -> some IntentResult {
         #if !WIDGET_EXTENSION
-        await Shell.shared.voice.stopIfRecording()
+        await Shell.shared.voice.stopIfRecording(reason: "stop button")
         #endif
         return .result()
     }

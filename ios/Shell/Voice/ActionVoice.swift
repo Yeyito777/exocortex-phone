@@ -52,6 +52,7 @@ final class ActionVoice {
         self.events = events
         spool = VoiceSpool(dir: dir)
         recorder = AudioRecorder(events: nil, directory: dir, maxDuration: Self.maxDuration)
+        recorder.mayMixWithOthers = true
         recorder.onSystemStop = { [weak self] reason in
             guard let self else { return }
             self.beginBackgroundWindow()
@@ -67,15 +68,15 @@ final class ActionVoice {
     func toggle() async -> ToggleResult {
         guard isRecording else { return await start() }
         if let startedAt, Date().timeIntervalSince(startedAt) < Self.minRecordingBeforeStop { return .started }
-        stopIfRecording()
+        stopIfRecording(reason: "press")
         return .stopped
     }
 
-    func stopIfRecording() {
+    func stopIfRecording(reason: String) {
         guard isRecording else { return }
         // Before the microphone goes: nothing else keeps a background process running.
         beginBackgroundWindow()
-        recordingEnded(try? recorder.stop(), reason: "pressed")
+        recordingEnded(try? recorder.stop(), reason: reason)
     }
 
     private func start() async -> ToggleResult {
@@ -102,11 +103,12 @@ final class ActionVoice {
             log.error("live activity: \(activityError ?? "", privacy: .public)")
         }
         let state = UIApplication.shared.applicationState
-        let context: JSONValue = [
-            "appState": .string(state == .active ? "active" : state == .inactive ? "inactive" : "background"),
-            "protectedData": .bool(UIApplication.shared.isProtectedDataAvailable),
-            "liveActivity": .string(activityError ?? "started"),
-        ]
+        let appState = state == .active ? "active" : state == .inactive ? "inactive" : "background"
+        let protectedData = UIApplication.shared.isProtectedDataAvailable
+        let liveActivity = activityError ?? "started"
+        func context(session: String) -> JSONValue {
+            ["appState": .string(appState), "protectedData": .bool(protectedData), "liveActivity": .string(liveActivity), "session": .string(session)]
+        }
         do {
             _ = try await recorder.start()
         } catch {
@@ -114,10 +116,10 @@ final class ActionVoice {
             await endActivity()
             let message = String(describing: error)
             log.error("recording failed: \(message, privacy: .public)")
-            reporter.report("voice_start_failed", message: message, data: context)
+            reporter.report("voice_start_failed", message: message, data: context(session: "failed"))
             return .needsForeground
         }
-        reporter.report("voice_started", message: "\(Int(Date().timeIntervalSince(began) * 1000)) ms", data: context)
+        reporter.report("voice_started", message: "\(Int(Date().timeIntervalSince(began) * 1000)) ms", data: context(session: recorder.sessionNote))
         return .started
     }
 
@@ -164,6 +166,7 @@ final class ActionVoice {
     /// A new process has no recording running, so an activity still up is a
     /// crash's or a kill's leftover, and anything in the spool is due.
     func launched() {
+        ExocortexShortcuts.updateAppShortcutParameters()
         for leftover in Activity<VoiceActivityAttributes>.activities where leftover.id != activity?.id {
             Task { await leftover.end(nil, dismissalPolicy: .immediate) }
         }
