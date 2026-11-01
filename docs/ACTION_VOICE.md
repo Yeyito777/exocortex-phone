@@ -9,6 +9,9 @@ conversation with no further taps, as an owner message starting with
 when it arrives more than two minutes late). A message recorded with the phone
 locked is treated the same as any other (owner decision, Nov 1 2026).
 
+`voice_stopped` reports what ended it: `press`, `stop button`, `limit` or
+`interruption`.
+
 ## Why whale does the work
 
 After the microphone stops, iOS gives a background app about 30 seconds.
@@ -68,6 +71,12 @@ the app and the widget extension so the control can name it; it runs in the app'
 process. Apple documents `LiveActivityIntent` as starting a Live Activity without
 opening the app, and `AudioRecordingIntent` as requiring one for as long as it
 records. The `audio` background mode keeps the process running while it records.
+
+iOS refuses a session that would interrupt other audio from the background, and
+`.record` always would ("Session activation failed", first seen on the iPhone 17e,
+Nov 1 2026). So a refused `.record` is retried as `.playAndRecord` with
+`.mixWithOthers`; music keeps playing under such a recording. `voice_started`
+reports which one worked and the code iOS gave.
 
 If iOS refuses the microphone in the background anyway, the intent falls back to
 `continueInForeground` (iOS 26+), recording starts with the app open, and it keeps
