@@ -9,6 +9,14 @@ import { formatAgo, useMinuteTick } from "../../time";
 
 function Cell({ cell }: { cell: UsageCell | null }) {
   if (!cell) return <span class="acct-cell" />;
+  if (cell.notApplicable) {
+    return (
+      <span class="acct-cell" aria-label="5-hour limit not applicable">
+        <Bar fraction={0} color="var(--muted)" crossed={100} />
+        <span class="acct-cell-nums"><span class="meta">n/a</span></span>
+      </span>
+    );
+  }
   return (
     <span class="acct-cell" aria-label={`${cell.pct}% used${cell.reset ? `, resets in ${cell.reset}` : ""}`}>
       <Bar fraction={cell.pct} color="var(--accent)" />

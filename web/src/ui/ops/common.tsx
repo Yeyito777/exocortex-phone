@@ -23,11 +23,14 @@ export function Segments({ parts }: { parts: Segment[] }) {
 }
 
 /** 3pt bar; `fraction` 0–100 of the track. */
-export function Bar({ fraction, color, height = 3 }: { fraction: number; color: string; height?: number }) {
-  const w = Math.max(0, Math.min(100, fraction));
+/** `fraction` (0–100) of the bar's open part; the last `crossed` percent of the bar is crossed out. */
+export function Bar({ fraction, color, height = 3, crossed = 0 }: { fraction: number; color: string; height?: number; crossed?: number }) {
+  const out = Math.max(0, Math.min(100, crossed));
+  const w = (Math.max(0, Math.min(100, fraction)) * (100 - out)) / 100;
   return (
     <span class="ops-bar" style={{ height: `${height}px` }} aria-hidden="true">
       <span style={{ width: `${w}%`, background: color }} />
+      {out > 0 && <i class="ops-bar-crossed" style={{ width: `${out}%` }} />}
     </span>
   );
 }
