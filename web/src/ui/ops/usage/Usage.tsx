@@ -1,6 +1,6 @@
 /** Usage limits (PAR-285/286) and the compact usage chip (PAR-287). */
 import { accountsLikelyAvailable } from "../../../state/ops/accounts-view";
-import { compactUsage, providerUsageView, type ProviderUsageView, type UsageWindowView } from "../../../state/ops/usage-view";
+import { compactFiveHourText, compactUsage, providerUsageView, type ProviderUsageView, type UsageWindowView } from "../../../state/ops/usage-view";
 import { useApp } from "../../context";
 import { closeOverlay, openSheet } from "../../overlay/overlay";
 import { formatTokens } from "../../format";
@@ -9,15 +9,17 @@ import { Bar, NavRow, toneVar } from "../common";
 import { useMinuteTick } from "../../time";
 
 function WindowRow({ w }: { w: UsageWindowView }) {
-  const color = toneVar(w.tone);
+  const notApplicable = w.crossed === 100;
+  const color = notApplicable ? "var(--muted)" : toneVar(w.tone);
+  const meta = [w.reset, w.scope].filter(Boolean).join(" · ");
   return (
-    <div class="usage-window" aria-label={`${w.title}: ${w.label}. ${w.reset}`}>
+    <div class="usage-window" aria-label={[`${w.title}: ${w.label}${w.scope ? ` on ${w.scope}` : ""}`, w.reset].filter(Boolean).join(". ")}>
       <div class="usage-window-head">
         <span>{w.title}</span>
         <span class="usage-pct" style={{ color }}>{w.label}</span>
       </div>
-      <Bar fraction={w.fraction} color={color} />
-      <div class="meta usage-reset">{w.reset}</div>
+      <Bar fraction={w.fraction} color={color} crossed={w.crossed} height={w.crossed > 0 ? 6 : 3} />
+      {meta && <div class="meta usage-reset">{meta}</div>}
     </div>
   );
 }
@@ -99,13 +101,13 @@ export function UsageChip({ provider }: { provider: string }) {
     if (accountsLikelyAvailable(app.ops.usage.get("anthropic"), app.ops.accounts.snapshot.peek())) openAccounts(app);
     else openUsage();
   };
-  const label = `Usage: 5-hour ${c.fiveHour == null ? "unknown" : `${Math.round(c.fiveHour)}% left`}, weekly ${c.weekly == null ? "unknown" : `${Math.round(c.weekly)}% left`}`;
+  const label = `Usage: 5-hour ${compactFiveHourText(c)}${c.fiveHourScope ? ` on ${c.fiveHourScope}` : ""}, weekly ${c.weekly == null ? "unknown" : `${Math.round(c.weekly)}% left`}`;
   const low = Math.round(Math.min(c.fiveHour ?? 100, c.weekly ?? 100));
   return (
     <button class={`usage-chip tone-${c.tone}`} onClick={open} aria-label={label}>
       <span class="usage-chip-inner">
         <span class="usage-chip-bars">
-          <Bar fraction={c.fiveHour ?? 0} color={color} height={3} />
+          <Bar fraction={c.fiveHour ?? 0} color={color} height={3} crossed={c.fiveHourCrossed} />
           <Bar fraction={c.weekly ?? 0} color={color} height={3} />
         </span>
         {c.tone !== "accent" && <span class="usage-chip-pct" style={{ color }}>{low}%</span>}

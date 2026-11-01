@@ -14,6 +14,8 @@ export interface UsageCell {
   pct: number;
   /** Time to reset, "" when unknown or past. */
   reset: string;
+  /** The account has no such limit: a crossed-out bar, "n/a" for the percent. */
+  notApplicable?: boolean;
 }
 
 export interface AccountRow {
@@ -85,7 +87,8 @@ function usageCell(window: UsageWindow | null | undefined, now: number): UsageCe
 }
 
 function usageCells(usage: UsageData | null | undefined, now: number): [UsageCell | null, UsageCell | null] | undefined {
-  const cells: [UsageCell | null, UsageCell | null] = [usageCell(usage?.fiveHour, now), usageCell(usage?.sevenDay, now)];
+  const fiveHour = usage?.noFiveHourLimit ? { pct: 0, reset: "", notApplicable: true } : usageCell(usage?.fiveHour, now);
+  const cells: [UsageCell | null, UsageCell | null] = [fiveHour, usageCell(usage?.sevenDay, now)];
   return cells[0] || cells[1] ? cells : undefined;
 }
 

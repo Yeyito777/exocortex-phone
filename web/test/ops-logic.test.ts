@@ -9,7 +9,7 @@ import { appendBoot } from "../src/state/ops/diagnostics";
 import { isCompletion, lastAssistantText, notificationTitle, snippetFromText } from "../src/state/ops/notify";
 import { formatAccountDuration, formatTaskCountdown, formatTaskElapsed, msUntilLabelChange, parseGoalDuration, formatGoalDuration } from "../src/state/ops/time";
 import { parseHttpResponse } from "../src/state/ops/update-server";
-import { providerUsageView, usageTone, windowView } from "../src/state/ops/usage-view";
+import { compactFiveHourText, compactUsage, fiveHourShare, providerUsageView, usageSummaryLine, usageTone, windowView } from "../src/state/ops/usage-view";
 import { summary } from "./fake-daemon";
 
 // Fixed local "now": Wed 2026-10-14 10:00 local.
@@ -116,6 +116,79 @@ describe("usage view (old app thresholds + combined capacity)", () => {
   });
 });
 
+describe("usage view: accounts with no 5-hour limit", () => {
+  const weekly = { utilization: 34, resetsAt: NOW + 86_400_000 };
+  const reset = NOW + 80 * 60_000;
+
+  test("some accounts: the row counts only the limited ones and crosses out the others' share", () => {
+    const usage = { fiveHour: { utilization: 1, resetsAt: reset }, sevenDay: weekly, capacity: 200, fiveHourCapacity: 100 };
+    const [five, week] = providerUsageView("anthropic", usage, NOW, true, NOW).windows;
+    expect(five).toMatchObject({ title: "5-hour", label: "99/100% remaining", fraction: 99, tone: "accent", crossed: 50, scope: "1 of 2 accounts" });
+    expect(five!.reset.startsWith("Resets ")).toBe(true);
+    expect(week).toMatchObject({ title: "Weekly", label: "166/200% remaining", crossed: 0 });
+    expect(week!.scope).toBeUndefined();
+    expect(fiveHourShare(usage, 200)).toEqual({ capacity: 100, crossed: 50, limited: 1, total: 2 });
+    const line = usageSummaryLine("anthropic", usage, NOW);
+    expect(line).toContain("5-hour: 99/100% remaining · resets in 1h20m");
+    expect(line).toContain("weekly: 166/200% remaining");
+    const chip = compactUsage(usage, NOW)!;
+    expect(chip).toMatchObject({ fiveHour: 99, fiveHourCrossed: 50, fiveHourScope: "1 of 2 accounts", tone: "accent" });
+    expect(compactFiveHourText(chip)).toBe("99% left");
+  });
+
+  test("two of three with the limit keep both resets and scale to 200", () => {
+    const resets = [reset, NOW + 185 * 60_000];
+    const usage = { fiveHour: { utilization: 150, resetsAt: reset, resets }, sevenDay: weekly, capacity: 300, fiveHourCapacity: 200 };
+    const five = providerUsageView("anthropic", usage, NOW, true, NOW).windows[0]!;
+    expect(five).toMatchObject({ label: "50/200% remaining", fraction: 25, reset: "Resets in 1h20m · 3h05m", scope: "2 of 3 accounts" });
+    expect(five.crossed).toBeCloseTo(33.33, 1);
+  });
+
+  test("a limited account running out warns about the 5-hour row even with others unlimited", () => {
+    const usage = { fiveHour: { utilization: 95, resetsAt: reset }, sevenDay: weekly, capacity: 200, fiveHourCapacity: 100 };
+    expect(providerUsageView("anthropic", usage, NOW, true, NOW).windows[0]).toMatchObject({ label: "5/100% remaining", tone: "warning" });
+    expect(compactUsage(usage, NOW)!.tone).toBe("warning");
+  });
+
+  test("the limited accounts' usage not reported yet stays unknown, not full or empty alarm", () => {
+    const usage = { fiveHour: null, sevenDay: weekly, capacity: 300, fiveHourCapacity: 200 };
+    expect(providerUsageView("anthropic", usage, NOW, true, NOW).windows[0]).toMatchObject({ label: "?/200% remaining", fraction: 0, tone: "accent", reset: "Reset time unavailable" });
+    expect(compactFiveHourText(compactUsage(usage, NOW)!)).toBe("unknown");
+  });
+
+  test("every account: not applicable, never unknown, 0% or a full bar", () => {
+    for (const usage of [
+      { fiveHour: null, sevenDay: weekly, capacity: 200, fiveHourCapacity: 0 },
+      { fiveHour: null, sevenDay: weekly, noFiveHourLimit: true },
+    ]) {
+      const five = providerUsageView("anthropic", usage, NOW, true, NOW).windows[0]!;
+      expect(five).toEqual({ title: "5-hour", fraction: 0, label: "Not applicable", tone: "accent", reset: "", crossed: 100 });
+      expect(usageSummaryLine("anthropic", usage, NOW)).toContain("5-hour: not applicable · weekly:");
+      const chip = compactUsage(usage, NOW)!;
+      expect(chip).toMatchObject({ fiveHour: null, fiveHourCrossed: 100 });
+      expect(chip.tone).toBe("accent");
+      expect(compactFiveHourText(chip)).toBe("not applicable");
+    }
+  });
+
+  test("nothing changes for OpenAI or when no account is verified", () => {
+    const openai = { fiveHour: null, sevenDay: { utilization: 10, resetsAt: NOW + 1000 } };
+    const v = providerUsageView("openai", openai, NOW, true, NOW);
+    expect(v.windows.map((w) => w.title)).toEqual(["Weekly"]);
+    expect(usageSummaryLine("openai", openai, NOW)).toContain("5-hour: n/a");
+    expect(compactFiveHourText(compactUsage(openai, NOW)!)).toBe("unknown");
+
+    const combined = { fiveHour: { utilization: 60, resetsAt: reset, resets: [reset, reset + 1000] }, sevenDay: weekly, capacity: 200 };
+    const five = providerUsageView("anthropic", combined, NOW, true, NOW).windows[0]!;
+    expect(five).toMatchObject({ label: "140/200% remaining", fraction: 70, crossed: 0 });
+    expect(five.scope).toBeUndefined();
+    expect(compactUsage(combined, NOW)).toEqual({ fiveHour: 70, weekly: 83, tone: "accent", fiveHourCrossed: 0 });
+
+    const single = { fiveHour: { utilization: 34, resetsAt: reset }, sevenDay: weekly };
+    expect(providerUsageView("anthropic", single, NOW, true, NOW).windows[0]).toMatchObject({ label: "66% remaining", crossed: 0 });
+  });
+});
+
 function claudeAccount(id: string, extra: Partial<ClaudeAccountInfo> = {}): ClaudeAccountInfo {
   return {
     id, email: `${id}@example.com`, plan: "max", configDir: `~/.claude-${id}`, state: "ready", stateDetail: null,
@@ -165,6 +238,19 @@ describe("accounts view (tui/src/accountsscreen.ts)", () => {
     expect(openai!.rows[1]).toMatchObject({ name: "Work", current: false });
     expect(openai!.rows[1]!.windows).toBeUndefined();
     expect(accountsView(snap, null, true, NOW).sections[1]!.rows[0]!.name).toBe("j***@corp.io");
+  });
+  test("an account with no 5-hour limit shows n/a; one not reported yet shows nothing", () => {
+    const weekly = { utilization: 20, resetsAt: NOW + 86_400_000 };
+    const rows = accountsView(snapshot([
+      claudeAccount("ultra", { usage: { fiveHour: null, sevenDay: weekly, noFiveHourLimit: true } }),
+      claudeAccount("fresh", { usage: { fiveHour: null, sevenDay: weekly } }),
+      claudeAccount("max"),
+    ]), null, false, NOW).sections[0]!.rows;
+    expect(rows[0]!.windows![0]).toEqual({ pct: 0, reset: "", notApplicable: true });
+    expect(rows[0]!.windows![1]!.pct).toBe(20);
+    expect(rows[1]!.windows![0]).toBeNull();
+    expect(rows[2]!.windows![0]!.pct).toBe(10);
+    expect(rows[2]!.windows![0]!.notApplicable).toBeUndefined();
   });
   test("routing notes", () => {
     const near = claudeAccount("max2", { usage: { fiveHour: { utilization: 95, resetsAt: NOW + 1000 }, sevenDay: { utilization: 1, resetsAt: NOW + 1000 } } });
