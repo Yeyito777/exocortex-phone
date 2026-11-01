@@ -4,7 +4,7 @@ The small native host for the hot-updatable web UI: a full-screen `WKWebView`
 serving the active bundle from `exo://app/`, the native↔web bridge
 ([docs/BRIDGE.md](../docs/BRIDGE.md)), one pinned SSH connection to whale with
 generic channels, and the native updater ([docs/UPDATES.md](../docs/UPDATES.md)).
-Swift 6, iOS 17+, iPhone portrait, bundle id `dev.yeyito.exocortex-phone`,
+Swift 6, iOS 18+, iPhone portrait, bundle id `dev.yeyito.exocortex-phone`,
 product `Exocortex`, `CURRENT_PROJECT_VERSION` = shell build (`minShellBuild`).
 
 Change the shell rarely: every change needs a Mac rebuild and reinstall. UI and
@@ -24,7 +24,7 @@ cd ios
 xcodegen generate                          # Exocortex.xcodeproj is generated, never committed
 xcodebuild -project Exocortex.xcodeproj -scheme Exocortex -configuration Release \
   -destination 'generic/platform=iOS' -derivedDataPath build/DerivedData -allowProvisioningUpdates build
-xcrun devicectl device install app --device 929BE685-FCB2-5DAA-B1DB-CC7605D433B4 \
+xcrun devicectl device install app --device C35579AB-41FF-5D07-ADA3-1C169DD99CC4 \
   build/DerivedData/Build/Products/Release-iphoneos/Exocortex.app
 ```
 
@@ -66,7 +66,12 @@ Shell/Updates/      Updater (poll, stage, activate, watchdog, rollback),
                     BundleStore (objects/bundles/state.json), UpdateHTTPClient,
                     Reporter (/v1/report)
 Shell/Capabilities/ Storage, Notifications, AudioRecorder, MediaPicker,
-                    MediaNormalizer, Haptics
+                    MediaNormalizer, Haptics, WavFile
+Shell/Voice/        ActionVoice (the Action Button voice message), VoiceSpool,
+                    App Shortcut (docs/ACTION_VOICE.md)
+Shared/             In the app and the widget extension: the intents, the Live
+                    Activity's attributes
+VoiceWidgets/       Widget extension: the Live Activity's views, the control
 Harness/            Bridge diagnostics page (embedded when web/dist is absent)
 UITests/            XCUITests that drive the harness in the simulator
 UnitTests/          Logic tests (launch counter, rollback policy); scheme ShellUnitTests

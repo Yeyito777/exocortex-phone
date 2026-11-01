@@ -8,7 +8,7 @@
 # and keeps the SSH key already authorised on whale.
 set -euo pipefail
 repo="$(cd "$(dirname "$0")/.." && pwd)"
-device="${DEVICE:-929BE685-FCB2-5DAA-B1DB-CC7605D433B4}"
+device="${DEVICE:-C35579AB-41FF-5D07-ADA3-1C169DD99CC4}"
 app="${1:-${repo}/ios/build/DerivedData/Build/Products/Release-iphoneos/Exocortex.app}"
 [[ -d "${app}" ]] || { echo "no app at ${app}; run scripts/build-ios.sh first" >&2; exit 1; }
 

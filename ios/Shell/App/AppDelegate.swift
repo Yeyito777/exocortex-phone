@@ -8,7 +8,9 @@ final class AppDelegate: UIResponder, UIApplicationDelegate {
     ) -> Bool {
         // Creates every subsystem, installs the notification delegate (so a
         // cold-launch notification tap is delivered) and starts SSH.
-        _ = Shell.shared
+        let shell = Shell.shared
+        shell.voice.registerBackgroundTasks()
+        shell.voice.launched()
         return true
     }
 

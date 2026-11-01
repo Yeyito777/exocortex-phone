@@ -1,0 +1,106 @@
+import XCTest
+
+final class VoiceSpoolTests: XCTestCase {
+    private var dir: URL!
+    private var spool: VoiceSpool { VoiceSpool(dir: dir) }
+
+    override func setUpWithError() throws {
+        dir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+    }
+
+    override func tearDownWithError() throws {
+        try? FileManager.default.removeItem(at: dir)
+    }
+
+    /// AVAudioRecorder's layout: a filler chunk before `data`.
+    private func wav(pcmBytes: Int, declared: Int? = nil, riffPlaceholder: Bool = false) -> Data {
+        func le32(_ v: Int) -> Data { Data((0..<4).map { UInt8((v >> (8 * $0)) & 0xFF) }) }
+        let filler = 4044
+        var data = Data("RIFF".utf8)
+        data += le32(riffPlaceholder ? 0 : 4 + 8 + filler + 8 + pcmBytes)
+        data += Data("WAVEFLLR".utf8)
+        data += le32(filler) + Data(count: filler)
+        data += Data("data".utf8)
+        data += le32(declared ?? pcmBytes) + Data(repeating: 7, count: pcmBytes)
+        return data
+    }
+
+    private func writeWav(_ id: String, _ data: Data) throws {
+        try data.write(to: spool.audioURL(id))
+    }
+
+    func testEntriesAreOldestFirstAndLeaveOutTheActiveRecording() throws {
+        for (id, at) in [("b", 2000), ("a", 3000), ("c", 1000), ("live", 500)] {
+            try writeWav(id, wav(pcmBytes: 100))
+            if id != "live" { spool.add(id: id, createdAt: at, durationMs: 10) }
+        }
+        XCTAssertEqual(spool.entries(activeId: "live").map(\.id), ["c", "b", "a"])
+    }
+
+    func testStateSurvivesASecondSpoolInstance() throws {
+        try writeWav("a", wav(pcmBytes: 100))
+        spool.add(id: "a", createdAt: 1, durationMs: 10)
+        var entry = try XCTUnwrap(spool.entries(activeId: nil).first)
+        XCTAssertEqual(entry.state, .pending)
+        entry.state = .noSpeech
+        entry.notified = true
+        spool.save(entry)
+        XCTAssertEqual(VoiceSpool(dir: dir).entries(activeId: nil), [entry])
+    }
+
+    func testARecordingCutOffByACrashIsRepairedAndRecovered() throws {
+        try writeWav("crashed", wav(pcmBytes: 32_000, declared: 0, riffPlaceholder: true))
+        let entry = try XCTUnwrap(spool.entries(activeId: nil).first)
+        XCTAssertEqual(entry.id, "crashed")
+        XCTAssertEqual(entry.state, .pending)
+        XCTAssertEqual(entry.durationMs, 1000)
+        XCTAssertEqual(WavFile.repairHeader(spool.audioURL("crashed")), 32_000)
+        let repaired = try Data(contentsOf: spool.audioURL("crashed"))
+        XCTAssertEqual(repaired[4], UInt8((repaired.count - 8) & 0xFF))
+    }
+
+    func testARecordingWithNoAudioInItIsRemovedNotListed() throws {
+        try writeWav("empty", wav(pcmBytes: 0))
+        try Data("junk".utf8).write(to: spool.audioURL("junk"))
+        XCTAssertEqual(spool.entries(activeId: nil), [])
+        XCTAssertFalse(FileManager.default.fileExists(atPath: spool.audioURL("empty").path))
+    }
+
+    func testAFileThatIsNotAWavIsNeverRemoved() throws {
+        let bytes = Data(repeating: 1, count: 500)
+        try bytes.write(to: spool.audioURL("other"))
+        XCTAssertEqual(spool.entries(activeId: nil), [])
+        XCTAssertEqual(try Data(contentsOf: spool.audioURL("other")), bytes)
+    }
+
+    func testRemoveTakesEveryFileOfARecording() throws {
+        try writeWav("a", wav(pcmBytes: 100))
+        try Data("{}".utf8).write(to: dir.appendingPathComponent("a.json"))
+        spool.add(id: "a", createdAt: 1, durationMs: 10)
+        spool.remove("a")
+        XCTAssertEqual(try FileManager.default.contentsOfDirectory(atPath: dir.path), [])
+    }
+
+    func testOnlyDeliveredDeletesTheCopy() {
+        XCTAssertEqual(VoiceServerAnswer.parse(status: 200, state: "delivered", error: nil), .delete)
+        XCTAssertEqual(VoiceServerAnswer.parse(status: 200, state: "pending", error: "x"), .state(.uploaded, error: "x"))
+        XCTAssertEqual(VoiceServerAnswer.parse(status: 200, state: "no_speech", error: nil), .state(.noSpeech, error: nil))
+        XCTAssertEqual(VoiceServerAnswer.parse(status: 200, state: "too_short", error: nil), .state(.tooShort, error: nil))
+        XCTAssertEqual(VoiceServerAnswer.parse(status: 200, state: "failed", error: "e"), .state(.failed, error: "e"))
+        // Whale lost it, is disabled, or answered nonsense: it goes up again.
+        XCTAssertEqual(VoiceServerAnswer.parse(status: 404, state: nil, error: nil), .state(.pending, error: nil))
+        XCTAssertEqual(VoiceServerAnswer.parse(status: 503, state: nil, error: "off"), .state(.pending, error: "off"))
+        XCTAssertEqual(VoiceServerAnswer.parse(status: 200, state: nil, error: nil), .state(.pending, error: nil))
+        // A state from a newer server keeps the copy.
+        XCTAssertEqual(VoiceServerAnswer.parse(status: 200, state: "new_state", error: nil), .state(.uploaded, error: nil))
+    }
+
+    func testStoppedStatesWaitForTheOwner() {
+        XCTAssertTrue(VoiceDeliveryState.noSpeech.isStopped)
+        XCTAssertTrue(VoiceDeliveryState.tooShort.isStopped)
+        XCTAssertTrue(VoiceDeliveryState.failed.isStopped)
+        XCTAssertFalse(VoiceDeliveryState.pending.isStopped)
+        XCTAssertFalse(VoiceDeliveryState.uploaded.isStopped)
+    }
+}

@@ -185,31 +185,7 @@ enum LegacyMigration {
     /// and fills in the RIFF/data sizes only when stopped, so a recording cut
     /// off by a crash has placeholder sizes: those are repaired in the copy
     /// (the original stays byte-for-byte untouched until cleanup).
-    private static func repairWav(_ url: URL) -> Int? {
-        guard let handle = try? FileHandle(forUpdating: url) else { return nil }
-        defer { try? handle.close() }
-        guard let fileSize = try? Int(handle.seekToEnd()), (try? handle.seek(toOffset: 0)) != nil,
-              let head = try? handle.read(upToCount: 16_384), head.count >= 12,
-              head.prefix(4) == Data("RIFF".utf8), head[8..<12] == Data("WAVE".utf8) else { return nil }
-        func u32(_ o: Int) -> Int { (0..<4).reduce(0) { $0 | Int(head[o + $1]) << (8 * $1) } }
-        func le32(_ v: Int) -> Data { Data((0..<4).map { UInt8((v >> (8 * $0)) & 0xFF) }) }
-        var offset = 12
-        while offset + 8 <= head.count {
-            let size = u32(offset + 4)
-            let body = offset + 8
-            if head[offset..<offset + 4] == Data("data".utf8) {
-                let actual = size == 0 || body + size > fileSize ? fileSize - body : size
-                if actual != size || u32(4) != fileSize - 8 {
-                    try? handle.seek(toOffset: 4); try? handle.write(contentsOf: le32(fileSize - 8))
-                    try? handle.seek(toOffset: UInt64(offset + 4)); try? handle.write(contentsOf: le32(actual))
-                    log.info("repaired WAV header of \(url.lastPathComponent, privacy: .public)")
-                }
-                return actual
-            }
-            offset = body + size + (size & 1)
-        }
-        return nil
-    }
+    private static func repairWav(_ url: URL) -> Int? { WavFile.repairHeader(url) }
 
     /// The old app named a chat's recording sha256(contextID) in hex. Candidate
     /// ids come from its drafts and its chat cache (sidebar + open chats).

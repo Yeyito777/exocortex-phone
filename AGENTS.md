@@ -51,7 +51,7 @@ The dev bridge and the phone talk to the **real** Exocortex daemon on whale
   Keep the bundle small; lazy-load heavy things (KaTeX, syntax highlighting).
 - The daemon protocol types are vendored in `web/src/daemon/protocol/` from the
   Exocortex repo by `scripts/sync-protocol.sh`; do not hand-edit them.
-- Swift 6, iOS 17+, XcodeGen (`ios/project.yml`); never commit the generated
+- Swift 6, iOS 18+, XcodeGen (`ios/project.yml`); never commit the generated
   `.xcodeproj`.
 - Commit with explicit paths (`git add <your paths>`), never `git add -A`, and
   never reset/stash/checkout files you did not change: other agents may be

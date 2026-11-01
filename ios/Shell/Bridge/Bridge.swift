@@ -187,6 +187,17 @@ final class Bridge {
             return .null
         }
 
+        // MARK: Action Button voice messages
+        on("actionVoice.list") { _ in shell.voice.listJSON() }
+        on("actionVoice.retry") { params in
+            shell.voice.retry(try params.string("recordingId"))
+            return .null
+        }
+        on("actionVoice.discard") { params in
+            shell.voice.discard(try params.string("recordingId"))
+            return .null
+        }
+
         // MARK: audio
         on("audio.permission") { params in
             await shell.audio.permission(request: try params.optionalBool("request") ?? false)

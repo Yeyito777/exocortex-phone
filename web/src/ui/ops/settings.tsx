@@ -3,6 +3,8 @@
  * (16), connection card + SSH + security (20), local storage + draft state
  * (25), app updates (30), privacy & diagnostics (80) and about (90).
  */
+import { useEffect, useState } from "preact/hooks";
+import { actionVoiceRow, type ActionVoiceRecording } from "../../state/ops/action-voice";
 import { DENIED_MESSAGE } from "../../state/ops/notify";
 import { useApp } from "../context";
 import { badgeCount } from "../format";
@@ -94,6 +96,41 @@ function ConnectionSection() {
   );
 }
 
+/** Action Button recordings not delivered yet; nothing on a shell without them, or with none. */
+function ActionVoiceRecordings() {
+  const app = useApp();
+  const [recordings, setRecordings] = useState<ActionVoiceRecording[]>([]);
+  const supported = app.bridge.has("actionVoice.list");
+  useEffect(() => {
+    if (!supported) return;
+    const load = () => void app.bridge.call("actionVoice.list").then((r) => setRecordings(r.recordings), () => {});
+    load();
+    const offChanged = app.bridge.on("actionVoice.changed", load);
+    const offState = app.bridge.on("app.state", (e) => { if (e.state === "active") load(); });
+    return () => { offChanged(); offState(); };
+  }, [supported]);
+  const discard = (recordingId: string) => confirmAction({
+    title: "Discard voice message?",
+    message: "It was not sent. The recording is deleted from this iPhone and from whale.",
+    confirm: "Discard",
+    run: async () => { await app.bridge.call("actionVoice.discard", { recordingId }); },
+  });
+  return (
+    <>
+      {recordings.map(actionVoiceRow).map((r) => (
+        <div class="action-voice-row" key={r.recordingId}>
+          <div class="action-voice-title">Action Button voice · {r.title}</div>
+          <div class={`meta${r.stopped ? " error-text" : ""}`}>{r.status}</div>
+          <div class="action-voice-actions">
+            {r.canRetry && <button class="ops-row-btn" onClick={() => void app.bridge.call("actionVoice.retry", { recordingId: r.recordingId })}>Retry</button>}
+            <button class="ops-row-btn" onClick={() => discard(r.recordingId)}>Discard</button>
+          </div>
+        </div>
+      ))}
+    </>
+  );
+}
+
 function StorageSection() {
   const app = useApp();
   const clear = () => confirmAction({
@@ -111,6 +148,7 @@ function StorageSection() {
   return (
     <>
       <div class="ops-settings-note">Drafts and failed recordings are protected on this iPhone. Clearing chat snapshots does not erase them.</div>
+      <ActionVoiceRecordings />
       {drafts === "loading" && <div class="meta ops-settings-note">Reading saved drafts…</div>}
       {drafts === "failed" && (
         <>

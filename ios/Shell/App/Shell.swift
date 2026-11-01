@@ -37,6 +37,7 @@ final class Shell {
     let storage: Storage
     let notifications: Notifications
     let audio: AudioRecorder
+    let voice: ActionVoice
     let media = MediaPicker()
     let haptics = Haptics()
     private(set) var bridge: Bridge!
@@ -66,6 +67,7 @@ final class Shell {
         storage = Storage(root: appSupport.appendingPathComponent("storage", isDirectory: true))
         notifications = Notifications(events: events)
         audio = AudioRecorder(events: events, appSupport: appSupport)
+        voice = ActionVoice(ssh: ssh, reporter: updater.reporter, notifications: notifications, events: events, appSupport: appSupport)
         bridge = Bridge(shell: self)
         migrateLegacyData()
 
@@ -74,6 +76,11 @@ final class Shell {
         audio.setRecordingAwake = { [weak self] awake in
             self?.recordingAwake = awake
             self?.applyIdleTimer()
+        }
+        audio.isMicrophoneTaken = { [weak self] in self?.voice.isRecording ?? false }
+        voice.willStartRecording = { [weak self] in
+            self?.audio.interruptRecording(reason: "interruption")
+            self?.audio.stopPlayback()
         }
         media.presenter = { [weak self] in self?.viewController }
         startEnvironmentMonitors()
@@ -247,8 +254,11 @@ final class Shell {
             haptics.prepareAll()
             ssh.appDidBecomeActive()
             updater.appDidBecomeActive()
+            voice.appDidBecomeActive()
         case "background":
             audio.interruptRecording(reason: "background")
+            // The `audio` background mode is for the Action Button's recording only.
+            audio.stopPlayback()
             updater.appDidEnterBackground()
             // Always a short grace so the page can persist state; longer
             // while the page holds background work (streams finishing).

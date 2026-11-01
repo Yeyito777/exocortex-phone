@@ -416,12 +416,15 @@ final class SSHConnection {
     }
 
     /// Writes in call order; resolves once NIOSSH has written the bytes
-    /// (it holds writes while the remote window is exhausted).
-    func write(channelId: String, payload: @escaping @Sendable () throws -> Data) async throws {
+    /// (it holds writes while the remote window is exhausted). `provesLink`: a
+    /// bulk upload, whose own bytes queue ahead of a keepalive probe on a slow
+    /// uplink; each completed write counts as life, like inbound bytes do.
+    func write(channelId: String, provesLink: Bool = false, payload: @escaping @Sendable () throws -> Data) async throws {
         guard let entry = channels[channelId] else {
             throw BridgeError(.notConnected, "Channel \(channelId) is not open")
         }
         let channel = entry.channel
+        let activity = self.activity
         try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Void, Error>) in
             entry.writeQueue.async {
                 do {
@@ -430,7 +433,9 @@ final class SSHConnection {
                     buffer.writeBytes(data)
                     channel.writeAndFlush(buffer).whenComplete { result in
                         switch result {
-                        case .success: continuation.resume()
+                        case .success:
+                            if provesLink { activity.touch() }
+                            continuation.resume()
                         case .failure(let error):
                             continuation.resume(throwing: BridgeError(.notConnected, "Write failed: \(Self.describe(error))"))
                         }

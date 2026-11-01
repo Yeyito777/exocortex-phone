@@ -31,7 +31,8 @@ export type ServeOptions = {
   hostname: string;
   port: number;
   handler: Handler;
-  maxBodyBytes?: number;
+  /** A number, or per request by method and path. */
+  maxBodyBytes?: number | ((method: string, target: string) => number);
   maxHeaderBytes?: number;
   /** Seconds a client has to send a complete request. */
   requestTimeout?: number;
@@ -58,6 +59,8 @@ const HEADER_END = enc.encode("\r\n\r\n");
 
 type Conn = {
   buf: Uint8Array;
+  /** Bytes of `buf` in use once the head is parsed; the body arrives into a buffer of its final size. */
+  filled: number;
   headEnd: number; // index after \r\n\r\n, -1 until seen
   contentLength: number;
   method: string;
@@ -114,7 +117,8 @@ function concat(a: Uint8Array, b: Uint8Array): Uint8Array {
 }
 
 export function serve(opts: ServeOptions): TCPSocketListener<Conn> & { connections(): number } {
-  const maxBody = opts.maxBodyBytes ?? 256 * 1024;
+  const maxBody = (method: string, target: string) =>
+    typeof opts.maxBodyBytes === "function" ? opts.maxBodyBytes(method, target) : (opts.maxBodyBytes ?? 256 * 1024);
   const maxHeader = opts.maxHeaderBytes ?? 16 * 1024;
   const requestTimeout = opts.requestTimeout ?? 30;
   const maxConnections = opts.maxConnections ?? 1024;
@@ -213,7 +217,7 @@ export function serve(opts: ServeOptions): TCPSocketListener<Conn> & { connectio
         return false;
       }
       c.contentLength = Number(cl);
-      if (c.contentLength > maxBody) {
+      if (c.contentLength > maxBody(c.method, c.target)) {
         fail(s, 413, "body_too_large");
         return false;
       }
@@ -232,6 +236,7 @@ export function serve(opts: ServeOptions): TCPSocketListener<Conn> & { connectio
         const closedPromise = new Promise<void>((r) => (resolve = r));
         s.data = {
           buf: new Uint8Array(0),
+          filled: 0,
           headEnd: -1,
           contentLength: 0,
           method: "",
@@ -253,9 +258,22 @@ export function serve(opts: ServeOptions): TCPSocketListener<Conn> & { connectio
       data(s, chunk) {
         const c = s.data;
         if (c.dispatched) return; // one request per connection; ignore pipelined bytes
-        c.buf = concat(c.buf, chunk);
-        if (c.headEnd < 0 && !parseHead(s)) return;
-        if (c.buf.length - c.headEnd >= c.contentLength) void dispatch(s);
+        if (c.headEnd < 0) {
+          c.buf = concat(c.buf, chunk);
+          if (!parseHead(s)) return;
+          c.filled = c.buf.length;
+          const total = c.headEnd + c.contentLength;
+          if (c.buf.length < total) {
+            const whole = new Uint8Array(total);
+            whole.set(c.buf);
+            c.buf = whole;
+          }
+        } else {
+          const n = Math.min(chunk.length, c.buf.length - c.filled);
+          c.buf.set(chunk.subarray(0, n), c.filled);
+          c.filled += n;
+        }
+        if (c.filled - c.headEnd >= c.contentLength) void dispatch(s);
       },
       drain(s) {
         flush(s);

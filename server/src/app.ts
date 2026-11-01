@@ -2,14 +2,18 @@
 
 import { jsonResponse, serve, type Request, type Response } from "./http.ts";
 import { SHA256_RE, Store } from "./store.ts";
+import { MAX_VOICE_BODY, VOICE_ID_RE, type VoiceInbox } from "./voice.ts";
 
 export const MAX_REPORT_BODY = 64 * 1024;
 export const MAX_REPORTS_PER_POST = 100;
+const VOICE_PREFIX = "/v1/voice/";
 const MAX_WAIT_S = 55;
 const DEFAULT_WAIT_S = 50;
 
 export type AppOptions = {
   store: Store;
+  /** The Action Button voice inbox; without one its routes answer 503 and the phone keeps its recording. */
+  voice?: VoiceInbox;
   hostname?: string;
   port?: number;
 };
@@ -55,9 +59,36 @@ function parseReports(body: Uint8Array): { lines: string[] } | { error: string }
   return { lines };
 }
 
-export function createHandler(store: Store) {
+async function voiceRoute(req: Request, voice: VoiceInbox | undefined): Promise<Response> {
+  const id = req.path.slice(VOICE_PREFIX.length);
+  if (!VOICE_ID_RE.test(id)) return jsonResponse(400, { error: "bad_id" });
+  if (!voice) return jsonResponse(503, { error: "voice_inbox_disabled" });
+  switch (req.method) {
+    case "GET": {
+      const status = voice.status(id);
+      return status ? jsonResponse(200, status) : notFound();
+    }
+    case "PUT": {
+      if (req.body.length === 0) return jsonResponse(400, { error: "empty_body" });
+      return jsonResponse(200, await voice.receive(id, req.body, {
+        createdAt: intParam(req.query, "createdAt", Date.now(), 0, Number.MAX_SAFE_INTEGER),
+        durationMs: intParam(req.query, "durationMs", 0, 0, Number.MAX_SAFE_INTEGER),
+        retry: req.query.get("retry") === "1",
+      }));
+    }
+    case "DELETE":
+      await voice.discard(id);
+      return jsonResponse(200, { ok: true });
+    default:
+      return methodNotAllowed();
+  }
+}
+
+export function createHandler(store: Store, voice?: VoiceInbox) {
   return async (req: Request): Promise<Response> => {
     const { path, method } = req;
+
+    if (path.startsWith(VOICE_PREFIX)) return voiceRoute(req, voice);
 
     if (path === "/v1/report") {
       if (method !== "POST") return methodNotAllowed();
@@ -112,11 +143,12 @@ export function createHandler(store: Store) {
 
 export async function startServer(opts: AppOptions & { pollMs?: number }) {
   await opts.store.open({ pollMs: opts.pollMs });
+  await opts.voice?.open();
   const server = serve({
     hostname: opts.hostname ?? "127.0.0.1",
     port: opts.port ?? 46283,
-    handler: createHandler(opts.store),
-    maxBodyBytes: MAX_REPORT_BODY,
+    handler: createHandler(opts.store, opts.voice),
+    maxBodyBytes: (method, target) => (method === "PUT" && target.startsWith(VOICE_PREFIX) ? MAX_VOICE_BODY : MAX_REPORT_BODY),
   });
   return {
     server,
@@ -124,6 +156,7 @@ export async function startServer(opts: AppOptions & { pollMs?: number }) {
     stop() {
       server.stop(true);
       opts.store.close();
+      opts.voice?.stop();
     },
   };
 }

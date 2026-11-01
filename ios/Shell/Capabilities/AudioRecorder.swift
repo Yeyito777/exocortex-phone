@@ -19,8 +19,9 @@ final class AudioRecorder: NSObject, AVAudioPlayerDelegate {
     }
 
     private let log = Logger(subsystem: "dev.yeyito.exocortex-phone", category: "audio")
-    private let events: EventHub
+    private let events: EventHub?
     private let dir: URL
+    private let maxDuration: TimeInterval
     private var current: Current?
     private var meter = VoiceLevelMeter()
     private var meterTask: Task<Void, Never>?
@@ -29,6 +30,14 @@ final class AudioRecorder: NSObject, AVAudioPlayerDelegate {
 
     /// Keeps the screen awake while recording.
     var setRecordingAwake: (Bool) -> Void = { _ in }
+    /// Something else holds the microphone: a new recording is refused.
+    var isMicrophoneTaken: () -> Bool = { false }
+    /// The system or the limit ended a recording; it is preserved in `lastStopped`.
+    var onSystemStop: ((String) -> Void)?
+    /// The `Recording` of the last recording `interruptRecording` ended.
+    private(set) var lastStopped: JSONValue?
+
+    var currentId: String? { current?.id }
 
     /// Not "recordings": the old app's `Recordings/` must stay a distinct
     /// directory on case-insensitive file systems (simulator) for migration.
@@ -36,9 +45,15 @@ final class AudioRecorder: NSObject, AVAudioPlayerDelegate {
         appSupport.appendingPathComponent("VoiceRecordings", isDirectory: true)
     }
 
-    init(events: EventHub, appSupport: URL) {
+    convenience init(events: EventHub, appSupport: URL) {
+        self.init(events: events, directory: Self.directory(appSupport: appSupport), maxDuration: Self.maxDuration)
+    }
+
+    /// With no `events`, nothing is reported to the page.
+    init(events: EventHub?, directory: URL, maxDuration: TimeInterval) {
         self.events = events
-        dir = Self.directory(appSupport: appSupport)
+        dir = directory
+        self.maxDuration = maxDuration
         super.init()
         try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true, attributes: [
             .protectionKey: FileProtectionType.completeUntilFirstUserAuthentication,
@@ -72,7 +87,7 @@ final class AudioRecorder: NSObject, AVAudioPlayerDelegate {
     // MARK: Recording
 
     func start() async throws -> JSONValue {
-        guard current == nil else { throw BridgeError.failed("A recording is already in progress") }
+        guard current == nil, !isMicrophoneTaken() else { throw BridgeError.failed("A recording is already in progress") }
         var status = AVAudioApplication.shared.recordPermission
         if status == .undetermined {
             _ = await AVAudioApplication.requestRecordPermission()
@@ -173,8 +188,9 @@ final class AudioRecorder: NSObject, AVAudioPlayerDelegate {
     func interruptRecording(reason: String) {
         guard let id = current?.id else { return }
         log.info("recording interrupted: \(reason, privacy: .public)")
-        finishCurrent()
-        events.emit("audio.interrupted", ["recordingId": .string(id), "reason": .string(reason)])
+        lastStopped = finishCurrent()
+        events?.emit("audio.interrupted", ["recordingId": .string(id), "reason": .string(reason)])
+        onSystemStop?(reason)
     }
 
     @objc private nonisolated func interruption(_ notification: Notification) {
@@ -197,12 +213,12 @@ final class AudioRecorder: NSObject, AVAudioPlayerDelegate {
                 self.meter.append(average: current.recorder.averagePower(forChannel: 0),
                                   peak: current.recorder.peakPower(forChannel: 0))
                 let elapsed = current.recorder.currentTime
-                self.events.emit("audio.level", [
+                self.events?.emit("audio.level", [
                     "level": .double((Double(self.meter.level) * 1000).rounded() / 1000),
                     "recordingId": .string(current.id),
                     "elapsedMs": .int(Int(elapsed * 1000)),
                 ])
-                if elapsed >= Self.maxDuration {
+                if elapsed >= self.maxDuration {
                     self.interruptRecording(reason: "limit")
                     return
                 }
@@ -307,7 +323,7 @@ final class AudioRecorder: NSObject, AVAudioPlayerDelegate {
         self.player = nil
         playingId = nil
         deactivateSession()
-        if let id { events.emit("audio.playbackEnded", ["recordingId": .string(id)]) }
+        if let id { events?.emit("audio.playbackEnded", ["recordingId": .string(id)]) }
     }
 
     nonisolated func audioPlayerDidFinishPlaying(_ player: AVAudioPlayer, successfully flag: Bool) {

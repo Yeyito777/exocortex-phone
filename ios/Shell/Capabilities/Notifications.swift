@@ -44,6 +44,16 @@ final class Notifications: NSObject, UNUserNotificationCenterDelegate {
         try await center.add(UNNotificationRequest(identifier: id, content: content, trigger: nil))
     }
 
+    /// A notification the shell itself raises, with the app possibly in the background.
+    func postLocal(id: String, title: String, body: String, threadId: String) async {
+        let content = UNMutableNotificationContent()
+        content.title = title
+        content.body = body
+        content.threadIdentifier = threadId
+        content.sound = .default
+        try? await center.add(UNNotificationRequest(identifier: id, content: content, trigger: nil))
+    }
+
     func remove(ids: [String]?, threadId: String?) async {
         var targets = Set(ids ?? [])
         if let threadId {

@@ -1,12 +1,22 @@
 // Entry point: `bun server/src/main.ts`. See server/README.md.
 
+import { join } from "node:path";
 import { startServer } from "./app.ts";
 import { Store, defaultStateDir } from "./store.ts";
+import { VoiceInbox, tcpVoiceDaemon } from "./voice.ts";
 
 const hostname = process.env.EXO_PHONE_UPDATES_HOST || "127.0.0.1";
 const port = Number(process.env.EXO_PHONE_UPDATES_PORT || 46283);
 const store = new Store(defaultStateDir());
-const app = await startServer({ store, hostname, port });
+const voiceConv = process.env.EXO_PHONE_VOICE_CONV;
+const voice = voiceConv
+  ? new VoiceInbox({
+      dir: join(store.dir, "voice"),
+      convId: voiceConv,
+      daemon: tcpVoiceDaemon({ host: "127.0.0.1", port: Number(process.env.EXO_PHONE_DAEMON_PORT || 46281) }),
+    })
+  : undefined;
+const app = await startServer({ store, voice, hostname, port });
 console.log(
   `exocortex-phone-updates listening on ${hostname}:${app.port}, state ${store.dir}, current ${store.getCurrent()?.version ?? "(none)"}`,
 );
