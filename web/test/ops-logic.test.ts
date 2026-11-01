@@ -2,6 +2,7 @@
 import { describe, expect, test } from "bun:test";
 import type { AccountsSnapshot, ClaudeAccountInfo, ConversationSummary, Event } from "../src/daemon/types";
 import { accountsView, censorEmail, routingNote } from "../src/state/ops/accounts-view";
+import { actionVoiceRow, formatRecordingLength, type ActionVoiceRecording } from "../src/state/ops/action-voice";
 import { activityCount, activityRows } from "../src/state/ops/activity";
 import { BtwMutationReplay, projectBtw, reduceBtw, turnHasAnswer, type BtwPanel } from "../src/state/ops/btw";
 import { chronoCommand, formatChronoRecurrence, formatChronoResult, parseChronoArgs } from "../src/state/ops/chrono";
@@ -113,6 +114,21 @@ describe("usage view (old app thresholds + combined capacity)", () => {
     expect(v.windows[0]!.tone).toBe("error");
     expect(v.resets).toEqual({ available: 2, nextExpires: null });
     expect(providerUsageView("anthropic", null, NOW, false, NOW)).toMatchObject({ badge: "OFFLINE · LAST KNOWN", empty: true, name: "Anthropic" });
+  });
+});
+
+describe("Action Button recordings", () => {
+  const row = (state: ActionVoiceRecording["state"], error?: string) => actionVoiceRow({ recordingId: "r", createdAt: NOW, durationMs: 72_400, state, ...(error ? { error } : {}) });
+  test("length, status and what can be done", () => {
+    expect(formatRecordingLength(0)).toBe("0:00");
+    expect(formatRecordingLength(72_400)).toBe("1:12");
+    expect(formatRecordingLength(300_000)).toBe("5:00");
+    expect(row("pending")).toMatchObject({ status: "Not sent yet", stopped: false, canRetry: true });
+    expect(row("uploaded")).toMatchObject({ status: "Transcribing", stopped: false, canRetry: false });
+    expect(row("no_speech")).toMatchObject({ status: "No speech was detected in the recording.", stopped: true, canRetry: true });
+    expect(row("too_short")).toMatchObject({ status: "The recording was too short to transcribe.", stopped: true, canRetry: true });
+    expect(row("failed", "provider down").status).toBe("Could not be transcribed: provider down");
+    expect(row("pending").title.startsWith("1:12 · ")).toBe(true);
   });
 });
 

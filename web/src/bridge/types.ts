@@ -1,3 +1,4 @@
+import type { ActionVoiceRecording } from "../state/ops/action-voice";
 /**
  * Typed native↔web bridge contract, bridgeVersion 1 (docs/BRIDGE.md).
  *
@@ -131,6 +132,10 @@ export interface BridgeMethods {
   "audio.play": [{ recordingId: string }, null];
   "audio.stopPlayback": [undefined, null];
 
+  "actionVoice.list": [undefined, { recordings: ActionVoiceRecording[] }];
+  "actionVoice.retry": [{ recordingId: string }, null];
+  "actionVoice.discard": [{ recordingId: string }, null];
+
   "media.pickPhotos": [{ limit?: number } | undefined, { files: MediaFile[] }];
   "media.takePhoto": [undefined, { files: MediaFile[] }];
   "media.pickDocuments": [{ maxTextChars?: number } | undefined, { files: MediaFile[] }];
@@ -169,6 +174,7 @@ export type BridgeEvent =
   | { type: "audio.level"; level: number; recordingId?: string; elapsedMs?: number }
   | { type: "audio.interrupted"; recordingId: string; reason?: "interruption" | "background" | "stopped" | "limit" | string }
   | { type: "audio.playbackEnded"; recordingId: string }
+  | { type: "actionVoice.changed" }
   | ({ type: "keyboard" } & KeyboardInfo)
   | { type: "app.state"; state: AppState }
   | ({ type: "network" } & NetworkInfo)

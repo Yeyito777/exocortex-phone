@@ -7,7 +7,7 @@ on **127.0.0.1:46283 only**. The phone reaches it through its pinned SSH
 connection (`direct-tcpip`, `permitopen="127.0.0.1:46283"`).
 
 State: `~/.local/share/exocortex-phone/` (`objects/`, `releases/`,
-`current.json`, `reports.jsonl`). The server only reads releases/objects and
+`current.json`, `reports.jsonl`, `voice/`). The server only reads releases/objects and
 appends reports; `scripts/publish.ts` is the only writer of releases and
 `current.json`.
 
@@ -18,7 +18,8 @@ appends reports; `scripts/publish.ts` is the only writer of releases and
   aborts a pending long-poll when the client half-closes. Here each connection
   carries one request; every response has an exact `Content-Length` and
   `Connection: close`, and the server closes the socket after writing.
-  Requests with `Transfer-Encoding` are refused (411); bodies ≤ 64 KiB.
+  Requests with `Transfer-Encoding` are refused (411); bodies ≤ 64 KiB, except
+  Action Button recordings on `/v1/voice/` (≤ 12 MiB, `docs/ACTION_VOICE.md`).
 - `/v1/wait` waiters are a Set of promises plus one timer each; a directory
   `fs.watch` (debounced) re-reads `current.json`, with a 1 s polling fallback.
   A client that disconnects drops its waiter; one that only half-closes still

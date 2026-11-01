@@ -106,6 +106,10 @@ select.ops-input { background-image: linear-gradient(45deg, transparent 50%, var
 .usage-wait-row:active { opacity: 0.6; }
 .usage-wait-dot { width: 7px; height: 7px; border-radius: 50%; background: var(--warning); flex: none; }
 .usage-wait-title { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.action-voice-row { display: flex; flex-direction: column; gap: 4px; padding: 10px 0; border-top: 1px solid var(--border); }
+.action-voice-title { font-variant-numeric: tabular-nums; }
+.action-voice-actions { display: flex; gap: 8px; }
+.action-voice-actions .ops-row-btn { flex: 1; }
 .usage-chip { display: inline-flex; align-items: center; justify-content: center; min-width: 44px; min-height: 44px; padding: 0 4px; }
 .usage-chip-inner { display: inline-flex; align-items: center; gap: 6px; min-height: 28px; padding: 0 8px; }
 .chat-chips .usage-chip-inner {

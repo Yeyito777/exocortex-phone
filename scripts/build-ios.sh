@@ -5,6 +5,7 @@
 #   scripts/build-ios.sh            # builds web/ (if present), then the shell
 #   SKIP_WEB=1 scripts/build-ios.sh # embed whatever web/dist already holds
 #   EXO_EMBED_HARNESS=1 ...         # embed the bridge harness instead of web/dist
+#   DESTINATION='generic/platform=iOS' scripts/build-ios.sh  # any device (default: the owner's iPhone 17e)
 set -euo pipefail
 repo="$(cd "$(dirname "$0")/.." && pwd)"
 derived="${repo}/ios/build/DerivedData"
@@ -20,7 +21,8 @@ echo "==> generating Xcode project"
 echo "==> building Release for iOS devices"
 log="$(mktemp -t exocortex-ios-build)"
 if ! xcodebuild -project "${repo}/ios/Exocortex.xcodeproj" -scheme Exocortex -configuration Release \
-    -destination 'generic/platform=iOS' -derivedDataPath "${derived}" -allowProvisioningUpdates \
+    -destination "${DESTINATION:-id=00008150-000130E1219BC01C}" -derivedDataPath "${derived}" \
+    -allowProvisioningUpdates -allowProvisioningDeviceRegistration \
     ${EXO_EMBED_HARNESS:+EXO_EMBED_HARNESS=${EXO_EMBED_HARNESS}} build >"${log}" 2>&1; then
   grep -E "error:|\*\* BUILD" "${log}" || tail -40 "${log}"
   echo "build failed; full log: ${log}" >&2

@@ -189,6 +189,22 @@ Events: `{ type: "audio.level", level, recordingId, elapsedMs }` (0…1, ~20 Hz 
 `reason` is `interruption`, `background`, `stopped` or `limit` (30 min); it
 is preserved), `{ type: "audio.playbackEnded", recordingId }`.
 
+### actionVoice (Action Button recordings, shell ≥ 101)
+
+Feature-detect. Recordings the Action Button made that have not reached the
+target conversation yet; see `docs/ACTION_VOICE.md`. Kept apart from `audio.*`, so
+they never show up as a draft's saved recording.
+
+| method | params | result |
+|---|---|---|
+| `actionVoice.list` | — | `{ recordings: { recordingId, createdAt, durationMs, state, error? }[] }` — `state`: `pending`, `uploaded`, `no_speech`, `too_short`, `failed` |
+| `actionVoice.retry` | `{ recordingId }` | `null` |
+| `actionVoice.discard` | `{ recordingId }` | `null` — deletes the phone's copy and whale's |
+
+Event: `{ type: "actionVoice.changed" }`. While the Action Button records,
+`audio.start` rejects with `failed`; a press during an `audio.*` recording stops it
+with `audio.interrupted` (`interruption`), preserved as usual.
+
 ### media (photos, camera, documents)
 
 Images are normalised natively: HEIC/HEIF/RAW → JPEG (or PNG when it has alpha),
