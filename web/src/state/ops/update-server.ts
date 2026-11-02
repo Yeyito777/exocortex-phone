@@ -28,6 +28,8 @@ export interface DeviceReport {
 }
 
 function decodeBase64(b64: string): Uint8Array {
+  const fast = (Uint8Array as unknown as { fromBase64?: (s: string) => Uint8Array }).fromBase64;
+  if (fast) return fast(b64);
   const bin = atob(b64);
   const out = new Uint8Array(bin.length);
   for (let i = 0; i < bin.length; i++) out[i] = bin.charCodeAt(i);
@@ -43,10 +45,30 @@ export function parseHttpResponse(bytes: Uint8Array): { status: number; body: st
   return { status, body: text.slice(sep + 4) };
 }
 
+/** The same for a binary body. */
+export function parseHttpBytes(bytes: Uint8Array): { status: number; body: Uint8Array } {
+  let sep = -1;
+  for (let i = 0; i + 3 < bytes.length; i++) {
+    if (bytes[i] === 13 && bytes[i + 1] === 10 && bytes[i + 2] === 13 && bytes[i + 3] === 10) { sep = i; break; }
+  }
+  if (sep < 0) throw new Error("Malformed response from the update server.");
+  const status = Number(/^HTTP\/1\.[01] (\d{3})/.exec(new TextDecoder().decode(bytes.subarray(0, sep)))?.[1] ?? 0);
+  return { status, body: bytes.subarray(sep + 4) };
+}
+
 export async function httpGet(bridge: Bridge, path: string, timeoutMs = 15_000): Promise<{ status: number; body: string }> {
+  return parseHttpResponse(await httpRaw(bridge, path, timeoutMs));
+}
+
+export async function httpGetBytes(bridge: Bridge, path: string, timeoutMs = 60_000): Promise<{ status: number; body: Uint8Array }> {
+  return parseHttpBytes(await httpRaw(bridge, path, timeoutMs));
+}
+
+/** The whole response, head and all. */
+async function httpRaw(bridge: Bridge, path: string, timeoutMs: number): Promise<Uint8Array> {
   const { channelId } = await bridge.call("channel.open", { port: UPDATE_SERVER_PORT, framing: "raw" });
   const chunks: Uint8Array[] = [];
-  return new Promise((resolve, reject) => {
+  return new Promise<Uint8Array>((resolve, reject) => {
     let done = false;
     const finish = (err?: Error) => {
       if (done) return;
@@ -59,7 +81,7 @@ export async function httpGet(bridge: Bridge, path: string, timeoutMs = 15_000):
       const all = new Uint8Array(total);
       let o = 0;
       for (const c of chunks) { all.set(c, o); o += c.length; }
-      try { resolve(parseHttpResponse(all)); } catch (e) { reject(e as Error); }
+      resolve(all);
     };
     const timer = setTimeout(() => finish(new Error("The update server did not answer.")), timeoutMs);
     const offData = bridge.on("channel.data", (e) => { if (e.channelId === channelId) chunks.push(decodeBase64(e.base64)); });

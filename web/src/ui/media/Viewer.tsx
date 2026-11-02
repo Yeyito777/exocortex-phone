@@ -4,11 +4,13 @@
  * load through `get_image` previews (state/images.ts) at 2048 px.
  */
 import { useEffect, useLayoutEffect, useRef, useState } from "preact/hooks";
+import { describeVideo } from "../../daemon/protocol/video";
 import type { App } from "../../state/app";
 import { bytesToBase64 } from "../../util/wav";
 import { useApp } from "../context";
 import { IconClose, IconDownload, IconShare } from "../icons";
 import { closeImageViewer, type ViewerImage, type ViewerState } from "./ImageViewer";
+import { VideoPage, fetchOriginal } from "./VideoPage";
 import "./viewer.css";
 
 function imageId(img: ViewerImage): string | undefined {
@@ -17,6 +19,10 @@ function imageId(img: ViewerImage): string | undefined {
 
 function inlineURL(img: ViewerImage): string | null {
   return "base64" in img && img.base64 ? `data:${img.mediaType};base64,${img.base64}` : null;
+}
+
+function videoOf(img: ViewerImage) {
+  return "video" in img ? img.video : undefined;
 }
 
 function displayName(img: ViewerImage, i: number): string {
@@ -86,6 +92,8 @@ export function Viewer({ state }: { state: ViewerState }) {
   const current = state.images[index]!;
   const bytesOf = async (img: ViewerImage): Promise<{ base64: string; mimeType: string } | null> => {
     if ("base64" in img && img.base64) return { base64: img.base64, mimeType: img.mediaType };
+    const video = videoOf(img);
+    if (video) return { base64: bytesToBase64(await fetchOriginal(app, video)), mimeType: video.mediaType };
     const id = imageId(img);
     if (!id) return null;
     const s = app.images.preview(id, state.convId, 2048, 2048).peek();
@@ -98,7 +106,7 @@ export function Viewer({ state }: { state: ViewerState }) {
     try {
       const b = await bytesOf(current);
       if (!b) throw new Error("The image is not loaded yet.");
-      const name = displayName(current, index).replace(/\.\w+$/, b.mimeType === "image/png" ? ".png" : b.mimeType === "image/jpeg" ? ".jpg" : "$&");
+      const name = videoOf(current) ? displayName(current, index) : displayName(current, index).replace(/\.\w+$/, b.mimeType === "image/png" ? ".png" : b.mimeType === "image/jpeg" ? ".jpg" : "$&");
       await app.bridge.call("share.present", { files: [{ name, mimeType: b.mimeType, base64: b.base64 }] });
     } catch (err) {
       if (!/cancel/i.test(String(err))) app.ui.toast(`Share failed: ${err instanceof Error ? err.message : String(err)}`, "error");
@@ -128,7 +136,7 @@ export function Viewer({ state }: { state: ViewerState }) {
     <div
       class={`viewer-layer${shown ? " shown" : ""}`}
       role="dialog"
-      aria-label="Image viewer"
+      aria-label={videoOf(current) ? "Video viewer" : "Image viewer"}
       style={{ "--viewer-bg-opacity": String(fade) }}
       onTouchStart={onTouchStart}
       onTouchMove={onTouchMove}
@@ -149,15 +157,17 @@ export function Viewer({ state }: { state: ViewerState }) {
       >
         {state.images.map((img, i) => (
           <div class="viewer-page" key={i}>
-            {Math.abs(i - index) <= 1 && <ZoomImage app={app} img={img} convId={state.convId} active={i === index} onZoom={i === index ? setZoomed : undefined} />}
+            {Math.abs(i - index) <= 1 && (videoOf(img)
+              ? <VideoPage app={app} video={videoOf(img)!} posterId={imageId(img)} convId={state.convId} active={i === index} />
+              : <ZoomImage app={app} img={img} convId={state.convId} active={i === index} onZoom={i === index ? setZoomed : undefined} />)}
           </div>
         ))}
       </div>
       <div class="viewer-bottom">
         <span class="viewer-meta meta">{metaLine(current)}</span>
         <span class="viewer-actions">
-          <button class="icon-btn" aria-label="Share image" disabled={!!busy} onClick={() => void share()}>{busy === "share" ? <span class="spinner" /> : <IconShare />}</button>
-          <button class="icon-btn" aria-label="Save image" disabled={!!busy} onClick={() => void save()}>{busy === "save" ? <span class="spinner" /> : <IconDownload />}</button>
+          <button class="icon-btn" aria-label={videoOf(current) ? "Share video" : "Share image"} disabled={!!busy} onClick={() => void share()}>{busy === "share" ? <span class="spinner" /> : <IconShare />}</button>
+          <button class="icon-btn" aria-label={videoOf(current) ? "Save video" : "Save image"} disabled={!!busy} onClick={() => void save()}>{busy === "save" ? <span class="spinner" /> : <IconDownload />}</button>
         </span>
       </div>
     </div>
@@ -165,6 +175,8 @@ export function Viewer({ state }: { state: ViewerState }) {
 }
 
 function metaLine(img: ViewerImage): string {
+  const video = videoOf(img);
+  if (video) return describeVideo(video);
   const parts: string[] = [];
   if (img.width && img.height) parts.push(`${img.width}×${img.height}`);
   if (img.sizeBytes) parts.push(img.sizeBytes < 1024 * 1024 ? `${Math.round(img.sizeBytes / 1024)} KB` : `${(img.sizeBytes / (1024 * 1024)).toFixed(1)} MB`);

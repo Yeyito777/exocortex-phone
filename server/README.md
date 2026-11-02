@@ -7,7 +7,7 @@ on **127.0.0.1:46283 only**. The phone reaches it through its pinned SSH
 connection (`direct-tcpip`, `permitopen="127.0.0.1:46283"`).
 
 State: `~/.local/share/exocortex-phone/` (`objects/`, `releases/`,
-`current.json`, `reports.jsonl`, `voice/`). The server only reads releases/objects and
+`current.json`, `reports.jsonl`, `voice/`, `video/`). The server only reads releases/objects and
 appends reports; `scripts/publish.ts` is the only writer of releases and
 `current.json`.
 

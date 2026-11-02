@@ -28,6 +28,9 @@ the shell's minimal HTTP client stays trivial.
 | `GET /v1/releases` | JSON array of release manifests (newest first) |
 | `POST /v1/report` | JSON report object, or an array of ≤ 100 (body ≤ 64 KiB, each needs a string `event`); appended to `reports.jsonl` with a server `receivedAt`; replies `{ ok, accepted }` |
 | `GET /v1/reports?n=50` | JSON array of the newest reports, newest first (`n` ≤ 1000) |
+| `GET /v1/video/<id>/playlist[?retry=1]` | Attached video prepared for the phone, starting the work on first asking: `{ state: "preparing" }`, `{ state: "failed", error }` or `{ state: "ready", mime, complete, segmentsMs }`; 404 if whale doesn't hold it. See `docs/VIDEO.md` |
+| `GET /v1/video/<id>/init`, `/seg/<n>` | The init segment and media segment `n` |
+| `GET /v1/video/<id>/original` | The stored file (≤ 128 MiB, else 413) |
 | `PUT /v1/voice/<id>?createdAt=&durationMs=[&retry=1]` | Action Button recording (raw WAV, ≤ 12 MiB), durable before it answers; `{ state, error? }`. See `docs/ACTION_VOICE.md` |
 | `GET /v1/voice/<id>` | `{ state, error? }`, 404 if whale doesn't hold it |
 | `DELETE /v1/voice/<id>` | Removes whale's copy |
