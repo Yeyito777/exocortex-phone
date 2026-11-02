@@ -8,6 +8,7 @@
  * disclosure key, whether it is the live streaming tail, paired tool results).
  * Return null to hide a block.
  */
+import { formatVideoDuration } from "../../daemon/protocol/video";
 import type { ComponentChildren, VNode } from "preact";
 import type { Block, ImageAttachment, ImageRef, ThinkingBlock, ToolCallBlock, ToolResultBlock } from "../../daemon/types";
 import type { App } from "../../state/app";
@@ -249,9 +250,12 @@ function Thumb({ img, convId, all, index, square }: { img: ImageRef | ImageAttac
   // Decode small: ~200 px for thumbnails (PAR-347).
   const src = imageSource(app, img, convId, Math.min(256, box * 3));
   const name = "name" in img && img.name ? img.name : `Image ${index + 1}`;
+  const video = "video" in img ? img.video : undefined;
+  const length = video?.durationMs !== undefined ? formatVideoDuration(video.durationMs) : null;
   return (
-    <button class="thumb" style={style} onClick={() => openViewer(all, index, convId)} aria-label={`${name}, open image`}>
+    <button class="thumb" style={style} onClick={() => openViewer(all, index, convId)} aria-label={video ? `${name}, play video${length ? `, ${length}` : ""}` : `${name}, open image`}>
       {src.url ? <img src={src.url} alt="" decoding="async" /> : <span class="thumb-status meta">{src.status}</span>}
+      {length && <span class="thumb-duration">{length}</span>}
     </button>
   );
 }
