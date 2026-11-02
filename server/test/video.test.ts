@@ -46,14 +46,14 @@ afterEach(async () => {
 });
 
 describe("what gets copied", () => {
-  const fits = { videoCodec: "h264", pixFmt: "yuv420p", width: 1280, height: 720, bitRate: 2_000_000 };
+  const fits = { videoCodec: "h264", pixFmt: "yuv420p", width: 1280, height: 720, bitRate: 1_500_000 };
   test("only 8-bit upright H.264 of a size and bitrate the phone can take", () => {
     expect(canCopyVideo(fits)).toBe(true);
     expect(canCopyVideo({ ...fits, videoCodec: "hevc" })).toBe(false);
     expect(canCopyVideo({ ...fits, videoCodec: "vp9" })).toBe(false);
     expect(canCopyVideo({ ...fits, pixFmt: "yuv420p10le" })).toBe(false);
     expect(canCopyVideo({ ...fits, rotation: -90 })).toBe(false);
-    expect(canCopyVideo({ ...fits, bitRate: 40_000_000 })).toBe(false);
+    expect(canCopyVideo({ ...fits, bitRate: 5_000_000 })).toBe(false);
     expect(canCopyVideo({ ...fits, width: 3840, height: 2160 })).toBe(false);
   });
   test("audio is kept only as AAC-LC, and none stays none", () => {

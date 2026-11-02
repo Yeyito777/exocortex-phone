@@ -10,10 +10,12 @@ import { join } from "node:path";
 
 export const VIDEO_ID_RE = /^[a-f0-9]{64}$/;
 const SOURCE_EXTENSIONS = ["mp4", "mov", "webm", "mkv", "gif"];
-const SEGMENT_SECONDS = 4;
-/** What the phone can take as it is over SSH; anything above is scaled and re-encoded. */
-const MAX_COPY_BITRATE = 8_000_000;
-const MAX_SIDE = 1920;
+/** Short, so the first frame needn't wait long for a whole segment on a slow link. */
+const SEGMENT_SECONDS = 2;
+/** whale's uplink gives about 4 Mb/s over SSH (measured Nov 2 2026), so a video must stay well under it. */
+const MAX_COPY_BITRATE = 3_000_000;
+const MAX_COPY_SIDE = 1920;
+const TRANSCODE_SIDE = 1280;
 const MAX_JOBS = 2;
 /** ffmpeg stops this long after the page last asked, and its partial output goes. */
 const IDLE_KILL_MS = 120_000;
@@ -65,16 +67,16 @@ export function canCopyVideo(p: VideoProbe): boolean {
     && p.pixFmt === "yuv420p"
     && !p.rotation
     && (p.bitRate ?? 0) <= MAX_COPY_BITRATE
-    && Math.max(p.width ?? 0, p.height ?? 0) <= MAX_SIDE;
+    && Math.max(p.width ?? 0, p.height ?? 0) <= MAX_COPY_SIDE;
 }
 
 export function ffmpegArgs(source: string, p: VideoProbe): string[] {
-  const k = `min(1\\,${MAX_SIDE}/max(iw\\,ih))`;
+  const k = `min(1\\,${TRANSCODE_SIDE}/max(iw\\,ih))`;
   const video = canCopyVideo(p)
     ? ["-c:v", "copy"]
     : [
         "-vf", `scale=trunc(iw*${k}/2)*2:trunc(ih*${k}/2)*2`,
-        "-c:v", "libx264", "-preset", "veryfast", "-crf", "23", "-maxrate", "4M", "-bufsize", "8M",
+        "-c:v", "libx264", "-preset", "veryfast", "-crf", "23", "-maxrate", "2M", "-bufsize", "4M",
         "-profile:v", "high", "-pix_fmt", "yuv420p",
         "-force_key_frames", `expr:gte(t,n_forced*${SEGMENT_SECONDS})`,
         "-threads", "6",
