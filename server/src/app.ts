@@ -2,11 +2,13 @@
 
 import { jsonResponse, serve, type Request, type Response } from "./http.ts";
 import { SHA256_RE, Store } from "./store.ts";
+import { VIDEO_ID_RE, type VideoStore } from "./video.ts";
 import { MAX_VOICE_BODY, VOICE_ID_RE, type VoiceInbox } from "./voice.ts";
 
 export const MAX_REPORT_BODY = 64 * 1024;
 export const MAX_REPORTS_PER_POST = 100;
 const VOICE_PREFIX = "/v1/voice/";
+const VIDEO_PREFIX = "/v1/video/";
 const MAX_WAIT_S = 55;
 const DEFAULT_WAIT_S = 50;
 
@@ -14,6 +16,8 @@ export type AppOptions = {
   store: Store;
   /** The Action Button voice inbox; without one its routes answer 503 and the phone keeps its recording. */
   voice?: VoiceInbox;
+  /** Attached videos prepared for the phone; without one their routes answer 503 and the phone shows the poster. */
+  video?: VideoStore;
   hostname?: string;
   port?: number;
 };
@@ -84,11 +88,41 @@ async function voiceRoute(req: Request, voice: VoiceInbox | undefined): Promise<
   }
 }
 
-export function createHandler(store: Store, voice?: VoiceInbox) {
+function mediaResponse(bytes: Uint8Array | null): Response {
+  if (!bytes) return notFound();
+  return { status: 200, headers: { "Content-Type": "application/octet-stream", "Cache-Control": "no-store" }, body: bytes };
+}
+
+async function videoRoute(req: Request, video: VideoStore | undefined): Promise<Response> {
+  if (req.method !== "GET") return methodNotAllowed();
+  const [id, what, index] = req.path.slice(VIDEO_PREFIX.length).split("/");
+  if (!id || !VIDEO_ID_RE.test(id)) return jsonResponse(400, { error: "bad_id" });
+  if (!video) return jsonResponse(503, { error: "video_disabled" });
+  switch (what) {
+    case "playlist": {
+      const playlist = await video.playlist(id, req.query.get("retry") === "1");
+      return playlist ? jsonResponse(200, playlist) : notFound();
+    }
+    case "init":
+      return mediaResponse(await video.init(id));
+    case "seg":
+      return index && /^\d{1,6}$/.test(index) ? mediaResponse(await video.segment(id, Number(index))) : jsonResponse(400, { error: "bad_segment" });
+    case "original": {
+      const original = await video.original(id);
+      if (original && "tooLarge" in original) return jsonResponse(413, { error: "too_large" });
+      return mediaResponse(original?.bytes ?? null);
+    }
+    default:
+      return notFound();
+  }
+}
+
+export function createHandler(store: Store, voice?: VoiceInbox, video?: VideoStore) {
   return async (req: Request): Promise<Response> => {
     const { path, method } = req;
 
     if (path.startsWith(VOICE_PREFIX)) return voiceRoute(req, voice);
+    if (path.startsWith(VIDEO_PREFIX)) return videoRoute(req, video);
 
     if (path === "/v1/report") {
       if (method !== "POST") return methodNotAllowed();
@@ -144,10 +178,11 @@ export function createHandler(store: Store, voice?: VoiceInbox) {
 export async function startServer(opts: AppOptions & { pollMs?: number }) {
   await opts.store.open({ pollMs: opts.pollMs });
   await opts.voice?.open();
+  await opts.video?.open();
   const server = serve({
     hostname: opts.hostname ?? "127.0.0.1",
     port: opts.port ?? 46283,
-    handler: createHandler(opts.store, opts.voice),
+    handler: createHandler(opts.store, opts.voice, opts.video),
     maxBodyBytes: (method, target) => (method === "PUT" && target.startsWith(VOICE_PREFIX) ? MAX_VOICE_BODY : MAX_REPORT_BODY),
   });
   return {
@@ -157,6 +192,7 @@ export async function startServer(opts: AppOptions & { pollMs?: number }) {
       server.stop(true);
       opts.store.close();
       opts.voice?.stop();
+      opts.video?.stop();
     },
   };
 }

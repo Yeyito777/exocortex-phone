@@ -3,6 +3,7 @@
 import { join } from "node:path";
 import { startServer } from "./app.ts";
 import { Store, defaultStateDir } from "./store.ts";
+import { VideoStore } from "./video.ts";
 import { VoiceInbox, tcpVoiceDaemon } from "./voice.ts";
 
 const hostname = process.env.EXO_PHONE_UPDATES_HOST || "127.0.0.1";
@@ -16,7 +17,9 @@ const voice = voiceConv
       daemon: tcpVoiceDaemon({ host: "127.0.0.1", port: Number(process.env.EXO_PHONE_DAEMON_PORT || 46281) }),
     })
   : undefined;
-const app = await startServer({ store, voice, hostname, port });
+const attachmentsDir = process.env.EXO_PHONE_ATTACHMENTS_DIR;
+const video = attachmentsDir ? new VideoStore({ dir: join(store.dir, "video"), attachmentsDir }) : undefined;
+const app = await startServer({ store, voice, video, hostname, port });
 console.log(
   `exocortex-phone-updates listening on ${hostname}:${app.port}, state ${store.dir}, current ${store.getCurrent()?.version ?? "(none)"}`,
 );
