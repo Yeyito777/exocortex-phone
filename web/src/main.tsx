@@ -7,7 +7,6 @@
  */
 // Base styles first: component stylesheets (imported by the modules below) override them.
 import "./styles/base.css";
-import { scheduleVideoSelfCheck } from "./state/video-selfcheck";
 import { render } from "preact";
 import { detectBridge } from "./bridge";
 import type { Bridge } from "./bridge/types";
@@ -95,7 +94,6 @@ async function boot(): Promise<void> {
     app.start();
     // Lazy screens (ui/lazy.ts) load in idle time once the bootstrap has settled.
     setTimeout(preloadLazyChunks, 3000);
-    if (bridge.kind === "native") scheduleVideoSelfCheck(app);
   };
   requestAnimationFrame(ready);
   setTimeout(ready, 150);
