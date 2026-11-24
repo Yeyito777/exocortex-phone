@@ -6,6 +6,7 @@ import type { ConversationDefaults } from "./config";
 import type { ActiveTaskInfo } from "./messages";
 import type { GenerationThroughput } from "./messages";
 import type { MessageBilling } from "./messages";
+import type { UsageWindow } from "./messages";
 /**
  * @exocortex/shared — IPC protocol.
  *
@@ -239,6 +240,12 @@ export interface SendMessageCommand {
    * it runs the turn's app tools. A refused send changes nothing (docs/app-api.md).
    */
   own?: boolean;
+  /**
+   * Answer with `ack` (this reqId) once the prompt is in the transcript, and
+   * take a repeat of this startedAt as the same prompt: a client that lost the
+   * connection before its ack sends it again, and it runs once.
+   */
+  acceptAck?: boolean;
 }
 
 export interface ReplayConversationCommand {
@@ -344,7 +351,7 @@ export interface PrewarmConversationCommand {
  * and against the client's liveBase, and leaves the blocks out of a streaming
  * conversation's subscription catch-up (the loaded event has them).
  */
-export type ClientCapability = "targeted-unwind" | "sidebar-reorder-delta" | "sidebar-state-patch" | "history-block-pagination" | "token-stats-on-demand" | "sidebar-digest-sync" | "update-status-push" | "sidebar-incremental" | "client-exec-alive" | "history-folded-elision" | "history-revisions" | "history-push" | "turn-catchup";
+export type ClientCapability = "targeted-unwind" | "sidebar-reorder-delta" | "sidebar-state-patch" | "history-block-pagination" | "token-stats-on-demand" | "sidebar-digest-sync" | "update-status-push" | "sidebar-incremental" | "client-exec-alive" | "history-folded-elision" | "history-revisions" | "history-push" | "turn-catchup" | "machine-resources" | "scratchpad";
 
 /** Answered with token_stats carrying the same reqId. Older daemons answer with an Unknown command error. */
 export interface GetTokenStatsCommand {
@@ -382,6 +389,8 @@ export interface ClientCapabilitiesCommand {
    * parts, a first page for this view, then the rest. Used once.
    */
   sidebarView?: SidebarViewHint;
+  /** With scratchpad: hashes of the scratchpad contents the client already holds, so the bootstrap leaves them out. */
+  scratchpadHashes?: string[];
 }
 
 /** The user's own machine, as announced by an SSH-connected TUI or a linking daemon. */
@@ -657,6 +666,8 @@ export interface SetModelCommand {
   convId: string;
   provider?: ProviderId;
   model: ModelId;
+  /** Effort to go with the model (kept from the conversation when absent or unsupported). */
+  effort?: EffortLevel;
 }
 
 export interface SetEffortCommand {
@@ -888,6 +899,14 @@ export interface MuteConversationCommand {
   reqId?: string;
   convId: string;
   muted: boolean;
+}
+
+/** Show a conversation as finished and unread, or as read. Muted conversations stay read. */
+export interface SetConversationUnreadCommand {
+  type: "set_conversation_unread";
+  reqId?: string;
+  convId: string;
+  unread: boolean;
 }
 
 export interface MoveConversationCommand {
@@ -1399,7 +1418,13 @@ export interface ClaudeAccountInfo {
   loginCommand: string | null;
   /** Its plan's Claude API credits, when the API-credit fallback has a key for it with grants configured. */
   credits?: AccountCredits | null;
+  /** Its claude.ai session for limit resets (providers.anthropic.webResets) needs the owner: none stored, expired, or another account's. */
+  webSession?: ClaudeWebSessionProblem | null;
+  /** Its long-lived token (`claude setup-token`), when it has one: when the year it was issued for ends, and why it is not in use if Anthropic refused it. */
+  token?: { expiresAt: number; problem?: string } | null;
 }
+
+export type ClaudeWebSessionProblem = "missing" | "expired" | "other_account";
 
 /** Prepaid API credits: what is left of the grants that have not expired. */
 export interface AccountCredits {
@@ -1427,6 +1452,8 @@ export interface ClaudeRoutingInfo {
   fiveHourComfort: number;
   scoreTie: number;
   coldMoveRatio: number;
+  /** New Fable work needs at least this much of the account's Fable allowance left (percent points). Omitted by older daemons. */
+  fableFloor?: number;
 }
 
 export interface ClaudeAccountsInfo {
@@ -1480,6 +1507,32 @@ export interface AccountsSnapshot {
   claude: ClaudeAccountsInfo;
   /** OpenAI's account pool (`/account` switches the current one); `proxied`: /proxy uses the remote's login. */
   openai: { proxied: boolean; accounts: OpenAIAccountInfo[] };
+  /** The gemini provider's sign-in and plan limits; null when it is not set up (absent from older daemons). */
+  gemini?: GeminiAccountInfo | null;
+}
+
+/** A Google AI plan limit group's windows, as the Antigravity CLI's `/usage` screen shows them; null where it lists none. */
+export interface GeminiQuotaWindows {
+  fiveHour: UsageWindow | null;
+  weekly: UsageWindow | null;
+}
+
+/**
+ * The gemini provider's Google sign-in (the Antigravity CLI's) and its plan's
+ * limits, from the same `/usage` read as the usage bars (never /proxy: the
+ * CLI's login stays on its machine).
+ */
+export interface GeminiAccountInfo {
+  email: string | null;
+  /** As the CLI reports it, e.g. "Google AI Pro". */
+  plan: string | null;
+  signedIn: boolean;
+  /** When `/usage` was last read; null before the first read. */
+  usageReadAt: number | null;
+  /** The limits Neon, Hydrogen and Flash share (the usage bars'); null when the screen did not list them. */
+  shared: GeminiQuotaWindows | null;
+  /** Argon's own limits. */
+  argon: GeminiQuotaWindows | null;
 }
 
 export interface ConsumeUsageResetCommand {
@@ -1635,6 +1688,7 @@ export type Command =
   | MarkConversationCommand
   | PinConversationCommand
   | MuteConversationCommand
+  | SetConversationUnreadCommand
   | MoveConversationCommand
   | RenameConversationCommand
   | GenerateTitleCommand
@@ -2044,6 +2098,60 @@ export interface UsageUpdateEvent {
   type: "usage_update";
   provider: ProviderId;
   usage: UsageData | null;
+}
+
+/** Used and total bytes of one kind of memory. */
+export interface MemoryUse {
+  usedBytes: number;
+  totalBytes: number;
+}
+
+/** What the daemon's machine is using; null where a figure is not available there. */
+export interface MachineResources {
+  /** All cores' busy share over the last interval, 0–100. */
+  cpuPercent: number | null;
+  /** RAM in use: Linux MemTotal − MemAvailable; macOS app memory + wired + compressed. */
+  memory: MemoryUse | null;
+  /** The GPU's busy share, 0–100. */
+  gpuPercent: number | null;
+  /** Dedicated GPU memory. */
+  vram: MemoryUse | null;
+  sampledAt: number;
+}
+
+/**
+ * Sent every few seconds to a client with the machine-resources capability,
+ * from the daemon's own machine (so over /ssh, the remote's).
+ */
+export interface MachineResourcesEvent {
+  type: "machine_resources";
+  resources: MachineResources;
+}
+
+/**
+ * A conversation's scratchpad.md (in its workspace) changed, for scratchpad
+ * clients: sent before the conversation_updated whose summary carries the new
+ * hash, to clients not known to hold these contents yet, and when a client
+ * subscribes to a conversation whose contents it lacks. `content` is null when
+ * the file is missing or blank (older daemons); it is cut to the last whole
+ * line within SCRATCHPAD_MAX_BYTES. See docs/scratchpad.md.
+ */
+export interface ScratchpadUpdatedEvent {
+  type: "scratchpad_updated";
+  convId: string;
+  content: string | null;
+  /** scratchpadHash(content); absent from older daemons. */
+  hash?: string;
+}
+
+/**
+ * Bootstrap, for scratchpad clients, ahead of the conversation list: the
+ * contents of scratchpads the client did not list in scratchpadHashes, the
+ * conversations it shows first and the most recent first, up to a size cap.
+ */
+export interface ScratchpadsEvent {
+  type: "scratchpads";
+  scratchpads: Array<{ hash: string; content: string }>;
 }
 
 /** Answer to `accounts`, and pushed to its watchers on change. */
@@ -3008,6 +3116,10 @@ export interface ErrorEvent {
   reqId?: string;
   convId?: string;
   message: string;
+  /** A send refused because the daemon is shutting down: the next daemon can take it. */
+  reason?: "daemon_shutting_down";
+  /** Settles its request without a row (the TUI's own, when a history page could not be rebuilt even after a retry; see the TUI log). */
+  quiet?: boolean;
 }
 
 export type Event =
@@ -3052,6 +3164,9 @@ export type Event =
   | ContextUpdateEvent
   | MessageCompleteEvent
   | UsageUpdateEvent
+  | MachineResourcesEvent
+  | ScratchpadUpdatedEvent
+  | ScratchpadsEvent
   | AccountsEvent
   | UsageResetResultEvent
   | TokenStatsEvent

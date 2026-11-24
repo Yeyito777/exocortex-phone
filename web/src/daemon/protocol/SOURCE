@@ -1,7 +1,8 @@
-/home/yeyito/Workspace/exocortex @ f2520efe
+/home/yeyito/Workspace/exocortex @ c4542dec
 app-api.ts
 chrono.ts
 config.d.ts
+duration.ts
 generation-throughput.ts
 messages.ts
 model-display.ts

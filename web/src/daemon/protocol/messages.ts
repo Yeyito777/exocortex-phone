@@ -14,7 +14,23 @@
 
 // ── Providers / Models ──────────────────────────────────────────────
 
-export type ProviderId = "openai" | "anthropic" | "deepseek" | "opencode" | "openrouter";
+export type ProviderId = "openai" | "anthropic" | "gemini" | "deepseek" | "opencode" | "openrouter";
+
+/** Every provider id, in the default order. */
+export const PROVIDER_IDS: readonly ProviderId[] = ["openai", "anthropic", "gemini", "deepseek", "opencode", "openrouter"];
+
+export function isProviderId(value: unknown): value is ProviderId {
+  return typeof value === "string" && (PROVIDER_IDS as readonly string[]).includes(value);
+}
+
+/**
+ * Providers backed by an agent CLI that runs its own agent loop and tools
+ * (Claude Code for anthropic, Antigravity CLI for gemini). Exocortex appends
+ * to their system prompt and offers them only its host tools over MCP.
+ */
+export function runsOwnAgentLoop(provider: ProviderId | null | undefined): boolean {
+  return provider === "anthropic" || provider === "gemini";
+}
 
 /** Provider-scoped model identifier. */
 export type ModelId = string;
@@ -73,12 +89,13 @@ export interface ProviderInfo {
 export const DEFAULT_PROVIDER_ID: ProviderId = "openai";
 
 /** Preferred provider ordering for UI fallbacks and provider registries. */
-export const DEFAULT_PROVIDER_ORDER: readonly ProviderId[] = [DEFAULT_PROVIDER_ID, "anthropic", "deepseek", "opencode", "openrouter"];
+export const DEFAULT_PROVIDER_ORDER: readonly ProviderId[] = PROVIDER_IDS;
 
 /** Preferred default model per provider when the app needs a fallback selection. */
 export const DEFAULT_MODEL_BY_PROVIDER = {
   openai: "gpt-6-astra",
   anthropic: "claude-opus-5-5",
+  gemini: "gemini-4-neon",
   deepseek: "deepseek-v4-pro",
   opencode: "ox-alpha",
   openrouter: "nousresearch/hermes-4-405b",
@@ -118,6 +135,7 @@ export function supportsImageInputsForModel(
 
 /** Maximum context window size in tokens, keyed by model id. */
 export const MAX_CONTEXT: Record<string, number> = {
+  "claude-fable-5-2": 1_000_000,
   "claude-fable-5-1": 1_000_000,
   "claude-opus-5-5": 1_000_000,
   "claude-sonnet-5-5": 1_000_000,
@@ -141,6 +159,11 @@ export const MAX_CONTEXT: Record<string, number> = {
   "deepseek-v4-pro": 1_000_000,
   "deepseek-v4-flash": 1_000_000,
   "ox-alpha": 1_000_000,
+  "gemini-4-neon": 1_048_576,
+  "gemini-4-carbon": 1_048_576,
+  "gemini-4-hydrogen": 1_048_576,
+  "gemini-4-argon": 1_048_576,
+  "gemini-3.8-flash": 1_048_576,
 };
 
 // ── Image attachments ──────────────────────────────────────────────
@@ -240,6 +263,11 @@ export interface ToolCallPresentation {
    * Claude Code agent a message went to. Shown instead of the input's summary.
    */
   detail?: string;
+  /**
+   * What the call acts on, named from state at call time when its input does
+   * not say: a Chrono wait's subagent, task or unit when it has no usable `what`.
+   */
+  subject?: string;
 }
 
 export interface ToolCallBlock {
@@ -294,8 +322,8 @@ export const MODEL_ONLY_NOTICE_KINDS: readonly string[] = [CLIENT_HOST_NOTICE_KI
  * Transcript notices that only report what happened and needed nothing from
  * the user: a daemon restart or a stop the user asked for (the turn resumes or
  * was meant to end), a retry in progress, a finished compaction, a provider
- * notice. Folded history hides them with the turn's work (Ctrl+O shows them).
- * Errors (any other `✗ …`), warnings (`⚠ …`) and a wait for a usage-limit
+ * notice. Folded history hides them with the turn's work (Ctrl+O shows them);
+ * the TUI keeps a stop in view until something follows it. Errors (any other `✗ …`), warnings (`⚠ …`) and a wait for a usage-limit
  * reset stay in view.
  */
 export function isInformationalNotice(notice: { text: string; metadata?: Pick<MessageMetadata, "kind"> | null }): boolean {
@@ -368,6 +396,50 @@ const LEGACY_AUTOMATED_PROMPT = /^\[(?:notification\]|chrono (?:hard )?wake[:\]]
  * user typed: a subagent completion, a wake, a message from another
  * conversation... Clients fold these apart from the user's own messages.
  */
+/** Text before a reply's last tool calls that counts as the start of the reply. */
+export const SPLIT_REPLY_MIN_CHARS = 200;
+/** ...however long the text after the calls is (an answer, then a delegation and its own report). */
+export const SPLIT_REPLY_LONG_CHARS = 500;
+
+/**
+ * A reply split by its last tool calls (the answer, then e.g. a scratchpad
+ * write, then a line or nothing): the indices of the blocks a folded view shows
+ * besides the trailing text, namely the text just before that last run of calls
+ * and the run's tool calls, when that text is substantial and longer than the
+ * text after it, or long whatever follows. Empty otherwise. Thinking and tool results stay folded. The
+ * TUI's fold (tui/src/turncollapse.ts) and the daemon's folded-work elision
+ * (daemon/src/history-pagination.ts) both use it, so what one shows the other sends.
+ */
+export function splitReplyReveal(blocks: readonly Block[]): number[] {
+  const isTool = (block: Block) => block.type === "tool_call" || block.type === "tool_result";
+  const hasText = (block: Block) => block.type === "text" && block.text.trim().length > 0;
+  const chars = (block: Block) => block.type === "text" ? block.text.trim().length : 0;
+  let last = -1;
+  for (let index = blocks.length - 1; index >= 0; index--) {
+    if (isTool(blocks[index]!)) { last = index; break; }
+  }
+  if (last < 0) return [];
+  let after = 0;
+  for (let index = last + 1; index < blocks.length; index++) after += chars(blocks[index]!);
+  // The last run of calls: back to the nearest text with something in it.
+  let runStart = last;
+  while (runStart > 0 && !hasText(blocks[runStart - 1]!)) runStart--;
+  // The text just before it: back to the previous tool block.
+  let textStart = runStart;
+  let before = 0;
+  while (textStart > 0 && !isTool(blocks[textStart - 1]!)) {
+    textStart--;
+    before += chars(blocks[textStart]!);
+  }
+  if (before < SPLIT_REPLY_MIN_CHARS || (before <= after && before < SPLIT_REPLY_LONG_CHARS)) return [];
+  const reveal: number[] = [];
+  for (let index = textStart; index <= last; index++) {
+    const block = blocks[index]!;
+    if (hasText(block) || block.type === "tool_call") reveal.push(index);
+  }
+  return reveal;
+}
+
 export function isAutomatedUserPrompt(text: string, metadata: Pick<MessageMetadata, "automation"> | null | undefined): boolean {
   return metadata?.automation !== undefined || LEGACY_AUTOMATED_PROMPT.test(text);
 }
@@ -757,6 +829,23 @@ export interface ConversationSummary {
   tasks?: ConversationTaskSummary[];
   /** Durable external notification subscriptions targeting this conversation. */
   integrations?: ExternalIntegrationSummary[];
+  /**
+   * Hash (scratchpadHash) of the conversation's scratchpad.md; absent when it
+   * is missing or blank. Its contents come in scratchpads/scratchpad_updated.
+   */
+  scratchpad?: string;
+  /**
+   * Model switch asked for while the conversation streamed: it takes effect
+   * when the turn ends, before the next one starts. Absent when none waits.
+   */
+  pendingModel?: PendingModelSelection;
+}
+
+/** A model (and its effort) waiting for the conversation's turn to end. */
+export interface PendingModelSelection {
+  provider: ProviderId;
+  model: ModelId;
+  effort: EffortLevel;
 }
 
 export interface FolderSummary {
@@ -892,6 +981,22 @@ export interface UsageWindow {
   resets?: number[];
 }
 
+/**
+ * Claude: an account's Fable allowance, the share of its weekly limit that
+ * Fable models may use (a `weekly_scoped` row of Claude Code's usage report):
+ * the percent of the allowance used and when it resets. Combined over several
+ * accounts it is a plain window on the `capacity` scale, like `sevenDay`.
+ */
+export interface FableUsage extends UsageWindow {
+  /** The allowance as a percent of the weekly limit (50), when the report says. */
+  allowanceOfWeekly?: number;
+  /**
+   * A Fable request was refused for lack of allowance, or moved onto paid
+   * extra usage: no Fable turns on this account until this time (ms).
+   */
+  limitedUntil?: number | null;
+}
+
 export interface UsageResetCredits {
   /** Number of earned rate-limit resets currently available. */
   availableCount: number;
@@ -918,7 +1023,12 @@ export interface UsageData {
    * limit does not apply to it. A null `fiveHour` without this is only unknown.
    */
   noFiveHourLimit?: boolean;
-  /** OpenAI reset-credit metadata. Omitted for older caches and unsupported providers. */
+  /**
+   * Earned limit resets still available: OpenAI's reset credits, and Claude's
+   * reset grants when Claude Code's usage report carries them (`cedar_ember`;
+   * combined over accounts: every account's together, the nearest expiry).
+   * Omitted for older caches and unsupported providers.
+   */
   resetCredits?: UsageResetCredits | null;
   /**
    * OpenAI logged in with an API key: no plan windows (both null), but what
@@ -927,6 +1037,14 @@ export interface UsageData {
   apiKey?: ApiKeyUsage | null;
   /** Claude: the API-credit fallback (providers.anthropic.apiCreditFallback), when it is configured. */
   apiCredits?: ApiCreditsUsage | null;
+  /** Claude: the Fable allowance, one account's or combined. Null: the account has none; omitted: not reported. */
+  fable?: FableUsage | null;
+  /**
+   * Combined Claude usage with some account that has no Fable allowance: what
+   * means "full" for `fable`, 100 per account that has one (or whose report
+   * is not in yet). Omitted when no account is known to be without one.
+   */
+  fableCapacity?: number;
 }
 
 /** Claude turns running on API credits while every subscription account is at a limit. */

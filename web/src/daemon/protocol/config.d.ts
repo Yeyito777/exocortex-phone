@@ -81,6 +81,23 @@ export interface AnthropicProviderConfig {
      * subscription account is at a usage limit (docs/claude-accounts.md).
      */
     apiCreditFallback?: AnthropicApiCreditFallbackConfig;
+    /** Report Exocortex's own entrypoint instead of the Agent SDK's; off by default (docs/anthropic.md#entrypoint). */
+    customEntrypoint?: boolean;
+    /**
+     * Read Claude's limit resets from claude.ai for accounts whose Claude Code
+     * usage report has none (daemon/src/providers/anthropic/web-resets.ts).
+     * Off by default.
+     */
+    webResets?: AnthropicWebResetsConfig;
+}
+export interface AnthropicWebResetsConfig {
+    enabled?: boolean;
+    /**
+     * The Claude accounts (`main`, `max2`, …) it reads; default every account.
+     * Each needs its claude.ai session in the secrets store as
+     * CLAUDE_WEB_SESSION_<ACCOUNT> (scripts/claude-web-session).
+     */
+    accounts?: string[];
 }
 export interface AnthropicApiCreditFallbackConfig {
     enabled?: boolean;
@@ -153,9 +170,14 @@ export interface AnthropicApiCreditGrantConfig {
     /** Short name, e.g. "Max" or "YC". */
     label?: string;
 }
+export interface GeminiProviderConfig {
+    /** Path to the Antigravity CLI (`agy`). Defaults to ~/.local/bin/agy, then PATH. */
+    binary?: string;
+}
 export interface ProvidersConfig {
     openai?: OpenAIProviderConfig;
     anthropic?: AnthropicProviderConfig;
+    gemini?: GeminiProviderConfig;
     deepseek?: DeepSeekProviderConfig;
     opencode?: OpenCodeProviderConfig;
     /** OpenRouter API base URL override (API keys belong in provider auth or OPENROUTER_API_KEY). */
@@ -251,6 +273,8 @@ export interface TuiConfig {
     math?: "auto" | "text" | "image";
     /** Scroll the message area with terminal scroll regions (DECSTBM + SU/SD) and draw only exposed rows; default true. */
     scrollRegions?: boolean;
+    /** Show the GPU and VRAM column of the status line's resources block; default false. */
+    resourcesGpu?: boolean;
 }
 /** The app API (docs/app-api.md). */
 export interface AppApiConfig {
