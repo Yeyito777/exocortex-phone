@@ -149,9 +149,13 @@ test("gutter: notifications and silent turns leave no row; the next reply carrie
   expect(open.byKey.get("a:2")!.hidden).toBeNull();
 });
 
-test("gutter: a stretch with no reply after it leaves one marker line; marks off leaves nothing", () => {
+test("gutter: a stretch with no reply after it leaves no trace, as in the TUI (Find in chat still opens it)", () => {
   const msgs: Msg[] = [user("u:0", "start"), ai("a:0", [text("ok")]), wakeMsg("u:1"), silentMsg("a:1")];
-  expect(planAny(msgs, null, closed).gutter.get("u:1")).toMatchObject({ role: "line", mark: true });
+  expect(planAny(msgs, null, closed).gutter.get("u:1")).toMatchObject({ role: "hidden", mark: true });
+  expect(planAny(msgs, null, closed).gutter.get("a:1")).toMatchObject({ role: "hidden", mark: true });
+  const found = planAny(msgs, null, (k) => k === "group:u:1");
+  expect(found.gutter.get("a:1")).toMatchObject({ role: "hidden", open: true });
+  expect(found.byKey.get("a:1")!.hidden).toBeNull();
   const off = planAny(msgs, null, closed, "gutter", false);
   expect(off.gutter.get("u:1")).toMatchObject({ role: "hidden", mark: false });
 });
@@ -472,8 +476,8 @@ test("gutter: an owner's next-turn message leaves no marker; the last command st
   expect(gutterFrame(r.state)).toEqual(["run the checks", "also check memory", "* Working · 3 tool calls", "Memory is fine."]);
   r.send({ type: "message_complete", endedAt: 9_000, tokens: 40, blocks: [bash("t1", "uptime"), ok("t1"), bash("t2", "df -h"), ok("t2"), { type: "thinking", text: "Memory next." }, bash("t3", "free -m"), ok("t3"), { type: "text", text: "Memory is fine." }] });
   r.send({ type: "streaming_stopped" });
-  // Finished, it reads as a plain chat: a prompt nothing answered keeps its marker (PAR-407).
-  expect(gutterFrame(r.state)).toEqual(["run the checks", "|", "also check memory", "|Memory is fine."]);
+  // Finished, it reads as a plain chat: a prompt that got only tool calls leaves no trace (PAR-407, as in the TUI).
+  expect(gutterFrame(r.state)).toEqual(["run the checks", "also check memory", "|Memory is fine."]);
 });
 
 test("gutter: opening the working row opens the work from before the delivered message too", () => {
@@ -525,7 +529,7 @@ test("gutter: a notice that comes in mid-stream keeps the live turn folded under
   expect(gutterFrame(r.state)).toEqual(["run the checks", "also check memory", "Provider notice: slow responses", "* Working · 1 tool call", "bash df -h"]);
 });
 
-test("gutter: a turn that ended before the next message (stop, message-end handoff) keeps its marker; the new turn shows Working", () => {
+test("gutter: a turn that ended before the next message (stop, message-end handoff) leaves no trace; the new turn shows Working", () => {
   const msgs: Msg[] = [
     { kind: "user", key: "u:1", text: "run the checks", metadata: { startedAt: RUN, endedAt: RUN, model: "m", tokens: 0 } },
     ai("a:1", [...call("t1")]),
@@ -533,7 +537,8 @@ test("gutter: a turn that ended before the next message (stop, message-end hando
     { kind: "user", key: "u:2", text: "next one", metadata: { startedAt: 5_000, endedAt: 5_000, model: "m", tokens: 0, queueEntryId: "m1" } },
   ];
   const plan = planAny(msgs, [], closed, "gutter", true, 5_000);
-  expect(plan.gutter.get("a:1")).toMatchObject({ role: "line", open: false });
+  expect(plan.gutter.get("a:1")).toMatchObject({ role: "hidden", open: false });
+  expect([...plan.gutter.values()].some((g) => g.role === "line")).toBe(false);
   expect(plan.live).toMatchObject({ summary: null, revealed: null });
 });
 

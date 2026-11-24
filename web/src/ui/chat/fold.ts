@@ -495,12 +495,8 @@ function planGutter(
     if (!list.some((seg) => seg.folded)) return;
     const group = `group:${msgs[list[0]!.from]!.key}`;
     const open = isOpen(group);
+    // Nothing answered after them: they go without a trace, as in the TUI (Find in chat still opens them).
     members(list, group, open, null);
-    const first = list[0]!;
-    // A prompt that only got tool calls keeps its bubble: the marker goes on its first answer.
-    let at = first.from;
-    if (first.head === "owner") for (let j = first.from + 1; j < first.to; j++) if (msgs[j]!.kind === "assistant") { at = j; break; }
-    if (marks || open) out.set(msgs[at]!.key, { group, open, role: "line", mark: marks });
   };
   let stretch: Segment[] = [];
   let from = 0;
