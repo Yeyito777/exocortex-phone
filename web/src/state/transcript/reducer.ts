@@ -551,6 +551,7 @@ function onLoaded(state: TranscriptState, ev: ConversationLoadedEvent): Transcri
     loaded: true,
     fromCache: false,
     needsReload: false,
+    cachedRun: null,
     messages: finalize(state, messages),
     pending,
     tail: pending ? state.tail : [],

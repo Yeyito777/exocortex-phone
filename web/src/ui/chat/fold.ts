@@ -264,6 +264,8 @@ export function planFold(msgs: readonly Msg[], liveBlocks: readonly Block[] | nu
   const byKey = new Map<string, AssistantFold>();
   const merged = new Map<string, MergedFold>();
   let live: LiveFold | null = null;
+  // Where the running turn's work starts (its prompt, or earlier: messages delivered into it).
+  let liveRunFrom = msgs.length;
   const finished: Array<[number, number]> = [];
   let start = 0;
   // Notifications delivered while another turn ran have no answer of their own
@@ -290,6 +292,7 @@ export function planFold(msgs: readonly Msg[], liveBlocks: readonly Block[] | nu
       const liveLatest = inProgress ? latestStep(liveBlocks!) : -1;
       // Earlier turns of the same run, before messages delivered into it (TUI: liveRunStart).
       const runFrom = inProgress ? liveRunStart(msgs, start, runStartedAt) : start;
+      if (inProgress) liveRunFrom = runFrom;
       const runBefore: AssistantMsg[] = [];
       for (let j = runFrom; j < start; j++) if (msgs[j]!.kind === "assistant") runBefore.push(msgs[j] as AssistantMsg);
       let reveal: { msg: AssistantMsg; block: number } | null = null;
@@ -387,7 +390,8 @@ export function planFold(msgs: readonly Msg[], liveBlocks: readonly Block[] | nu
   }
   if (style === "rows") return { byKey, live, merged, runs: planRuns(msgs, finished, byKey, isOpen, ownSubagent), gutter: new Map() };
   const liveFrom = liveBlocks === null ? msgs.length : liveTurnStart(msgs);
-  return { byKey, live, merged, runs: new Map(), gutter: planGutter(msgs, liveFrom, byKey, merged, isOpen, marks, ownSubagent) };
+  const run = live ? { from: liveRunFrom, turn: live.turn } : null;
+  return { byKey, live, merged, runs: new Map(), gutter: planGutter(msgs, liveFrom, byKey, merged, isOpen, marks, ownSubagent, run) };
 }
 
 /**
@@ -426,6 +430,8 @@ function planGutter(
   isOpen: (key: string) => boolean,
   marks: boolean,
   ownSubagent?: OwnSubagent,
+  /** The running turn: where its work starts (before messages delivered into it) and its working row's key. */
+  liveRun: { from: number; turn: string } | null = null,
 ): Map<string, GutterEntry> {
   const out = new Map<string, GutterEntry>();
   const isNote = (m: Msg) => m.kind === "user" && !m.metadata?.system && notificationLabel(m, ownSubagent) !== null;
@@ -480,7 +486,12 @@ function planGutter(
     members(list, group, open, reply);
     out.set(msgs[reply.host]!.key, { group, open, role: "host", mark: marks });
   };
-  const unanchored = (list: readonly Segment[]) => {
+  const unanchored = (all: readonly Segment[]) => {
+    // The running turn's own work before a message delivered into it has no answer yet: it
+    // is counted on the working row and opens with it, never a "nothing answered" line.
+    const inRun = liveRun ? all.filter((seg) => seg.from >= liveRun.from) : [];
+    if (inRun.some((seg) => seg.folded)) members(inRun, liveRun!.turn, isOpen(liveRun!.turn), null);
+    const list = inRun.length ? all.filter((seg) => seg.from < liveRun!.from) : all;
     if (!list.some((seg) => seg.folded)) return;
     const group = `group:${msgs[list[0]!.from]!.key}`;
     const open = isOpen(group);

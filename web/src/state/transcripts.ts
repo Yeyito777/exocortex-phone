@@ -105,6 +105,7 @@ export class TranscriptStore {
         ...s,
         messages,
         pending: null,
+        cachedRun: s.pending ? { key: s.pending.key, startedAt: s.pending.metadata.startedAt, model: s.pending.metadata.model } : null,
         tail: [],
         retry: null,
         compactionStartedAt: null,

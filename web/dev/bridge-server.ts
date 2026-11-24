@@ -3,10 +3,13 @@
  * against the real daemon on whale. Speaks the DevBridge WebSocket protocol
  * (src/bridge/dev.ts) at /__bridge.
  *
- *   bun dev/bridge-server.ts [--port 5199] [--serve dist] [--host whale]
+ *   bun dev/bridge-server.ts [--port 5199] [--serve dist] [--host whale] [--daemon-socket PATH]
  *
  * - ssh.* / channel.*: each channel is `/usr/bin/ssh <host> -W 127.0.0.1:<port>`
  *   multiplexed over one ControlMaster connection, framed into lines.
+ *   `--daemon-socket PATH` sends the daemon channel to a local test daemon's
+ *   socket instead (`socat - UNIX-CONNECT:PATH`, run on whale, no ssh), so
+ *   live checks never touch the main daemon; other channels still use ssh.
  * - storage.*: files under web/.dev-storage/ (one file per key).
  * - haptics/notifications/log/…: printed. Updates: faked (see /__dev/stage).
  *
@@ -37,6 +40,8 @@ const SSH_HOST = flag("host", process.env.EXO_SSH_HOST ?? "whale")!;
 const WEB_DIR = resolve(import.meta.dir, "..");
 const STORAGE_DIR = resolve(WEB_DIR, flag("storage", process.env.EXO_DEV_STORAGE ?? ".dev-storage")!);
 const SSH = "/usr/bin/ssh";
+const DAEMON_SOCKET = flag("daemon-socket", process.env.EXO_DAEMON_SOCKET);
+const DAEMON_PORT = 46281;
 const CONTROL = ["-o", "BatchMode=yes", "-o", "ControlMaster=auto", "-o", `ControlPath=/tmp/exo-dev-ssh-%C`, "-o", "ControlPersist=300", "-o", "ServerAliveInterval=10"];
 
 type SessionData = { id: number; channels: Set<string> };
@@ -60,7 +65,8 @@ function setSSH(patch: Partial<SSHState>): void {
 async function probeSSH(): Promise<void> {
   if (ssh.state === "connecting") return;
   setSSH({ state: "connecting", attempt: ssh.attempt + 1, error: undefined });
-  const proc = Bun.spawn([SSH, ...CONTROL, SSH_HOST, "true"], { stdout: "ignore", stderr: "pipe" });
+  // A local test daemon needs no ssh (whale cannot ssh to itself).
+  const proc = Bun.spawn(DAEMON_SOCKET ? ["test", "-S", DAEMON_SOCKET] : [SSH, ...CONTROL, SSH_HOST, "true"], { stdout: "ignore", stderr: "pipe" });
   const code = await proc.exited;
   if (code === 0) {
     setSSH({ state: "connected", attempt: 0, connectedAt: Date.now(), nextRetryAt: undefined });
@@ -94,7 +100,8 @@ function openChannel(owner: ServerWebSocket<SessionData>, port: number, framing:
   if (ssh.state !== "connected") throw `not_connected: ssh is ${ssh.state}`;
   if (!Number.isInteger(port) || port <= 0 || port > 65535) throw "bad_params: port";
   const id = `dev-${nextChannel++}`;
-  const proc = Bun.spawn([SSH, ...CONTROL, SSH_HOST, "-W", `127.0.0.1:${port}`], { stdin: "pipe", stdout: "pipe", stderr: "pipe" });
+  const argv = DAEMON_SOCKET && port === DAEMON_PORT ? ["socat", "-", `UNIX-CONNECT:${DAEMON_SOCKET}`] : [SSH, ...CONTROL, SSH_HOST, "-W", `127.0.0.1:${port}`];
+  const proc = Bun.spawn(argv, { stdin: "pipe", stdout: "pipe", stderr: "pipe" });
   const ch: Channel = { id, owner, proc, framing, closed: false, pendingLines: [], flushTimer: null };
   channels.set(id, ch);
   owner.data.channels.add(id);
@@ -413,7 +420,7 @@ const server: Server<SessionData> = Bun.serve<SessionData>({
 });
 
 mkdirSync(STORAGE_DIR, { recursive: true });
-console.log(`dev bridge on ws://127.0.0.1:${server.port}/__bridge → ssh ${SSH_HOST}${SERVE ? `, serving ${SERVE}/ at http://127.0.0.1:${server.port}/` : ""}`);
+console.log(`dev bridge on ws://127.0.0.1:${server.port}/__bridge → ssh ${SSH_HOST}${DAEMON_SOCKET ? ` (daemon: ${DAEMON_SOCKET})` : ""}${SERVE ? `, serving ${SERVE}/ at http://127.0.0.1:${server.port}/` : ""}`);
 void probeSSH();
 
 process.on("SIGINT", () => {

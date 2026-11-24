@@ -230,8 +230,8 @@ function liveRun(provider: "anthropic" | "openai" = "anthropic") {
 
 /** What the transcript shows: user text, visible blocks, then the live row: "Working · summary", its step, its open blocks. */
 function frame(state: TranscriptState, style: FoldStyle = "rows"): string[] {
-  const live = state.pending && !state.tail.length ? state.pending.blocks : null;
-  const plan = planAny(state.messages, live, closed, style, true, state.pending?.metadata.startedAt);
+  const live = state.pending ? state.pending.blocks : null;
+  const plan = planAny(state.tail.length ? [...state.messages, ...state.tail] : state.messages, live, closed, style, true, state.pending?.metadata.startedAt);
   const label = (b: Block) => b.type === "tool_call" ? `bash ${b.summary}` : b.type === "text" ? b.text : null;
   const rows: string[] = [];
   for (const m of state.messages) {
@@ -416,4 +416,143 @@ test("shown in full, a notification is the automated bubble with why it is there
   expect(bubble(user("n:4", "Process the latest subscription event.", { kind: "external_notification" }), "Notification").label).toBe("⚙ Notification");
   expect(bubble(user("n:5", "[chrono wake: chrono:abc] check", { kind: "chrono_wake", sourceId: "chrono:abc" }), "Chrono").label).toBe("⚙ Chrono");
   expect(bubble(user("n:6", "[notification] Subagent completed: exo:old"), "Notification").label).toBe("⚙ Notification");
+});
+
+// ── Gutter look (the default) while a turn runs: never a bare marker where the live turn's work is ──
+
+/**
+ * What the default (gutter) look shows, as Transcript renders it: "|" for a marker line (folded
+ * work nothing answered), "|text" for a reply carrying the marker, then the tail notices and the
+ * live row.
+ */
+function gutterFrame(state: TranscriptState, isOpen: (key: string) => boolean = closed): string[] {
+  const all = state.tail.length ? [...state.messages, ...state.tail] : state.messages;
+  const plan = planAny(all, state.pending ? state.pending.blocks : null, isOpen, "gutter", true, state.pending?.metadata.startedAt);
+  const label = (b: Block) => b.type === "tool_call" ? `bash ${b.summary}` : b.type === "text" ? b.text : null;
+  const rows: string[] = [];
+  for (const m of all) {
+    const g = plan.gutter.get(m.key);
+    if (g && !g.open && g.role === "hidden") continue;
+    if (g && !g.open && g.role === "line") { rows.push("|"); continue; }
+    const merged = plan.merged.get(m.key);
+    if (merged && !merged.open) continue;
+    if (m.kind === "user") { rows.push(m.text); continue; }
+    if (m.kind === "system") { rows.push(m.text); continue; }
+    if (m.kind !== "assistant") continue;
+    const fold = plan.byKey.get(m.key);
+    let mark = g?.role === "host" ? "|" : "";
+    m.blocks.forEach((b, i) => { if (!fold?.hidden?.has(i) && label(b)) { rows.push(mark + label(b)!); mark = ""; } });
+  }
+  if (state.pending && plan.live) {
+    rows.push(`* Working${plan.live.summary ? ` · ${plan.live.summary}` : ""}`);
+    const rev = plan.live.revealed;
+    if (rev) rows.push(label(rev.msg.blocks[rev.block]!)!);
+    state.pending.blocks.forEach((b, i) => { if (!plan.live!.hidden?.has(i) && label(b)) rows.push(label(b)!); });
+  }
+  return rows;
+}
+
+test("gutter: an owner's next-turn message leaves no marker; the last command stays under Working (owner report Nov 24)", () => {
+  const r = liveRun();
+  r.send(bash("t1", "uptime")); r.send(ok("t1"));
+  r.send(bash("t2", "df -h")); r.send(ok("t2"));
+  const working = ["* Working · 1 tool call", "bash df -h"];
+  expect(gutterFrame(r.state)).toEqual(["run the checks", ...working]);
+  r.send(typed("also check memory", 5_000, "q1"));
+  // Was: "run the checks", "|", "also check memory", … (a "nothing answered" marker over the live turn's own work).
+  expect(gutterFrame(r.state)).toEqual(["run the checks", "also check memory", ...working]);
+  r.send({ type: "streaming_started", provider: "anthropic", model: "m", startedAt: RUN } as Event);
+  r.send({ type: "block_start", blockType: "thinking" });
+  r.send({ type: "thinking_chunk", text: "Memory next." });
+  expect(gutterFrame(r.state)).toEqual(["run the checks", "also check memory", ...working]);
+  r.send(bash("t3", "free -m"));
+  expect(gutterFrame(r.state)).toEqual(["run the checks", "also check memory", "* Working · 2 tool calls", "bash free -m"]);
+  r.send(ok("t3"));
+  r.send({ type: "text_chunk", text: "Memory is fine." });
+  expect(gutterFrame(r.state)).toEqual(["run the checks", "also check memory", "* Working · 3 tool calls", "Memory is fine."]);
+  r.send({ type: "message_complete", endedAt: 9_000, tokens: 40, blocks: [bash("t1", "uptime"), ok("t1"), bash("t2", "df -h"), ok("t2"), { type: "thinking", text: "Memory next." }, bash("t3", "free -m"), ok("t3"), { type: "text", text: "Memory is fine." }] });
+  r.send({ type: "streaming_stopped" });
+  // Finished, it reads as a plain chat: a prompt nothing answered keeps its marker (PAR-407).
+  expect(gutterFrame(r.state)).toEqual(["run the checks", "|", "also check memory", "|Memory is fine."]);
+});
+
+test("gutter: opening the working row opens the work from before the delivered message too", () => {
+  const r = liveRun();
+  r.send(bash("t1", "uptime")); r.send(ok("t1"));
+  r.send(bash("t2", "df -h")); r.send(ok("t2"));
+  r.send(typed("also check memory", 5_000, "q1"));
+  const plan = planAny(r.state.messages, r.state.pending!.blocks, () => false, "gutter", true, RUN);
+  const turn = plan.live!.turn;
+  const open = planAny(r.state.messages, r.state.pending!.blocks, (k) => k === turn, "gutter", true, RUN);
+  const work = r.state.messages.find((m) => m.kind === "assistant")!;
+  expect(plan.gutter.get(work.key)).toMatchObject({ group: turn, open: false, role: "hidden" });
+  expect(open.gutter.get(work.key)).toMatchObject({ group: turn, open: true });
+  expect(open.byKey.get(work.key)!.hidden).toBeNull();
+  expect(open.live!.revealed).toBeNull();
+});
+
+test("gutter: steering mid-thought and mid-text, and a notification then a message: no marker over the live turn", () => {
+  const thinking = liveRun("openai");
+  thinking.send(bash("t1", "uptime")); thinking.send(ok("t1"));
+  thinking.send({ type: "thinking_chunk", text: "Disk next." });
+  thinking.send(typed("check memory instead", 5_000, "s1"));
+  expect(gutterFrame(thinking.state)).toEqual(["run the checks", "check memory instead", "* Working", "bash uptime"]);
+
+  const text = liveRun("openai");
+  text.send(bash("t1", "uptime")); text.send(ok("t1"));
+  text.send({ type: "text_chunk", text: "Now checking disk" });
+  text.send(typed("check memory instead", 5_000, "s2"));
+  // The text before the message is a reply in view: it carries the marker for the command before it.
+  expect(gutterFrame(text.state)).toEqual(["run the checks", "|Now checking disk", "check memory instead", "* Working · 1 tool call"]);
+
+  const note = liveRun();
+  note.send(bash("t1", "git push")); note.send(ok("t1"));
+  note.send({ type: "user_message", text: "[notification] Subagent completed: exo:1", startedAt: 5_000, queueId: "n1", automation: { kind: "subagent_completion" } });
+  expect(gutterFrame(note.state)).toEqual(["run the checks", "* Working · Subagent completion", "bash git push"]);
+  note.send(typed("and the tags", 6_000, "q1"));
+  expect(gutterFrame(note.state)).toEqual(["run the checks", "and the tags", "* Working · Subagent completion", "bash git push"]);
+});
+
+test("gutter: a notice that comes in mid-stream keeps the live turn folded under Working", () => {
+  const r = liveRun();
+  r.send(bash("t1", "uptime")); r.send(ok("t1"));
+  r.send(bash("t2", "df -h"));
+  r.send({ type: "system_message", text: "Provider notice: slow responses", streamSeq: 3 });
+  expect(r.state.tail.length).toBe(1);
+  // Was: the whole live turn unfolded (every block in view), as if nothing were running.
+  expect(gutterFrame(r.state)).toEqual(["run the checks", "Provider notice: slow responses", "* Working · 1 tool call", "bash df -h"]);
+  r.send(typed("also check memory", 5_000, "q1"));
+  expect(gutterFrame(r.state)).toEqual(["run the checks", "also check memory", "Provider notice: slow responses", "* Working · 1 tool call", "bash df -h"]);
+});
+
+test("gutter: a turn that ended before the next message (stop, message-end handoff) keeps its marker; the new turn shows Working", () => {
+  const msgs: Msg[] = [
+    { kind: "user", key: "u:1", text: "run the checks", metadata: { startedAt: RUN, endedAt: RUN, model: "m", tokens: 0 } },
+    ai("a:1", [...call("t1")]),
+    notice("s:1", "✗ Interrupted"),
+    { kind: "user", key: "u:2", text: "next one", metadata: { startedAt: 5_000, endedAt: 5_000, model: "m", tokens: 0, queueEntryId: "m1" } },
+  ];
+  const plan = planAny(msgs, [], closed, "gutter", true, 5_000);
+  expect(plan.gutter.get("a:1")).toMatchObject({ role: "line", open: false });
+  expect(plan.live).toMatchObject({ summary: null, revealed: null });
+});
+
+test("a cached copy saved mid-turn remembers its run until the daemon's load", async () => {
+  const { TranscriptStore } = await import("../src/state/transcripts");
+  const r = liveRun();
+  r.send({ type: "local_send_accepted", startedAt: RUN });
+  r.send(bash("t1", "uptime")); r.send(ok("t1"));
+  r.send(typed("also check memory", 5_000, "q1"));
+  const store = new TranscriptStore(C);
+  (store as unknown as { state: { value: TranscriptState } }).state.value = r.state;
+  const cached = store.toCache()!;
+  expect(cached.state.pending).toBeNull();
+  expect(cached.state.cachedRun).toEqual({ key: r.state.pending!.key, startedAt: RUN, model: "m" });
+  let s = reduceTranscript(emptyTranscript(C), { convId: C, type: "hydrate_cache", state: cached.state } as TranscriptInput);
+  // Shown from the cache as live (Transcript's cached working row): the same rows as the live view.
+  const asLive = { ...s, pending: { key: s.cachedRun!.key, blocks: [], metadata: { startedAt: s.cachedRun!.startedAt, endedAt: null, model: "m", tokens: 0 }, blockOffset: 0, committed: [], hydrated: true } };
+  expect(gutterFrame(asLive)).toEqual(["run the checks", "also check memory", "* Working", "bash uptime"]);
+  expect(gutterFrame(asLive)).toEqual(gutterFrame(r.state));
+  s = reduceTranscript(s, { convId: C, type: "conversation_loaded", provider: "anthropic", model: "m", effort: "low", fastMode: false, entries: [], contextTokens: 1, toolOutputsIncluded: false, historyStartIndex: 0, historyTotalEntries: 0, hasOlderHistory: false } as TranscriptInput);
+  expect(s.cachedRun).toBeNull();
 });

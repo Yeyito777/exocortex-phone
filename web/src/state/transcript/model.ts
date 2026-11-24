@@ -105,6 +105,11 @@ export interface TranscriptState {
   toolOutputsIncluded: boolean;
   /** Set when the transcript must be reloaded from the daemon (after an unwind emptied it). */
   needsReload: boolean;
+  /**
+   * The live turn a cached copy was saved during (the cache keeps no live tail): until the
+   * daemon's load, a chat still streaming shows its working row, not a finished-looking turn.
+   */
+  cachedRun?: { key: string; startedAt: number; model: string } | null;
 }
 
 export function emptyWindow(): HistoryWindow {

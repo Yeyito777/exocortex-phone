@@ -23,7 +23,7 @@ import { DEBUG, dlog } from "../../util/debug";
 import { computed, type ReadonlySignal } from "@preact/signals";
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "preact/hooks";
 import { ownerRelayedText, type MessageMetadata, type QueuedMessageInfo } from "../../daemon/types";
-import type { Msg, PendingAI } from "../../state/transcript/model";
+import type { Msg, PendingAI, TranscriptState } from "../../state/transcript/model";
 import type { TranscriptStore } from "../../state/transcripts";
 import { useApp } from "../context";
 import { IconArrowDown } from "../icons";
@@ -229,6 +229,19 @@ interface Win {
   hi: string | null;
 }
 
+/** The live turn of a chat shown from the cache while it streams: empty until the daemon's load brings its blocks. */
+function cachedLiveTail(state: TranscriptState): PendingAI {
+  const run = state.cachedRun;
+  return {
+    key: run?.key ?? "a:cached-live",
+    blocks: [],
+    metadata: { startedAt: run?.startedAt ?? 0, endedAt: null, model: run?.model ?? state.model ?? "", tokens: 0 },
+    blockOffset: 0,
+    committed: [],
+    hydrated: true,
+  };
+}
+
 export function Transcript({ store }: { store: TranscriptStore }) {
   const app = useApp();
   const scroller = useRef<HTMLDivElement>(null);
@@ -253,7 +266,11 @@ export function Transcript({ store }: { store: TranscriptStore }) {
   const paused = useMemo(() => computed(() => app.ui.page.value !== "chat" || app.ui.paging.value), []);
   const throttledPending = useRafSignal(store.pending, paused);
   // The throttled tail can lag the store by a frame: never render it next to its own completed message.
-  const pending = throttledPending && store.pending.value && !state.messages.some((m) => m.key === throttledPending.key) ? throttledPending : null;
+  const streamed = throttledPending && store.pending.value && !state.messages.some((m) => m.key === throttledPending.key) ? throttledPending : null;
+  // Opened from the on-device cache while its turn still runs: its working row until the daemon's load.
+  const streamingNow = app.sidebar.conversations.value.get(store.convId)?.streaming ?? false;
+  const cachedLive = useMemo(() => (!state.loaded && !store.pending.peek() && streamingNow ? cachedLiveTail(state) : null), [state.loaded, state.cachedRun, streamingNow, !!store.pending.value]);
+  const pending = streamed ?? cachedLive;
   const queued: QueuedMessageInfo[] = app.sidebar.queueByConv.value.get(store.convId) ?? [];
   const loadingOlder = store.loadingOlder.value;
   const olderError = store.olderError.value;
@@ -279,8 +296,9 @@ export function Transcript({ store }: { store: TranscriptStore }) {
     return (id) => ids.has(id);
   }, [subagentList]);
   const plan = useMemo(
-    () => (collapse ? planFold(state.tail.length ? [...messages, ...state.tail] : messages, pending && !state.tail.length ? pending.blocks : null, isOpen, foldStyle, foldMarks, pending?.metadata.startedAt, ownSubagent) : null),
-    [collapse, messages, state.tail, pending?.blocks, pending?.metadata.startedAt, toggled, foldStyle, foldMarks, ownSubagent],
+    // Notices that came in mid-stream (the tail) belong to the live turn: it stays planned as live.
+    () => (collapse ? planFold(state.tail.length ? [...messages, ...state.tail] : messages, pending ? pending.blocks : null, isOpen, foldStyle, foldMarks, pending && (pending !== cachedLive || state.cachedRun) ? pending.metadata.startedAt : undefined, ownSubagent) : null),
+    [collapse, messages, state.tail, pending?.blocks, pending?.metadata.startedAt, toggled, foldStyle, foldMarks, ownSubagent, state.cachedRun],
   );
   const folds = useStableFolds(plan?.byKey ?? null, plan?.live ?? null, (keys) => { for (const key of keys) heights.current.delete(key); });
   const lastCollapse = useRef(collapse);
@@ -289,7 +307,8 @@ export function Transcript({ store }: { store: TranscriptStore }) {
   const merged = useStableMerged(plan?.merged ?? null);
   const gutter = useStableGutter(plan?.gutter ?? null, (keys) => { for (const key of keys) heights.current.delete(key); });
   const rows = useMemo(() => buildRows(messages, state.tail, !!pending, folds.byKey, runs, merged, gutter, isOpen, ownSubagent), [messages, state.tail, !!pending, folds.byKey, runs, merged, gutter, toggled, ownSubagent]);
-  const pendingMeta = useMemo(() => (pending ? segmentMetadata(messages, messages.length - 1, pending.metadata) : null), [pending, messages]);
+  // A cached chat whose turn started after it was saved: no start to time the footer from.
+  const pendingMeta = useMemo(() => (pending && (pending !== cachedLive || state.cachedRun) ? segmentMetadata(messages, messages.length - 1, pending.metadata) : null), [pending, messages]);
   const indexByKey = useMemo(() => new Map(rows.map((r, i) => [r.msg.key, i])), [rows]);
 
   // ── window ────────────────────────────────────────────────────────
