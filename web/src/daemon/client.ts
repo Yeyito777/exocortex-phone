@@ -9,7 +9,7 @@
  */
 import { signal, type ReadonlySignal } from "@preact/signals";
 import type { Bridge, SSHState } from "../bridge/types";
-import type { ClientCapability, Command, Event } from "./types";
+import type { ClientCapabilitiesCommand, ClientCapability, Command, Event } from "./types";
 
 export const DAEMON_PORT = 46281;
 
@@ -21,6 +21,8 @@ export const CLIENT_CAPABILITIES: ClientCapability[] = [
   "history-block-pagination",
   // Folded pages leave out the work they hide; it is fetched with load_display_blocks (state/elided-loader.ts).
   "history-folded-elision",
+  // Scratchpad contents by hash: the bootstrap `scratchpads` and `scratchpad_updated` (state/scratchpad.ts).
+  "scratchpad",
 ];
 
 export type DaemonStatus = "offline" | "connecting" | "handshaking" | "ready";
@@ -107,6 +109,8 @@ export class DaemonClient {
   private readonly opts: Required<Omit<DaemonClientOptions, "port" | "log">>;
   private readonly log: NonNullable<DaemonClientOptions["log"]>;
   private channelId: string | null = null;
+  /** Extra client_capabilities fields for each (re)connection, e.g. the scratchpad hashes held. */
+  capabilityExtras: (() => Partial<Omit<ClientCapabilitiesCommand, "type" | "capabilities">>) | null = null;
   private generation = 0;
   private connecting = false;
   private stopped = true;
@@ -306,7 +310,7 @@ export class DaemonClient {
     const generation = this.generation;
     const first = this.connectionsS.value === 0;
     try {
-      this.write({ type: "client_capabilities", capabilities: CLIENT_CAPABILITIES });
+      this.write({ type: "client_capabilities", capabilities: CLIENT_CAPABILITIES, ...this.capabilityExtras?.() });
       const ctx: ConnectedContext = {
         send: (cmd) => { if (this.generation === generation) this.write(cmd); },
         request: (cmd, options) => this.request(cmd, { ...options, waitForReady: false }),

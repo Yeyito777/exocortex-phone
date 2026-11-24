@@ -1,7 +1,8 @@
 /**
  * Floating chips under the chat header (absolutely positioned, so the
  * transcript never shifts): the activity chip with the task count
- * (PAR-299) and the BTW chip while this conversation has an aside.
+ * (PAR-299), the BTW chip while this conversation has an aside, and the
+ * Scratchpad chip with its card (PAR-409).
  */
 import { activityCount, CHRONO_FALLBACK, EXO_FALLBACK, GOAL_FALLBACK, BASH_FALLBACK } from "../../../state/ops/activity";
 import { btwBusy } from "../../../state/ops/btw";
@@ -10,6 +11,7 @@ import { useActivityRows } from "../activity/rows";
 import { openActivity, openBtw } from "../open";
 import { compactUsage } from "../../../state/ops/usage-view";
 import { UsageChip } from "../usage/Usage";
+import { ScratchpadCard, ScratchpadChip } from "./Scratchpad";
 
 function ActivityChip({ convId }: { convId: string }) {
   const app = useApp();
@@ -64,10 +66,14 @@ function UsageWarnChip({ convId }: { convId: string }) {
 export function ChatOverlays({ convId }: { convId: string | null }) {
   if (!convId) return null;
   return (
-    <div class="chat-chips">
-      <UsageWarnChip convId={convId} />
-      <BtwChip convId={convId} />
-      <ActivityChip convId={convId} />
-    </div>
+    <>
+      <div class="chat-chips">
+        <UsageWarnChip convId={convId} />
+        <BtwChip convId={convId} />
+        <ActivityChip convId={convId} />
+        <ScratchpadChip convId={convId} />
+      </div>
+      <ScratchpadCard convId={convId} />
+    </>
   );
 }

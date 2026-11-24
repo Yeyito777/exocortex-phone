@@ -23,6 +23,7 @@ import { DaemonInfoStore, type DaemonInfoSnapshot } from "./daemon-info";
 import { DraftStore, newDraftId } from "./drafts";
 import { ImageStore } from "./images";
 import { Persist } from "./persist";
+import { ScratchpadStore } from "./scratchpad";
 import { QueueOps } from "./queue-ops";
 import { SettingsStore } from "./settings";
 import { SidebarStore } from "./sidebar";
@@ -103,6 +104,8 @@ export class App {
   readonly turns: TurnOps;
   /** Accounts/usage, goals/Chrono/tasks/BTW, notifications, diagnostics (src/state/ops). */
   readonly ops: Ops;
+  /** Scratchpad contents by hash and open cards (state/scratchpad.ts). */
+  readonly scratchpads: ScratchpadStore;
   readonly ssh = signal<SSHState | null>(null);
   /** SSH + daemon state in the app's one wording (state/connection.ts). */
   readonly connection: ReadonlySignal<ConnectionView>;
@@ -142,6 +145,8 @@ export class App {
       flush: () => this.flush(),
     });
     this.ops = new Ops(this);
+    this.scratchpads = new ScratchpadStore(this.persist);
+    this.client.capabilityExtras = () => ({ scratchpadHashes: this.scratchpads.hashes() });
     this.connection = computed(() => connectionView(this.client.status.value, this.ssh.value, this.client.lastError.value));
   }
 
@@ -160,7 +165,7 @@ export class App {
 
   /** Cold start: hydrate everything from storage (fast), before first render. */
   async hydrate(): Promise<void> {
-    const keys = ["settings", "ui", "cache/sidebar", "cache/daemon", "cache/convIndex"];
+    const keys = ["settings", "ui", "cache/sidebar", "cache/daemon", "cache/convIndex", ...ScratchpadStore.KEYS];
     const v = await this.persist.getManyJSON(keys);
     batch(() => {
       this.settings.hydrate(v.settings);
@@ -174,6 +179,7 @@ export class App {
       }
       const dc = v["cache/daemon"] as DaemonInfoSnapshot | undefined;
       if (dc?.providers) this.daemon.hydrate(dc);
+      this.scratchpads.hydrate(v["cache/scratchpads"], v["ui/scratchpad-open"]);
     });
     applyTheme(this.settings.value.value.theme, this.bridge);
     await this.transcripts.loadCacheIndex();
@@ -385,6 +391,10 @@ export class App {
         }
         break;
       }
+      case "scratchpads":
+      case "scratchpad_updated":
+        this.scratchpads.apply(e);
+        break;
       default:
         if (this.sidebar.apply(e)) {
           if (e.type === "conversation_unwound") this.transcripts.route(e);

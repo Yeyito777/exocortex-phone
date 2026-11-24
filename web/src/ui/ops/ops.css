@@ -184,6 +184,46 @@ html.text-large .acct-note { grid-column: 2 / 4; }
 .chat-chip-spin { width: 11px; height: 11px; }
 .chat-chip-dot { width: 6px; height: 6px; border-radius: 50%; background: var(--secondary-accent); }
 
+/* ── scratchpad (PAR-409–411) ───────────────────────────── */
+.scratch-chip[data-open] .chat-chip-inner { border-color: color-mix(in srgb, var(--border-focused) 80%, transparent); }
+.scratch-chip[data-open] .chat-chip-inner .eyebrow { color: var(--text); }
+.scratch-card {
+  position: absolute;
+  top: calc(var(--sat) + var(--topbar-h) + 46px);
+  right: calc(var(--sar) + 8px);
+  left: calc(var(--sal) + 8px);
+  margin-left: auto;
+  max-width: 420px;
+  max-height: 42vh;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  -webkit-overflow-scrolling: touch;
+  z-index: 4;
+  padding: 7px 11px 8px;
+  font-size: calc(12.5px * var(--text-scale));
+  line-height: 1.4;
+  color: var(--text);
+  text-align: left;
+  background: color-mix(in srgb, var(--app-background) 90%, transparent);
+  border: var(--hair) solid color-mix(in srgb, var(--border) 70%, transparent);
+  box-shadow: 0 6px 18px rgb(0 0 0 / 0.4);
+  -webkit-backdrop-filter: blur(14px);
+  backdrop-filter: blur(14px);
+  animation: chip-in-plain 0.2s var(--ease-out);
+}
+.scratch-line { display: flex; gap: 0.45em; min-width: 0; white-space: nowrap; }
+.scratch-text { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+.scratch-card[data-expanded] .scratch-line { white-space: normal; }
+.scratch-card[data-expanded] .scratch-text { overflow: visible; overflow-wrap: anywhere; }
+.scratch-glyph { flex: none; color: var(--muted); }
+.scratch-urgent { color: var(--warning); }
+.scratch-line[data-kind="heading"] { font-weight: 700; color: #b4bac4; }
+.scratch-line[data-kind="heading"]:not(:first-child) { margin-top: 3px; }
+.scratch-line[data-kind="done"] { opacity: 0.55; }
+.scratch-line[data-kind="done"] .scratch-glyph { color: var(--success); }
+.scratch-line[data-kind="note"] { color: var(--muted); }
+.scratch-more { color: var(--muted); }
+
 /* ── activity ───────────────────────────────────────────── */
 .act-list { display: flex; flex-direction: column; background: var(--app-background); min-height: 100%; }
 .act-row {
@@ -310,6 +350,6 @@ html.text-large .acct-note { grid-column: 2 / 4; }
 .conn-sub.error-text { color: var(--error); }
 
 @media (prefers-reduced-motion: reduce) {
-  .chat-chip-inner { animation: none; }
+  .chat-chip-inner, .scratch-card { animation: none; }
   .ops-bar > span { transition: none; }
 }

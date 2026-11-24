@@ -438,6 +438,9 @@ all UI, protocol handling and state.
 | PAR-307 | **System instructions editor** in the inspector: pre-filled, with "Save instructions" (`set_system_instructions`) and "Read effective system prompt". `system_instructions_updated` replaces the pinned box. | `ChatConsoleControls.swift:232-236`, `CM:1509-1517` | P1 | |
 | PAR-308 | **Effective system prompt viewer:** `get_system_prompt {convId}` → `system_prompt`, shown in the full reader. | `PCD:232-235` | P1 | |
 | PAR-309 | Tapping a subagent task row opens the child conversation (PAR-090). | `TUI:activitypanel.ts` | P1 | |
+| PAR-409 | **Scratchpad contents by hash** (`scratchpad` capability, Exocortex `docs/scratchpad.md`). A summary's `scratchpad` names the contents by a 12-hex hash (absent for a missing or blank file); contents arrive in the bootstrap `scratchpads` and in `scratchpad_updated` (ahead of the summary naming them). They are kept by hash (`cache/scratchpads`, 256 entries / 1 MiB, least recently used out) and listed in `client_capabilities.scratchpadHashes` on every connection, so the bootstrap leaves them out and a cold start paints from the cached sidebar. The card shows only the contents its summary's hash names, never another version. | `TUI:scratchpadstore.ts`, `P:ScratchpadUpdatedEvent`, `P:ScratchpadsEvent` | P1 | `state/scratchpad.ts`, `test/scratchpad.test.ts`, `e2e/scratchpad.ts` (test daemon only) |
+| PAR-410 | **Scratchpad card.** The TUI's markdown subset: `#` headings bold (#b4bac4), `- [ ]` as `○` (muted glyph), `- [x]` as `✓` (success glyph, the line dimmed), `-` as `•`, anything else a muted note, `**text**` in the warning colour without the asterisks, nested items indented a level per two spaces (at most three), blank lines dropped. Closed, the card shows one truncated row per line, at most 10 rows with "▸ N more"; a tap shows every line wrapped (scrolling past 42% of the screen), another tap goes back. | `TUI:scratchpadpanel.ts` | P1 | Phone: tasks are a sheet, so the scratchpad is a chip + card instead of the TUI's right column. |
+| PAR-411 | **Scratchpad chip.** A "Scratchpad N" chip (N = open to-dos, no count without checkboxes) sits with the Tasks chip under the chat header when the conversation has a scratchpad; a tap opens or folds the card below it, over the transcript. Folded by default so it never covers the chat unasked; each conversation remembers it open (`ui/scratchpad-open`, the TUI's per-conversation folds). The card steps aside while the keyboard is up. Updates live; no chip for a missing or blank file. | `TUI:sidecards.ts`, `TUI:scratchpadpanel.ts` | P1 | |
 
 ## 16. Notifications & background
 
@@ -537,7 +540,7 @@ includes `messages.ts`, `model-display.ts`, `daybreak.ts`, `duration.ts`, `goals
 
 | Command | PAR IDs | Pri |
 |---|---|---|
-| `client_capabilities` (`history-folded-elision`) | 017, 037, 408 | P0 |
+| `client_capabilities` (`history-folded-elision`, `scratchpad` + `scratchpadHashes`) | 017, 037, 408, 409 | P0 |
 | `ping` (bootstrap / `updateStatusOnly` resume probe / `/ping`) | 019, 020, 024, 233, 086 | P0 |
 | `subscribe` / `unsubscribe` | 018, 091, 106 | P0 |
 | `list_conversations` | 062, 073, 074 | P0 |
@@ -622,6 +625,7 @@ includes `messages.ts`, `model-display.ts`, `daybreak.ts`, `duration.ts`, `goals
 | `goal_updated` | 297 | P1 |
 | `chrono_result` | 304 | P1 |
 | `tasks_list` / `task_stopped` | 301 | P1 |
+| `scratchpads` / `scratchpad_updated` | 409–411 | P1 |
 | `btw_started` / `btw_followup_started` / `btw_block_start` / `btw_text_chunk` / `btw_thinking_chunk` / `btw_content` / `btw_tool_call` / `btw_tool_result` / `btw_status` / `btw_finished` / `btw_error` / `btw_closed` / `btw_mutation_settled` / `btw_snapshot` | 305, 306 | P1 |
 | `folder_instructions_loaded` / `folder_instructions_updated` | 078 | P1 |
 | `system_prompt` | 226, 308 | P1 |
