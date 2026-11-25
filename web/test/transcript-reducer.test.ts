@@ -269,3 +269,37 @@ test("hidden system messages (API-credit route moves) leave no notice, shown one
   const shown = reduceTranscript(base, { ...hidden, hidden: undefined, text: "Moved to account b", route: { kind: "account", account: "b" } });
   expect(shown.messages.filter((m) => m.kind === "system").length).toBe(1);
 });
+
+describe("switching back to a running chat (owner report Nov 25)", () => {
+  const call = (id: string): Block[] => [
+    { type: "tool_call", toolCallId: id, toolName: "bash", input: {}, summary: id },
+    { type: "tool_result", toolCallId: id, toolName: "bash", output: "", isError: false },
+  ];
+  const live = (blocks: Block[], blockOffset: number) => ({ blocks, metadata: md(100, null), blockOffset });
+  const keys = (s: TranscriptState) => s.messages.map((m) => m.key);
+
+  test("a reload whose history holds the turn's committed part gives the live tail its own key", () => {
+    // Opened before the turn committed anything: the live tail is a:100.
+    let s = run(emptyTranscript(C), [loaded([user(100)], { pendingAI: live([], 0) })]);
+    expect(s.pending!.key).toBe("a:100");
+    // Back from another chat: the turn's first rounds are history now, the rest is live.
+    s = reduceTranscript(s, loaded([user(100), ai(100, call("t1"))], { pendingAI: live(call("t2").slice(0, 1), 2) }));
+    expect(keys(s)).toEqual(["u:100", "a:100"]);
+    // Was a:100 too: the transcript took the live tail for the completed message and showed nothing.
+    expect(s.pending!.key).not.toBe("a:100");
+    expect(keys(s)).not.toContain(s.pending!.key);
+  });
+
+  test("a local tail already ahead of the snapshot keeps its blocks but not a taken key", () => {
+    let s = run(emptyTranscript(C), [loaded([user(100)], { pendingAI: live([], 0) })]);
+    s = reduceTranscript(s, { type: "tool_call", convId: C, toolCallId: "t1", toolName: "bash", input: {}, summary: "t1" } as Event);
+    s = reduceTranscript(s, loaded([user(100), ai(100, call("t1"))], { pendingAI: live([], 2) }));
+    expect(keys(s)).not.toContain(s.pending!.key);
+  });
+
+  test("history_updated with the turn's committed part does the same", () => {
+    let s = run(emptyTranscript(C), [loaded([user(100)], { pendingAI: live([], 0) })]);
+    s = reduceTranscript(s, { type: "history_updated", convId: C, entries: [user(100), ai(100, call("t1"))], historyStartIndex: 0, historyTotalEntries: 2, hasOlderHistory: false, pendingAI: live([], 2) } as unknown as Event);
+    expect(keys(s)).not.toContain(s.pending!.key);
+  });
+});

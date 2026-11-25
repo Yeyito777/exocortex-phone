@@ -405,6 +405,17 @@ function commitPendingSegment(state: TranscriptState): TranscriptState {
   };
 }
 
+/**
+ * The live tail never shares a key with a history row. A reload while a turn runs (switching back
+ * to the chat, a reconnect) brings the turn's committed rounds into history keyed by the turn's
+ * start, the key the tail had; sharing it, the transcript takes the tail for that completed
+ * message and shows no live row (owner report Nov 25).
+ */
+function unclaimedKey(p: PendingAI | null, messages: readonly Msg[]): PendingAI | null {
+  if (!p || !messages.some((m) => m.key === p.key)) return p;
+  return { ...p, key: nextKey(messages, identityBase("assistant", p.metadata.startedAt, undefined)) };
+}
+
 function pendingFromPayload(payload: AIMessagePayload, messages: readonly Msg[], previous: PendingAI | null): PendingAI {
   const startedAt = payload.metadata?.startedAt ?? previous?.metadata.startedAt ?? Date.now();
   const base = identityBase("assistant", startedAt, undefined);
@@ -546,13 +557,15 @@ function onLoaded(state: TranscriptState, ev: ConversationLoadedEvent): Transcri
     // Our own send is still in flight; the daemon has not started the turn yet.
     pending = state.pending;
   }
+  const final = finalize(state, messages);
+  pending = unclaimedKey(pending, final);
   return {
     ...state,
     loaded: true,
     fromCache: false,
     needsReload: false,
     cachedRun: null,
-    messages: finalize(state, messages),
+    messages: final,
     pending,
     tail: pending ? state.tail : [],
     window,
@@ -630,11 +643,13 @@ function onHistoryUpdated(state: TranscriptState, ev: HistoryUpdatedEvent): Tran
   if ("pendingAI" in ev && ev.pendingAI !== undefined) {
     pending = ev.pendingAI ? pendingFromPayload(ev.pendingAI, messages, state.pending) : null;
   }
+  const final = finalize(state, messages);
+  pending = unclaimedKey(pending, final);
   return {
     ...state,
     loaded: true,
     fromCache: false,
-    messages: finalize(state, messages),
+    messages: final,
     pending,
     tail: pending ? state.tail : [],
     window,
