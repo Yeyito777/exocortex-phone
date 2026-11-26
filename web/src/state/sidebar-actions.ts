@@ -217,25 +217,6 @@ export class SidebarActions {
     return ok ? clone : null;
   }
 
-  /**
-   * Sending moves an unpinned chat to the top of its folder, as the daemon will
-   * (PAR-076). Shown at once; the daemon's own order replaces it.
-   */
-  bumpToTop(convId: string): void {
-    const sb = this.app.sidebar;
-    const conv = sb.conversations.peek().get(convId);
-    if (!conv || conv.pinned) return;
-    const sortOrder = pinnedSortOrder(this.maps(), { type: "conversation", id: convId }, false);
-    if (sortOrder >= conv.sortOrder) return;
-    const key = convKey(convId);
-    sb.pending.add({
-      label: displayTitle(conv),
-      expected: new Map([[key, { sortOrder }]]),
-      answeredBy: (e) => (e.type === "conversation_updated" && e.summary.id === convId && e.summary.sortOrder !== conv.sortOrder) || patchTouches([key])(e),
-    });
-    sb.refreshPending();
-  }
-
   // ── pin / move / delete (conversations and folders) ───────────────
 
   async pinFolder(folderId: string, pinned: boolean): Promise<boolean> {

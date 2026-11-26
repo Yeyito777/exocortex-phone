@@ -647,7 +647,6 @@ export class App {
     store.dispatch({ type: "local_send", text, startedAt, ...(summary?.model ? { model: summary.model } : {}), ...(images ? { images } : {}) });
     this.drafts.clear(convId);
     this.haptic("light");
-    this.sidebarActions.bumpToTop(convId);
     try {
       // The daemon acknowledges a send only by starting the turn (or echoing our user message).
       await this.client.request({ type: "send_message", convId, text, startedAt, ...(images?.length ? { images } : {}) }, {

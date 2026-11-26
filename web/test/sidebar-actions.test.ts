@@ -223,15 +223,27 @@ describe("sidebar-wide", () => {
     expect(app.ui.openConvId.value).toBe(null);
   });
 
-  test("sending bumps an unpinned chat to the top of its folder at once (PAR-076)", async () => {
-    const { app, daemon } = await ready();
+  test("the daemon owns the order: sending, streaming, unread and new messages never move a chat (PAR-076)", async () => {
+    const { app, daemon } = await ready([summary("p", { sortOrder: -5, pinned: true }), summary("a", { sortOrder: 0 }), summary("b", { sortOrder: 1 }), summary("c", { sortOrder: 2, folderId: "f" })]);
     daemon.on("load_conversation", () => {});
     daemon.on("send_message", () => {});
+    const order = () => app.sidebar.rows.value.filter((r) => r.kind === "conv" || r.kind === "folder").map((r) => r.key);
+    const before = order();
+    expect(before).toEqual(["c:p", "c:a", "c:b", "f:f"]);
     app.openConversation("b");
     void app.sendMessage("b", "hi");
-    expect(app.sidebar.conversations.value.get("b")!.sortOrder).toBeLessThan(0);
-    const rootConvs = app.sidebar.rows.value.filter((r) => r.kind === "conv").map((r) => r.key);
-    expect(rootConvs[0]).toBe("c:b");
+    expect(app.sidebar.conversations.value.get("b")!.sortOrder).toBe(1);
+    expect(order()).toEqual(before);
+    // Activity from the daemon (a message, streaming, unread) carries its order unchanged: nothing moves.
+    const sum = (id: string, extra: object) => ({ ...app.sidebar.conversations.value.get(id)!, ...extra });
+    daemon.push({ type: "conversation_updated", summary: sum("b", { streaming: true, messageCount: 9, updatedAt: Date.now() }) } as never);
+    daemon.push({ type: "conversation_updated", summary: sum("c", { unread: true, updatedAt: Date.now() + 1 }) } as never);
+    await until(() => app.sidebar.conversations.value.get("b")!.streaming === true);
+    expect(order()).toEqual(before);
+    // A reorder from the daemon is applied as given; the pinned chat keeps its place.
+    daemon.push({ type: "sidebar_items_reordered", updates: [{ item: { type: "conversation", id: "b" }, sortOrder: -1 }] } as never);
+    await until(() => app.sidebar.conversations.value.get("b")!.sortOrder === -1);
+    expect(order()).toEqual(["c:p", "c:b", "c:a", "f:f"]);
     await app.client.stop?.();
   });
 
