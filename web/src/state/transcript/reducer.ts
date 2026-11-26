@@ -66,6 +66,15 @@ export const TRANSCRIPT_EVENTS = new Set<string>([
 ]);
 
 export function reduceTranscript(state: TranscriptState, input: TranscriptInput): TranscriptState {
+  const next = reduce(state, input);
+  // Whatever changed the history (a load, an older page renumbering a long run's pieces, an
+  // update), the live tail keeps a key no history row has.
+  if (!next.pending || (next.messages === state.messages && next.pending.key === state.pending?.key)) return next;
+  const pending = unclaimedKey(next.pending, next.messages);
+  return pending === next.pending ? next : { ...next, pending };
+}
+
+function reduce(state: TranscriptState, input: TranscriptInput): TranscriptState {
   switch (input.type) {
     case "conversation_loaded": return onLoaded(state, input);
     case "conversation_history_loaded": return onHistoryPage(state, input);
@@ -406,10 +415,11 @@ function commitPendingSegment(state: TranscriptState): TranscriptState {
 }
 
 /**
- * The live tail never shares a key with a history row. A reload while a turn runs (switching back
- * to the chat, a reconnect) brings the turn's committed rounds into history keyed by the turn's
- * start, the key the tail had; sharing it, the transcript takes the tail for that completed
- * message and shows no live row (owner report Nov 25).
+ * The live tail never shares a key with a history row. History keys a turn's pieces by its start
+ * (`a:<start>`, `#2`, `#3`… in list order), the tail's key too: a reload while a turn runs
+ * (switching back, a reconnect) brings its committed rounds into history, and an older page of a
+ * long run renumbers them. Sharing a key, the transcript takes the tail for that completed
+ * message and shows no live row (owner reports Nov 25, Nov 26).
  */
 function unclaimedKey(p: PendingAI | null, messages: readonly Msg[]): PendingAI | null {
   if (!p || !messages.some((m) => m.key === p.key)) return p;
@@ -557,15 +567,13 @@ function onLoaded(state: TranscriptState, ev: ConversationLoadedEvent): Transcri
     // Our own send is still in flight; the daemon has not started the turn yet.
     pending = state.pending;
   }
-  const final = finalize(state, messages);
-  pending = unclaimedKey(pending, final);
   return {
     ...state,
     loaded: true,
     fromCache: false,
     needsReload: false,
     cachedRun: null,
-    messages: final,
+    messages: finalize(state, messages),
     pending,
     tail: pending ? state.tail : [],
     window,
@@ -643,13 +651,11 @@ function onHistoryUpdated(state: TranscriptState, ev: HistoryUpdatedEvent): Tran
   if ("pendingAI" in ev && ev.pendingAI !== undefined) {
     pending = ev.pendingAI ? pendingFromPayload(ev.pendingAI, messages, state.pending) : null;
   }
-  const final = finalize(state, messages);
-  pending = unclaimedKey(pending, final);
   return {
     ...state,
     loaded: true,
     fromCache: false,
-    messages: final,
+    messages: finalize(state, messages),
     pending,
     tail: pending ? state.tail : [],
     window,

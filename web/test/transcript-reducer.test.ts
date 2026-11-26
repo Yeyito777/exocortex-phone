@@ -297,6 +297,24 @@ describe("switching back to a running chat (owner report Nov 25)", () => {
     expect(keys(s)).not.toContain(s.pending!.key);
   });
 
+  test("an older page of a long run renumbers its pieces: the live tail never ends up with one's key (owner report Nov 26)", () => {
+    // A goal run delivered messages into itself: its pieces are separate history entries, all keyed by the run's start.
+    const piece = () => ai(100, call(`t${Math.random()}`));
+    let s = reduceTranscript(emptyTranscript(C), loaded([piece(), user(201), piece(), user(202), piece()], {
+      historyStartIndex: 3, historyTotalEntries: 8, hasOlderHistory: true, pendingAI: live([], 99),
+    }));
+    expect(keys(s)).toEqual(["a:100", "u:201", "a:100#2", "u:202", "a:100#3"]);
+    expect(s.pending!.key).toBe("a:100#4");
+    // The opening's backfill: the run's prompt and its first pieces.
+    s = reduceTranscript(s, {
+      type: "conversation_history_loaded", convId: C, entries: [user(100), piece(), user(150)],
+      historyStartIndex: 0, historyStartUserIndex: 0, historyEndIndex: 3, historyTotalEntries: 8, hasOlderHistory: false,
+    } as Event);
+    expect(keys(s)).toContain("a:100#4");
+    // Was a:100#4 too: the transcript took the tail for that history piece and showed nothing but the instructions.
+    expect(keys(s)).not.toContain(s.pending!.key);
+  });
+
   test("history_updated with the turn's committed part does the same", () => {
     let s = run(emptyTranscript(C), [loaded([user(100)], { pendingAI: live([], 0) })]);
     s = reduceTranscript(s, { type: "history_updated", convId: C, entries: [user(100), ai(100, call("t1"))], historyStartIndex: 0, historyTotalEntries: 2, hasOlderHistory: false, pendingAI: live([], 2) } as unknown as Event);
