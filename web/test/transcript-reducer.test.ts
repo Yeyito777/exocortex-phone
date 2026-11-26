@@ -40,7 +40,10 @@ describe("fixture replay: stream-basic (real daemon traffic)", () => {
     expect(sawText).toBe(true);
     expect(s.pending).toBeNull();
     const assistant = s.messages.find((m) => m.kind === "assistant") as AssistantMsg;
-    expect(assistant.key).toBe(liveKey);
+    // The tail lives in its own namespace; finished, it takes the key canonical history gives it.
+    expect(liveKey.startsWith("live:")).toBe(true);
+    const doneKey = assistant.key;
+    expect(doneKey).toBe(`a:${assistant.metadata!.startedAt}`);
     const complete = lines.find((l) => l.type === "message_complete") as Extract<Event, { type: "message_complete" }>;
     expect(assistant.blocks).toEqual(complete.blocks);
 
@@ -50,7 +53,7 @@ describe("fixture replay: stream-basic (real daemon traffic)", () => {
     if (hu) s = reduceTranscript(s, hu);
     const cl0 = lines.find((l) => l.type === "conversation_loaded") as Event;
     s = reduceTranscript(s, cl0);
-    expect(s.messages.map((m) => m.key)).toEqual([userKey, liveKey]);
+    expect(s.messages.map((m) => m.key)).toEqual([userKey, doneKey]);
     expect(s.messages[0]).not.toHaveProperty("optimistic");
     // Structurally identical canonical messages are reused (no re-render).
     expect((s.messages[1] as AssistantMsg).blocks).toBe((before[1] as AssistantMsg).blocks);
@@ -281,12 +284,11 @@ describe("switching back to a running chat (owner report Nov 25)", () => {
   test("a reload whose history holds the turn's committed part gives the live tail its own key", () => {
     // Opened before the turn committed anything: the live tail is a:100.
     let s = run(emptyTranscript(C), [loaded([user(100)], { pendingAI: live([], 0) })]);
-    expect(s.pending!.key).toBe("a:100");
+    expect(s.pending!.key).toBe("live:100");
     // Back from another chat: the turn's first rounds are history now, the rest is live.
     s = reduceTranscript(s, loaded([user(100), ai(100, call("t1"))], { pendingAI: live(call("t2").slice(0, 1), 2) }));
     expect(keys(s)).toEqual(["u:100", "a:100"]);
     // Was a:100 too: the transcript took the live tail for the completed message and showed nothing.
-    expect(s.pending!.key).not.toBe("a:100");
     expect(keys(s)).not.toContain(s.pending!.key);
   });
 
@@ -304,7 +306,7 @@ describe("switching back to a running chat (owner report Nov 25)", () => {
       historyStartIndex: 3, historyTotalEntries: 8, hasOlderHistory: true, pendingAI: live([], 99),
     }));
     expect(keys(s)).toEqual(["a:100", "u:201", "a:100#2", "u:202", "a:100#3"]);
-    expect(s.pending!.key).toBe("a:100#4");
+    expect(s.pending!.key).toBe("live:100");
     // The opening's backfill: the run's prompt and its first pieces.
     s = reduceTranscript(s, {
       type: "conversation_history_loaded", convId: C, entries: [user(100), piece(), user(150)],
@@ -319,5 +321,70 @@ describe("switching back to a running chat (owner report Nov 25)", () => {
     let s = run(emptyTranscript(C), [loaded([user(100)], { pendingAI: live([], 0) })]);
     s = reduceTranscript(s, { type: "history_updated", convId: C, entries: [user(100), ai(100, call("t1"))], historyStartIndex: 0, historyTotalEntries: 2, hasOlderHistory: false, pendingAI: live([], 2) } as unknown as Event);
     expect(keys(s)).not.toContain(s.pending!.key);
+  });
+});
+
+describe("the live part is always rendered, whatever order history arrives in", () => {
+  /** Small seeded PRNG so a failing seed replays exactly. */
+  const rng = (seed: number) => () => { seed = (seed * 1103515245 + 12345) & 0x7fffffff; return seed / 0x7fffffff; };
+  const RUN = 100;
+
+  test("random interleavings of tool rounds, mid-turn deliveries, reloads, older pages and history updates", async () => {
+    const { planFold } = await import("../src/ui/chat/fold");
+    for (let seed = 1; seed <= 300; seed++) {
+      const r = rng(seed);
+      // The daemon's side: canonical history (the run's prompt, then its pieces split by deliveries) and the live piece.
+      const history: DisplayEntry[] = [user(RUN, "run the lab")];
+      let liveBlocks: Block[] = [];
+      let committedBlocks = 0, n = 0, at = RUN;
+      const pendingAI = () => ({ blocks: liveBlocks, metadata: md(RUN, null), blockOffset: committedBlocks });
+      const page = (from: number, to: number) => history.slice(from, to);
+      let s = reduceTranscript(emptyTranscript(C), loaded(page(0, history.length), { pendingAI: pendingAI() }));
+      const trace: string[] = [];
+      for (let step = 0; step < 60; step++) {
+        const roll = r();
+        let ev: TranscriptInput;
+        if (roll < 0.35) {
+          const id = `t${n++}`;
+          const [c, res] = [{ type: "tool_call", toolCallId: id, toolName: "bash", input: {}, summary: id }, { type: "tool_result", toolCallId: id, toolName: "bash", output: "", isError: false }] as Block[];
+          liveBlocks = [...liveBlocks, c!];
+          s = reduceTranscript(s, { type: "tool_call", convId: C, toolCallId: id, toolName: "bash", input: {}, summary: id } as Event);
+          liveBlocks = [...liveBlocks, res!];
+          ev = { type: "tool_result", convId: C, toolCallId: id, toolName: "bash", output: "", isError: false } as Event;
+          trace.push("round");
+        } else if (roll < 0.55) {
+          // A message delivered into the run: the daemon commits the live piece, then the message.
+          if (liveBlocks.length) { history.push(ai(RUN, liveBlocks)); committedBlocks += liveBlocks.length; liveBlocks = []; }
+          at += 10;
+          const note = r() < 0.5;
+          const entry: DisplayEntry = { type: "user", text: note ? `[notification] done ${at}` : `also ${at}`, metadata: { ...md(at, at), queueEntryId: `q${at}`, ...(note ? { automation: { kind: "subagent_completion" } } : {}) } } as DisplayEntry;
+          history.push(entry);
+          ev = { type: "user_message", convId: C, text: (entry as { text: string }).text, startedAt: at, queueId: `q${at}`, ...(note ? { automation: { kind: "subagent_completion" } } : {}) } as Event;
+          trace.push(note ? "note" : "message");
+        } else if (roll < 0.7) {
+          // A reload (opening, switching back, a reconnect): the newest entries only.
+          const k = 1 + Math.floor(r() * history.length);
+          ev = loaded(page(history.length - k, history.length), { historyStartIndex: history.length - k, historyTotalEntries: history.length, hasOlderHistory: history.length - k > 0, pendingAI: pendingAI() });
+          trace.push(`reload ${k}`);
+        } else if (roll < 0.88) {
+          // The next older page, newest-first paging.
+          const end = s.window.startIndex;
+          if (end <= 0) continue;
+          const from = Math.max(0, end - 1 - Math.floor(r() * 4));
+          ev = { type: "conversation_history_loaded", convId: C, entries: page(from, end), historyStartIndex: from, historyStartUserIndex: 0, historyEndIndex: end, historyTotalEntries: history.length, hasOlderHistory: from > 0 } as Event;
+          trace.push(`older ${from}-${end}`);
+        } else {
+          ev = { type: "history_updated", convId: C, entries: page(s.window.startIndex, history.length), historyStartIndex: s.window.startIndex, historyTotalEntries: history.length, hasOlderHistory: s.window.startIndex > 0, contextTokens: 1, toolOutputsIncluded: false, pendingAI: pendingAI() } as unknown as Event;
+          trace.push("update");
+        }
+        s = reduceTranscript(s, ev);
+        const keys = s.messages.map((m) => m.key);
+        const where = `seed ${seed}: ${trace.join(", ")}`;
+        expect(s.pending, where).not.toBeNull();
+        expect(new Set(keys).size, where).toBe(keys.length);
+        expect(keys, where).not.toContain(s.pending!.key);
+        expect(planFold(s.messages, s.pending!.blocks, () => false, "gutter", true, s.pending!.metadata.startedAt).live, where).not.toBeNull();
+      }
+    }
   });
 });

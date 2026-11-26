@@ -66,15 +66,6 @@ export const TRANSCRIPT_EVENTS = new Set<string>([
 ]);
 
 export function reduceTranscript(state: TranscriptState, input: TranscriptInput): TranscriptState {
-  const next = reduce(state, input);
-  // Whatever changed the history (a load, an older page renumbering a long run's pieces, an
-  // update), the live tail keeps a key no history row has.
-  if (!next.pending || (next.messages === state.messages && next.pending.key === state.pending?.key)) return next;
-  const pending = unclaimedKey(next.pending, next.messages);
-  return pending === next.pending ? next : { ...next, pending };
-}
-
-function reduce(state: TranscriptState, input: TranscriptInput): TranscriptState {
   switch (input.type) {
     case "conversation_loaded": return onLoaded(state, input);
     case "conversation_history_loaded": return onHistoryPage(state, input);
@@ -93,7 +84,7 @@ function reduce(state: TranscriptState, input: TranscriptInput): TranscriptState
       let p = s.pending;
       if (!p) {
         p = {
-          key: nextKey(s.messages, identityBase("assistant", input.startedAt, undefined)),
+          key: liveKey(s.messages, input.startedAt),
           blocks: [],
           metadata: { startedAt: input.startedAt, endedAt: null, model: input.model, tokens: 0 },
           blockOffset: input.blockOffset ?? 0,
@@ -105,7 +96,7 @@ function reduce(state: TranscriptState, input: TranscriptInput): TranscriptState
         p = {
           ...p,
           // Re-key only while nothing is visible, so a mounted response never remounts.
-          key: !sameClock && !hasVisibleBlocks(p.blocks) && !p.committed.length ? nextKey(s.messages, identityBase("assistant", input.startedAt, undefined)) : p.key,
+          key: !sameClock && !hasVisibleBlocks(p.blocks) && !p.committed.length ? liveKey(s.messages, input.startedAt) : p.key,
           metadata: { ...p.metadata, startedAt: input.startedAt, model: input.model || p.metadata.model, endedAt: null },
         };
       }
@@ -193,7 +184,7 @@ function reduce(state: TranscriptState, input: TranscriptInput): TranscriptState
         tokens: input.tokens,
         ...(input.generationThroughput ? { generationThroughput: input.generationThroughput } : {}),
       };
-      const messages = hasVisibleBlocks(blocks) ? [...state.messages, { kind: "assistant", key: p.key, blocks, metadata } as AssistantMsg] : state.messages;
+      const messages = hasVisibleBlocks(blocks) ? [...state.messages, { kind: "assistant", key: historyKey(state.messages, p), blocks, metadata } as AssistantMsg] : state.messages;
       return finishStream({ ...state, messages });
     }
 
@@ -205,7 +196,7 @@ function reduce(state: TranscriptState, input: TranscriptInput): TranscriptState
         blocks = p.blockOffset <= input.persistedBlocks.length ? subtractCommitted(input.persistedBlocks.slice(p.blockOffset), p.committed) : p.blocks;
       }
       const metadata = { ...p.metadata, endedAt: p.metadata.endedAt ?? Date.now() };
-      const done: AssistantMsg = { kind: "assistant", key: p.key, blocks, metadata };
+      const done: AssistantMsg = { kind: "assistant", key: historyKey(state.messages, p), blocks, metadata };
       if (input.reason === "suspended") done.suspended = true;
       const messages = hasVisibleBlocks(blocks) ? [...state.messages, done] : state.messages;
       return finishStream({ ...state, messages });
@@ -239,7 +230,7 @@ function reduce(state: TranscriptState, input: TranscriptInput): TranscriptState
       const messages = [...s.messages, user];
       let pending = s.pending;
       if (pending) {
-        pending = { ...pending, key: nextKey(messages, identityBase("assistant", pending.metadata.startedAt, undefined)) };
+        pending = { ...pending, key: liveKey(messages, pending.metadata.startedAt) };
       }
       s = { ...s, messages, pending };
       return s;
@@ -329,7 +320,7 @@ function reduce(state: TranscriptState, input: TranscriptInput): TranscriptState
       if (input.images?.length) user.images = input.images;
       const messages = [...s.messages, user];
       const pending: PendingAI = {
-        key: nextKey(messages, identityBase("assistant", input.startedAt, undefined)),
+        key: liveKey(messages, input.startedAt),
         blocks: [],
         metadata: { startedAt: input.startedAt, endedAt: null, model: input.model ?? s.model ?? "", tokens: 0 },
         blockOffset: 0,
@@ -354,7 +345,7 @@ function reduce(state: TranscriptState, input: TranscriptInput): TranscriptState
     case "local_turn_start": {
       if (state.pending) return state;
       const pending: PendingAI = {
-        key: nextKey(state.messages, identityBase("assistant", input.startedAt, undefined)),
+        key: liveKey(state.messages, input.startedAt),
         blocks: [],
         metadata: { startedAt: input.startedAt, endedAt: null, model: input.model ?? state.model ?? "", tokens: 0 },
         blockOffset: 0,
@@ -405,31 +396,33 @@ function finishStream(state: TranscriptState): TranscriptState {
 function commitPendingSegment(state: TranscriptState): TranscriptState {
   const p = state.pending;
   if (!p || !hasVisibleBlocks(p.blocks)) return state;
-  const seg: AssistantMsg = { kind: "assistant", key: p.key, blocks: p.blocks, metadata: { ...p.metadata } };
+  const seg: AssistantMsg = { kind: "assistant", key: historyKey(state.messages, p), blocks: p.blocks, metadata: { ...p.metadata } };
   const messages = [...state.messages, seg];
   return {
     ...state,
     messages,
-    pending: { ...p, key: nextKey(messages, identityBase("assistant", p.metadata.startedAt, undefined)), blocks: [], committed: [...p.committed, ...p.blocks] },
+    pending: { ...p, key: liveKey(messages, p.metadata.startedAt), blocks: [], committed: [...p.committed, ...p.blocks] },
   };
 }
 
 /**
- * The live tail never shares a key with a history row. History keys a turn's pieces by its start
- * (`a:<start>`, `#2`, `#3`… in list order), the tail's key too: a reload while a turn runs
- * (switching back, a reconnect) brings its committed rounds into history, and an older page of a
- * long run renumbers them. Sharing a key, the transcript takes the tail for that completed
- * message and shows no live row (owner reports Nov 25, Nov 26).
+ * The live tail's key. History rows are keyed `a:<start>`, `#2`, `#3`… and renumber as pages
+ * arrive; the tail lives in its own `live:` namespace so no history row can ever take its key
+ * (sharing one, the transcript took the tail for a finished row and showed no live row: owner
+ * reports Nov 24–26). What the tail commits becomes a history row with a history key, the one
+ * the daemon's canonical history gives it, so a later reload does not remount it.
  */
-function unclaimedKey(p: PendingAI | null, messages: readonly Msg[]): PendingAI | null {
-  if (!p || !messages.some((m) => m.key === p.key)) return p;
-  return { ...p, key: nextKey(messages, identityBase("assistant", p.metadata.startedAt, undefined)) };
+function liveKey(messages: readonly Msg[], startedAt: number): string {
+  return nextKey(messages, `live:${startedAt}`);
+}
+
+function historyKey(messages: readonly Msg[], p: PendingAI): string {
+  return nextKey(messages, identityBase("assistant", p.metadata.startedAt, undefined));
 }
 
 function pendingFromPayload(payload: AIMessagePayload, messages: readonly Msg[], previous: PendingAI | null): PendingAI {
   const startedAt = payload.metadata?.startedAt ?? previous?.metadata.startedAt ?? Date.now();
-  const base = identityBase("assistant", startedAt, undefined);
-  const keep = previous && previous.metadata.startedAt === startedAt ? previous.key : nextKey(messages, base);
+  const keep = previous && previous.metadata.startedAt === startedAt ? previous.key : liveKey(messages, startedAt);
   return {
     key: keep,
     blocks: payload.blocks,

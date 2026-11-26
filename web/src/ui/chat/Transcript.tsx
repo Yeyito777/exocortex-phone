@@ -233,7 +233,7 @@ interface Win {
 function cachedLiveTail(state: TranscriptState): PendingAI {
   const run = state.cachedRun;
   return {
-    key: run?.key ?? "a:cached-live",
+    key: run?.key ?? "live:cached",
     blocks: [],
     metadata: { startedAt: run?.startedAt ?? 0, endedAt: null, model: run?.model ?? state.model ?? "", tokens: 0 },
     blockOffset: 0,
@@ -265,8 +265,8 @@ export function Transcript({ store }: { store: TranscriptStore }) {
   const state = store.state.value!;
   const paused = useMemo(() => computed(() => app.ui.page.value !== "chat" || app.ui.paging.value), []);
   const throttledPending = useRafSignal(store.pending, paused);
-  // The throttled tail can lag the store by a frame: never render it next to its own completed message.
-  const streamed = throttledPending && store.pending.value && !state.messages.some((m) => m.key === throttledPending.key) ? throttledPending : null;
+  // The throttled tail can lag the store by a frame: once the tail committed (or was re-keyed), not that stale copy.
+  const streamed = throttledPending && store.pending.value?.key === throttledPending.key ? throttledPending : null;
   // Opened from the on-device cache while its turn still runs: its working row until the daemon's load.
   const streamingNow = app.sidebar.conversations.value.get(store.convId)?.streaming ?? false;
   const cachedLive = useMemo(() => (!state.loaded && !store.pending.peek() && streamingNow ? cachedLiveTail(state) : null), [state.loaded, state.cachedRun, streamingNow, !!store.pending.value]);
