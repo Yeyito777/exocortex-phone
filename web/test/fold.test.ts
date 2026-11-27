@@ -199,6 +199,23 @@ test("informational notices fold with the turn's work; errors and warnings stay"
   expect(open.merged.get("s:1")).toEqual({ turn: "group:u:0", open: true });
 });
 
+test("the folder agents notice folds away like an informational notice, before a first or a later prompt", () => {
+  const agents = (key: string): Msg => ({
+    kind: "system", key, text: "[info] There are other agents working in this project: {b: Peer}", color: "muted",
+    metadata: { startedAt: 1, endedAt: 1, model: "m", tokens: 0, system: true, kind: "folder_agents" },
+  });
+  const msgs: Msg[] = [
+    agents("s:0"), user("u:1", "hello"), ai("a:1", [text("Hi.")]),
+    agents("s:2"), user("u:3", "again"), ai("a:3", [text("Done.")]),
+  ];
+  for (const style of ["gutter", "rows"] as const) {
+    const plan = planAny(msgs, null, closed, style);
+    const hidden = (key: string) => (plan.merged.get(key) && !plan.merged.get(key)!.open) || plan.gutter.get(key)?.role === "hidden";
+    expect(hidden("s:0")).toBe(true);
+    expect(hidden("s:2")).toBe(true);
+  }
+});
+
 test("the live turn: committed steps all fold; the newest committed one renders under the working row", () => {
   const msgs: Msg[] = [user("u:0", "run the checks"), ai("a:0", [...call("c1"), ...call("c2")])];
   const plan = planAny(msgs, [], closed);
