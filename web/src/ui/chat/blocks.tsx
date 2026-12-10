@@ -123,7 +123,7 @@ registerBlockRenderer<ToolCallBlock>("tool_call", ({ block, ctx }) => {
   const result = ctx.results.get(block.toolCallId);
   const out = useToolOutput(ctx, block.toolCallId, result);
   // A failed load forces the row open so its retry is visible.
-  const open = !!result && (isExpanded(ctx.convId, ctx.key, ctx.app.settings.value.value.expandTools) || !!out.error);
+  const open = !!result && (isExpanded(ctx.convId, ctx.key, ctx.app.settings.value.value.expandTools || ctx.app.ui.toolOutput.value) || !!out.error);
   const color = toolColor(display);
   const running = ctx.live && !result;
   const { visible, hiddenRows } = open ? { visible: display.lines, hiddenRows: 0 } : collapseToolCall(display, TOOL_COLS);

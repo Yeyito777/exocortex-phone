@@ -23,6 +23,8 @@ import { msgPlainText } from "./plaintext";
 import { useLocalDay, useSecondTick } from "../time";
 import { AUTOMATION_LABELS, notificationBubble, notificationLabel, notificationPreview, ownerRelay, userBubble, type AssistantFold, type GutterEntry, type MergedFold, type LiveFold, type RunFold, type UserBubble } from "./fold";
 import { userMessageActions } from "../turns/RewindSheet";
+import { isSentMessage } from "./fold";
+import { ChatMetaLine, ChatWorkingRow, SentRow } from "./sent";
 
 /** Assistant messages show at most this many blocks before "Open all N blocks" (PAR-134). */
 export const MAX_BLOCKS_PER_MESSAGE = 128;
@@ -58,11 +60,15 @@ registerMessageAction({
  * conversation's own subagents), when the transcript worked it out; else it is
  * read from the message alone.
  */
-export const MessageRow = memo(function MessageRow({ msg, store, meta, live, fold, run, merged, gutter, note }: { msg: Msg; store: TranscriptStore; meta: MessageMetadata | null; live?: boolean; fold?: AssistantFold | LiveFold | null; run?: RunFold | null; merged?: MergedFold | null; gutter?: GutterEntry | null; note?: string | null }) {
+export const MessageRow = memo(function MessageRow({ msg, store, meta, live, fold, run, merged, gutter, note, chat = false, hidden = false }: { msg: Msg; store: TranscriptStore; meta: MessageMetadata | null; live?: boolean; fold?: AssistantFold | LiveFold | null; run?: RunFold | null; merged?: MergedFold | null; gutter?: GutterEntry | null; note?: string | null; chat?: boolean; hidden?: boolean }) {
+  // The chat view (owner chat): quiet work leaves no row at all.
+  if (hidden) return <div data-key={msg.key} class="row-hidden" />;
+  // A message the agent sent the owner shows in every view, folded or not.
+  if (isSentMessage(msg)) return <SentRow msg={msg as SystemMsg} store={store} chat={chat} />;
   // Gutter style (PAR-407): folded work and notifications leave no row, only a thin mark at the left edge.
   if (gutter && !gutter.open && gutter.role === "hidden") return <div data-key={msg.key} class="row-hidden" />;
   if (gutter && !gutter.open && gutter.role === "line") return <div data-key={msg.key} data-fold={gutter.group} class="gutter-line">{gutter.mark && <GutterMark gutter={gutter} store={store} />}</div>;
-  const row = messageRow(msg, store, meta, live, fold, run, merged, note);
+  const row = messageRow(msg, store, meta, live, fold, run, merged, note, chat);
   return gutter?.mark ? <div data-key={msg.key} data-fold={gutter.group} class="gutter-host">{row}<GutterMark gutter={gutter} store={store} /></div> : row;
 });
 
@@ -108,7 +114,7 @@ function toggleFold(e: Event, app: App, store: TranscriptStore, key: string): vo
   });
 }
 
-function messageRow(msg: Msg, store: TranscriptStore, meta: MessageMetadata | null, live: boolean | undefined, fold: AssistantFold | LiveFold | null | undefined, run: RunFold | null | undefined, merged: MergedFold | null | undefined, note: string | null | undefined) {
+function messageRow(msg: Msg, store: TranscriptStore, meta: MessageMetadata | null, live: boolean | undefined, fold: AssistantFold | LiveFold | null | undefined, run: RunFold | null | undefined, merged: MergedFold | null | undefined, note: string | null | undefined, chat: boolean) {
   // A closed run of background turns: one row on its first message, the rest hidden.
   if (run && !run.open) return run.header === null ? <div data-key={msg.key} class="row-hidden" /> : <RunRow run={run} store={store} rowKey={msg.key} />;
   // A notification folded into its turn's work row shows only while that turn is open.
@@ -120,7 +126,7 @@ function messageRow(msg: Msg, store: TranscriptStore, meta: MessageMetadata | nu
       return label ? <NotificationRow msg={msg} store={store} label={label} run={run ?? null} {...(merged ? { merged } : {})} /> : <UserRow msg={msg} store={store} />;
     }
     case "assistant":
-      return <AssistantRow msg={msg} store={store} meta={meta} fold={fold ?? null} {...(live ? { live } : {})} />;
+      return <AssistantRow msg={msg} store={store} meta={meta} fold={fold ?? null} chat={chat} {...(live ? { live } : {})} />;
     case "system":
       return <SystemRow msg={msg} store={store} />;
     case "instructions":
@@ -360,7 +366,7 @@ function displayBlocks(blocks: readonly Block[]): { block: Block; index: number 
  * Assistant message. The live tail renders through this same component (with
  * `live`), so completion updates the row in place instead of remounting it.
  */
-function AssistantRow({ msg, store, meta, fold, live = false }: { msg: AssistantMsg; store: TranscriptStore; meta: MessageMetadata | null; fold: AssistantFold | LiveFold | null; live?: boolean }) {
+function AssistantRow({ msg, store, meta, fold, live = false, chat = false }: { msg: AssistantMsg; store: TranscriptStore; meta: MessageMetadata | null; fold: AssistantFold | LiveFold | null; live?: boolean; chat?: boolean }) {
   const app = useApp();
   const { results, calls, images } = collectResults(msg.blocks);
   const hidden = fold?.hidden;
@@ -380,6 +386,15 @@ function AssistantRow({ msg, store, meta, fold, live = false }: { msg: Assistant
     const refs = msg.blocks.flatMap((b, i) => { const ref = i < from || hidden?.has(i) ? undefined : elidedRef(b); return ref ? [ref] : []; });
     app.elided.want(store.convId, refs);
   }, [msg.blocks, hidden, from]);
+  // The chat view's reply on its way: one working row (this turn's time), no streamed text, no tools.
+  if (live && fold && "chat" in fold && fold.chat === "owner") {
+    return (
+      <div class="row-assistant live chat-live" data-key={msg.key}>
+        {!status && <ChatWorkingRow startedAt={msg.metadata?.startedAt ?? Date.now()} />}
+        <LiveStatus store={store} />
+      </div>
+    );
+  }
   // Wholly folded (the live turn's earlier rounds): no row, so no gap where it was.
   if (!live && fold?.hidden && !all.length && !fold.summary && !images.length && (!meta || (fold as AssistantFold).metaHidden)) return <div data-key={msg.key} class="row-hidden" />;
   return (
@@ -398,7 +413,9 @@ function AssistantRow({ msg, store, meta, fold, live = false }: { msg: Assistant
       {images.length > 0 && <ImageStrip images={images} convId={store.convId} />}
       {s && !fold && !visible && !status && <div class="working shimmer eyebrow">Working</div>}
       {live && <LiveStatus store={store} />}
-      {meta && !(fold as AssistantFold | null)?.metaHidden && <MetaLine meta={meta} live={live} onTap={() => openMessageActions(msg, ctx)} />}
+      {meta && !(fold as AssistantFold | null)?.metaHidden && (chat && !live
+        ? <ChatMetaLine meta={meta} onTap={() => openMessageActions(msg, ctx)} />
+        : <MetaLine meta={meta} live={live} onTap={() => openMessageActions(msg, ctx)} />)}
     </div>
   );
 }

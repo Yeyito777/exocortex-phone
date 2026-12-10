@@ -52,6 +52,8 @@ export class UiStore {
   readonly sheetOpen = computed(() => this.sheetsOpen.value || this.viewerOpen.value);
   /** The pager is between pages (swipe or programmatic transition in progress). */
   readonly paging = signal(false);
+  /** The Detail view (TUI Ctrl+Shift+I): every turn's work with its tool output open. Per conversation, not saved. */
+  readonly toolOutput = signal(false);
   private toastSeq = 0;
 
   constructor(private readonly persist: Persist, private readonly expanded: () => string[]) {}

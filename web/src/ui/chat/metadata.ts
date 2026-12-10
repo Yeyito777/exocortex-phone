@@ -179,3 +179,58 @@ function formatTokenCount(tokens: number): string {
   if (Number.isInteger(tokens) && tokens > -1000 && tokens < 1000) return `${tokens}`;
   return tokens.toLocaleString("en-US");
 }
+
+// ── chat view (owner chat: TUI metadata.ts renderChatMetadata) ──────
+
+/** A model's name in the chat view: `Opus 5.5`, `GPT-6 Astra`. */
+export function chatModelName(model: string): string {
+  return (formatModelDisplayName(model || "") || "—").replace(/-/g, " ").replace(/^GPT /, "GPT-");
+}
+
+/**
+ * The chat view's one dim row under a message to the owner
+ * (Exocortex docs/owner-chat.md): `Opus 5.5 | 6m 34s | 8:17am`. A reply's time
+ * working is its turn's own (not the run's work timer) and the clock its
+ * finish; a sent message reads `↗ Opus 5.5 | 2m 5s | 8:29am | phone`, its time
+ * working from its turn's start (`workStartedAt`, left out when unknown) to the
+ * send. No throughput or token counts.
+ */
+export function chatMetadataText(meta: MessageMetadata, opts: { now: number; active?: boolean; timeZone?: string; sent?: { route?: string; workStartedAt: number | null } }): string {
+  const parts = [chatModelName(meta.model)];
+  if (opts.sent) {
+    const sentAt = meta.startedAt;
+    const from = opts.sent.workStartedAt;
+    if (from != null && from <= sentAt) parts.push(formatDuration(sentAt - from));
+    const time = formatFinishTime(sentAt, opts.now, opts.timeZone);
+    if (time) parts.push(time);
+    if (opts.sent.route === "phone") parts.push("phone");
+    return `↗ ${parts.join(" | ")}`;
+  }
+  const end = opts.active ? opts.now : meta.endedAt ?? opts.now;
+  parts.push(formatDuration(Math.max(0, end - meta.startedAt)));
+  const time = opts.active ? null : formatFinishTime(meta.endedAt, opts.now, opts.timeZone);
+  if (time) parts.push(time);
+  return parts.join(" | ");
+}
+
+/** The row under a sent message outside the chat view: `↗ 3:41pm`, and `· phone` when it was pushed there. */
+export function sentMessageLine(meta: MessageMetadata | null | undefined, now: number, timeZone?: string): string {
+  const time = formatFinishTime(meta?.startedAt, now, timeZone) ?? "";
+  return `↗ ${time}${meta?.sent?.route === "phone" ? " · phone" : ""}`;
+}
+
+/**
+ * When a sent message's turn started working: the earliest start of the
+ * agent's messages before it, back to the prompt that started the turn (or that
+ * prompt's time when nothing of the agent's is in yet). Null when unknown.
+ */
+export function sentWorkStartedAt(msgs: readonly Msg[], index: number): number | null {
+  let start: number | null = null;
+  for (let at = index - 1; at >= 0; at--) {
+    const m = msgs[at]!;
+    if (m.kind === "user") return start ?? m.metadata?.startedAt ?? null;
+    if (m.kind !== "assistant" || !m.metadata) continue;
+    if (start === null || m.metadata.startedAt < start) start = m.metadata.startedAt;
+  }
+  return start;
+}

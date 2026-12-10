@@ -12,8 +12,14 @@ export interface Settings {
   expandThinking: boolean;
   /** Expand tool calls by default. */
   expandTools: boolean;
-  /** Show every turn's work and every notification instead of folding them (TUI Ctrl+O). */
+  /** Show every turn's work and every notification instead of folding them (the Work view, TUI Ctrl+I). */
   showTurnWork: boolean;
+  /**
+   * Folded, show every turn's final response (the Messages view, TUI Ctrl+O,
+   * `tui.showAllMessages`); otherwise a conversation with an owner chat opens
+   * as the chat: his messages, the replies to them, what the agent sent him.
+   */
+  showAllMessages: boolean;
   /** Folded history leaves a thin left-edge marker (tap to open that spot). */
   foldMarks: boolean;
   /** Folded look: "gutter" (default) or the earlier "rows" (no UI; kept for comparison). */
@@ -34,6 +40,7 @@ export const DEFAULT_SETTINGS: Settings = {
   expandThinking: false,
   expandTools: false,
   showTurnWork: false,
+  showAllMessages: false,
   foldMarks: true,
   foldStyle: "gutter",
   haptics: true,

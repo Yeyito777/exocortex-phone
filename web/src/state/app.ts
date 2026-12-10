@@ -46,6 +46,26 @@ import { GenerationStore, type DraftConfig } from "./generation";
 import { PathCompletionStore } from "./paths";
 import { Prewarmer } from "./prewarm";
 import { loadHighlight, loadKatex } from "../markdown/lazy";
+import { currentView, flagsForView, isFoldedView, offersChat, type TranscriptView, type ViewFlags } from "./view";
+import { startPresence, type PresenceTracker } from "./presence";
+
+/**
+ * How the chat view sends while a turn runs (Exocortex tui/src/queue.ts
+ * CHAT_SEND_TIMING): at once and without a choice, steering into the running
+ * turn at its next boundary, so that turn's end becomes his reply.
+ */
+export const CHAT_SEND_TIMING: QueueTiming = "next-turn";
+
+/** A message sent from the chat view that the daemon refused: its bubble stays, marked (TUI failedSends). */
+export interface FailedSend {
+  id: string;
+  convId: string;
+  text: string;
+  images?: ImageAttachment[];
+  reason: string;
+  /** The text went back into the (empty) composer. */
+  restored: boolean;
+}
 
 const OLDER_PAGE_TURNS = 15;
 const INITIAL_BACKFILL_TURNS = 10;
@@ -62,6 +82,8 @@ function historyViewport(): { rows: number; cols: number } {
 export interface SendOrigin {
   draftId?: string;
   restoreText?: string;
+  /** Sent from the chat view: shown as delivered at once; a refusal stays on its bubble. */
+  fromChat?: boolean;
 }
 
 interface SidebarCache {
@@ -113,6 +135,10 @@ export class App {
   readonly identity = signal<{ publicKey: string; fingerprint: string } | null>(null);
   /** Last time the user typed into a composer (ms). */
   lastTypedAt = 0;
+  /** Chat-view sends the daemon refused (their bubbles stay, marked), newest last. */
+  readonly failedSends = signal<readonly FailedSend[]>([]);
+  /** Whether the owner is at this phone, for the daemon's phone push (state/presence.ts). */
+  presence: PresenceTracker | null = null;
   private readonly disposers: (() => void)[] = [];
 
   constructor(readonly bridge: Bridge) {
@@ -186,7 +212,7 @@ export class App {
     const open = this.ui.openConvId.value;
     if (open) {
       await this.transcripts.hydrateFromCache([open]);
-      if (this.settings.value.peek().showTurnWork) this.showWork(open);
+      if (!this.foldedLoads()) this.showWork(open);
     }
   }
 
@@ -218,13 +244,17 @@ export class App {
       this.bridge.on("memory.warning", () => this.bridge.send("shell.log", { level: "warn", message: "memory warning" })),
       this.settings.watch((s) => applyTheme(s.theme, this.bridge)),
       // Show all work (the TUI's Ctrl+O) turned on: the open chat fetches the work its folded pages left out.
+      // Work or Detail turned on: the open chat fetches the work its folded pages left out.
       (() => {
-        let showAll = this.settings.value.peek().showTurnWork;
-        return this.settings.watch((s) => {
-          if (s.showTurnWork === showAll) return;
-          showAll = s.showTurnWork;
+        let unfolded = !this.foldedLoads();
+        return effect(() => {
+          void this.settings.value.value;
+          void this.ui.toolOutput.value;
+          const now = !this.foldedLoads();
+          if (now === unfolded) return;
+          unfolded = now;
           const open = this.ui.openConvId.peek();
-          if (showAll && open) this.showWork(open);
+          if (unfolded && open) this.showWork(open);
         });
       })(),
       // The open chat's local live turn lights its sidebar row before the daemon summary does.
@@ -272,6 +302,9 @@ export class App {
     this.client.start();
     this.updates.start();
     this.ops.start();
+    const presence = startPresence(this);
+    this.presence = presence.tracker;
+    this.disposers.push(presence.dispose);
     const tap = this.hello.launch.notificationTap;
     if (tap) this.onNotificationTap(tap.data, tap.threadId);
     if (this.hello.launch.url) this.openURL(this.hello.launch.url);
@@ -401,7 +434,11 @@ export class App {
           break;
         }
         if (this.daemon.apply(e)) {
-          if (e.type === "tools_available") this.persist.schedule("cache/daemon", 2000, () => this.daemon.snapshot());
+          if (e.type === "tools_available") {
+            this.persist.schedule("cache/daemon", 2000, () => this.daemon.snapshot());
+            // Each connection's bootstrap: the daemon forgot this client's presence.
+            this.presence?.connected();
+          }
           break;
         }
         if (TRANSCRIPT_EVENTS.has(e.type) && convId) {
@@ -420,7 +457,7 @@ export class App {
     // Pre-buffer one more page so the first upward scroll never waits (an older daemon did not push it).
     const visible = store.current.messages.length;
     if (e.hasOlderHistory && visible < 24) this.loadOlder(convId, "initial-backfill");
-    if (this.settings.value.peek().showTurnWork) return;
+    if (!this.foldedLoads()) return;
     // Folded: fetch the newest screen's work in the background, so opening the newest fold or
     // Show all work at the bottom needs no round trip (TUI: prefetchBottomScreen).
     const { rows, cols } = historyViewport();
@@ -477,13 +514,15 @@ export class App {
       if (opts.page !== false) this.ui.page.value = "chat";
     });
     this.ui.save();
+    // Detail is per conversation (the TUI's Ctrl+Shift+I), Chat/Messages/Work are saved.
+    if (prev !== convId) this.ui.toolOutput.value = false;
     if (prev && prev !== convId) this.client.send({ type: "unsubscribe", convId: prev });
     if (!convId) return;
     this.bridge.send("notifications.remove", { threadId: convId });
     const store = this.transcripts.get(convId);
     if (!store.current.loaded && !store.current.fromCache) void this.transcripts.hydrateFromCache([convId]);
     if (prev !== convId || (!store.current.loaded && !store.loading.peek())) this.requestLoad(convId);
-    if (this.settings.value.peek().showTurnWork) this.showWork(convId);
+    if (!this.foldedLoads()) this.showWork(convId);
   }
 
   /** load_conversation (implicitly subscribes). Stale answers are ignored by reqId. */
@@ -498,7 +537,7 @@ export class App {
     const { rows, cols } = historyViewport();
     // Folded turns are a few rows each, so the daemon sends more of them (PAR-403), and
     // without the work they hide (history-folded-elision; fetched when shown).
-    const folded = !this.settings.value.peek().showTurnWork;
+    const folded = this.foldedLoads();
     // The next older page follows from the same snapshot: opening is one round trip.
     const initialBackfill = { reqId: this.client.newReqId("hist"), turns: INITIAL_BACKFILL_TURNS };
     const cmd = { type: "load_conversation" as const, reqId, convId, requestedAt: Date.now(), turns: 10, viewport: { rows, cols, ...(folded ? { folded } : {}) }, initialBackfill };
@@ -525,7 +564,7 @@ export class App {
       beforeEntryIndex: s.window.startIndex,
       ...(s.window.startBlockIndex > 0 ? { beforeBlockIndex: s.window.startBlockIndex } : {}),
       turns: source === "initial-backfill" ? INITIAL_BACKFILL_TURNS : OLDER_PAGE_TURNS,
-      ...(!this.settings.value.peek().showTurnWork ? { folded: true } : {}),
+      ...(this.foldedLoads() ? { folded: true } : {}),
     }, { accept: (e) => e.type === "conversation_history_loaded" }).catch((err: unknown) => {
       if (store.historyReqId !== reqId) return;
       store.historyReqId = null;
@@ -557,6 +596,39 @@ export class App {
   }
 
   /** True when the open chat has a running turn (sends then queue). */
+  /** The view flags: saved Messages/Work settings and this conversation's Detail. */
+  viewFlags(): ViewFlags {
+    const s = this.settings.value.value;
+    return { showAllMessages: s.showAllMessages, showTurnWork: s.showTurnWork, toolOutput: this.ui.toolOutput.value };
+  }
+
+  /** The open view of a conversation (state/view.ts): Chat only where the daemon gives it one. */
+  viewOf(convId: string | null): TranscriptView {
+    const summary = convId ? this.sidebar.conversations.value.get(convId) : undefined;
+    return currentView(this.viewFlags(), offersChat(summary));
+  }
+
+  /** Pick a view (the chat menu). Work or Detail fetch the work their folded pages left out first. */
+  setView(view: TranscriptView): void {
+    const next = flagsForView(view, this.viewFlags());
+    this.applyViewFlags(next);
+  }
+
+  applyViewFlags(next: ViewFlags): void {
+    const s = this.settings.value.peek();
+    batch(() => {
+      if (s.showAllMessages !== next.showAllMessages || s.showTurnWork !== next.showTurnWork) {
+        this.settings.update({ showAllMessages: next.showAllMessages, showTurnWork: next.showTurnWork });
+      }
+      this.ui.toolOutput.value = next.toolOutput;
+    });
+  }
+
+  /** History arrives folded (work left out) while the view folds it. */
+  private foldedLoads(): boolean {
+    return isFoldedView(currentView({ ...this.viewFlags(), showAllMessages: true }, false));
+  }
+
   isStreaming(convId: string | null): boolean {
     if (!convId) return false;
     const store = this.transcripts.peek(convId);
@@ -601,7 +673,11 @@ export class App {
   private deliverNow({ convId, body, timing, images, origin, idle }: Delivery): Promise<boolean> {
     if (idle) return this.queueOps.queueIdle({ convId, text: body, waitTarget: idle.waitTarget, origin, ...(images ? { images } : {}), ...(idle.command ? { command: idle.command } : {}) });
     if (!convId) return this.newConversation(body, this.ui.newChatFolderId.value, images, origin);
-    if (this.isStreaming(convId)) return this.queueMessage(convId, body, timing ?? "message-end", images, origin);
+    if (this.isStreaming(convId)) {
+      // The chat sends like a messaging app: no choice, the bubble shows as delivered.
+      const chat = this.viewOf(convId) === "chat";
+      return this.queueMessage(convId, body, timing ?? (chat ? CHAT_SEND_TIMING : "message-end"), images, { ...origin, ...(chat ? { fromChat: true } : {}) });
+    }
     return this.sendMessage(convId, body, images, origin);
   }
 
@@ -666,6 +742,8 @@ export class App {
   async queueMessage(convId: string, text: string, timing: QueueTiming, images?: ImageAttachment[], send: SendOrigin = {}): Promise<boolean> {
     const queueId = uuid().toLowerCase();
     const optimistic = { id: queueId, convId, text, timing, source: "daemon" as const, createdAt: Date.now(), ...(images?.length ? { images } : {}) };
+    // A new send from the chat clears the bubbles of earlier refused ones.
+    if (send.fromChat && this.failedSends.peek().some((f) => f.convId === convId)) this.failedSends.value = this.failedSends.peek().filter((f) => f.convId !== convId);
     this.sidebar.addOptimisticQueue(optimistic);
     this.drafts.clear(convId);
     this.haptic("light");
@@ -679,7 +757,17 @@ export class App {
       return true;
     } catch (err) {
       this.sidebar.removeQueued(queueId);
-      this.failSend(send.draftId ?? convId, send.restoreText ?? text, `Not queued: ${err instanceof Error ? err.message : String(err)}`);
+      const reason = err instanceof Error ? err.message : String(err);
+      if (send.fromChat) {
+        // Shown as delivered: its bubble stays, marked, and the text returns to an empty composer.
+        const draftId = send.draftId ?? convId;
+        const restored = !(this.drafts.get(draftId) ?? "").trim();
+        if (restored) this.restoreDraft(draftId, send.restoreText ?? text);
+        this.failedSends.value = [...this.failedSends.peek(), { id: queueId, convId, text, ...(images?.length ? { images } : {}), reason, restored }];
+        this.notifyHaptic("error");
+        return false;
+      }
+      this.failSend(send.draftId ?? convId, send.restoreText ?? text, `Not queued: ${reason}`);
       return false;
     }
   }
@@ -701,6 +789,9 @@ export class App {
       id: convId, provider: defaults?.provider ?? "anthropic", model: defaults?.model ?? "", effort: defaults?.effort ?? "high", fastMode: defaults?.fastMode ?? false,
       createdAt: now, updatedAt: now, messageCount: 1, title: "", marked: false, pinned: false, streaming: true, unread: false,
       sortOrder: minOrder - 1, folderId,
+      // A conversation he starts is top-level: a chat from its first frame when the daemon gives
+      // listed ones a chat (docs/owner-chat.md; the TUI's optimistic sidebar row does the same).
+      ...([...this.sidebar.conversations.value.values()].some((c) => c.ownerChat === true) ? { ownerChat: true as const } : {}),
     };
     batch(() => {
       this.sidebar.addOptimistic(placeholder);

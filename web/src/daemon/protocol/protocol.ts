@@ -27,8 +27,8 @@ import type { ProviderProxiesEvent, ProviderProxyCommand, ProviderProxyInfo, Pro
 import type { UserMacro } from "./user-macros";
 import type { VideoControlAction, VideoPlaybackLink } from "./video";
 export type { UserMacro };
-import type { AppClientInfo, AppConversationInfo, AppLifetime, AppRouteSpec, AppSystemSpec, AppToolsSpec, TurnStopReason } from "./app-api";
-export type { AppBuiltinTool, AppClientInfo, AppConversationInfo, AppLifetime, AppRouteSpec, AppSystemBase, AppSystemSpec, AppToolDef, AppToolsSpec, TurnStopReason } from "./app-api";
+import type { AppClientInfo, AppConversationInfo, AppLifetime, AppRouteSpec, AppSandboxSpec, AppSystemSpec, AppToolsSpec, TurnStopReason } from "./app-api";
+export type { AppBuiltinTool, AppClientInfo, AppConversationInfo, AppLifetime, AppRouteSpec, AppSandboxSpec, AppSystemBase, AppSystemSpec, AppToolDef, AppToolsSpec, TurnStopReason } from "./app-api";
 export type * from "./provider-proxy";
 export type { ProviderId, ProviderInfo, ModelId, EffortLevel, Block, MessageMetadata, UsageData, ConversationSummary, FolderSummary, SidebarItemRef, ToolDisplayInfo, ExternalToolStyle, ToolCallPresentation, ImageAttachment, ImageRef, TokenStatsSnapshot, TokenUsageSource, ConversationGoal, ConversationGoalStatus, ConversationBtw, UserMessageContextCheckpoint, ExternalNotificationDelivery, UserMessageAutomation };
 
@@ -199,6 +199,8 @@ export interface NewConversationCommand {
   tools?: AppToolsSpec;
   /** App conversations only: how its Claude turns may be billed (default: as an ordinary conversation). */
   route?: AppRouteSpec;
+  /** App conversations only: confine its tools to its working directory (docs/app-api.md "Sandbox"). */
+  sandbox?: AppSandboxSpec;
 }
 
 export interface ParentNotificationTarget {
@@ -596,6 +598,12 @@ export interface GetImageCommand {
   height: number;
   /** png: a history thumbnail, which the daemon may quantize to 256 colours. Older daemons ignore it. */
   purpose?: "thumbnail";
+  /**
+   * png, not a thumbnail: this client converts JPEG itself, so a JPEG
+   * source may come back as `format: "jpeg"` (its own bytes when it nearly
+   * fits, else resized at quality 95). Older daemons ignore it.
+   */
+  jpeg?: boolean;
 }
 
 /**
@@ -899,6 +907,18 @@ export interface MuteConversationCommand {
   reqId?: string;
   convId: string;
   muted: boolean;
+}
+
+/**
+ * Whether the owner is at this client: its terminal has focus (null when the
+ * terminal doesn't report focus) and when he last pressed a key or used the
+ * mouse there. Sent on change; the daemon decides whether a message the agent
+ * sends him also goes to his phone (docs/owner-chat.md).
+ */
+export interface ClientPresenceCommand {
+  type: "client_presence";
+  focused: boolean | null;
+  lastInputAt: number;
 }
 
 /** Show a conversation as finished and unread, or as read. Muted conversations stay read. */
@@ -1369,6 +1389,20 @@ export interface AccountsCommand {
   convId?: string;
 }
 
+/**
+ * The resources block's breakdown: what is using this machine's CPU and RAM,
+ * grouped by owner (see ResourceGroup). `watch: true` sends one at once (CPU
+ * null), the first with CPU ~0.5 s later, then one every 2 s until
+ * `watch: false` or the client disconnects; the daemon reads per-process
+ * figures only while some client watches.
+ * `watch: false` gets no answer. Older daemons answer with an `error`.
+ */
+export interface ResourcesBreakdownCommand {
+  type: "resources_breakdown";
+  reqId?: string;
+  watch: boolean;
+}
+
 export type ClaudeAccountState =
   /** Signed in with a Claude subscription and able to take turns. */
   | "ready"
@@ -1611,6 +1645,7 @@ export interface AppRunCommand {
   effort?: EffortLevel;
   cwd?: string;
   route?: AppRouteSpec;
+  sandbox?: AppSandboxSpec;
   prompt: string;
   images?: ImageAttachment[];
   /** The prompt's time in ms (the daemon's clock when absent); the turn_result's turnId is it as a string. */
@@ -1689,6 +1724,7 @@ export type Command =
   | PinConversationCommand
   | MuteConversationCommand
   | SetConversationUnreadCommand
+  | ClientPresenceCommand
   | MoveConversationCommand
   | RenameConversationCommand
   | GenerateTitleCommand
@@ -1725,6 +1761,7 @@ export type Command =
   | LoginCommand
   | AccountCommand
   | AccountsCommand
+  | ResourcesBreakdownCommand
   | ConsumeUsageResetCommand
   | LogoutCommand
   | AttachAppConversationCommand
@@ -2092,6 +2129,8 @@ export interface MessageCompleteEvent {
   generationThroughput?: GenerationThroughput;
   /** The turn ran on API credits. */
   billing?: MessageBilling;
+  /** Stamped on the turn's final message (MessageMetadata.ownerReply): whether it answered the owner. */
+  ownerReply?: boolean;
 }
 
 export interface UsageUpdateEvent {
@@ -2126,6 +2165,61 @@ export interface MachineResources {
 export interface MachineResourcesEvent {
   type: "machine_resources";
   resources: MachineResources;
+}
+
+/** One process in a resources breakdown group. */
+export interface ResourceProcess {
+  pid: number;
+  /** Executable name; for interpreters (bun, node, python) the script's. */
+  name: string;
+  /** Share of the whole machine's CPU (all cores) over the last interval, 0–100; null in a first reading. */
+  cpuPercent: number | null;
+  /** Resident memory. */
+  memoryBytes: number;
+}
+
+/**
+ * Processes that belong together. `kind`:
+ * - "conversation": an Exocortex conversation's Claude Code process and the
+ *   commands its tools run (name: its title); `convId` names it.
+ * - "daemon": the Exocortex daemon itself.
+ * - "unit": a systemd unit (a service or app scope), by a readable name.
+ * - "app": a macOS application bundle's processes.
+ * - "process": everything else, by process name.
+ * - "kernel": kernel threads (CPU only).
+ */
+export interface ResourceGroup {
+  /** Stable across samples, for keeping a selection or an expanded group. */
+  key: string;
+  kind: "conversation" | "daemon" | "unit" | "app" | "process" | "kernel";
+  name: string;
+  convId?: string;
+  cpuPercent: number | null;
+  /** Sum of the processes' resident memory (shared pages count in each). */
+  memoryBytes: number;
+  processCount: number;
+  /** The group's heaviest processes, by CPU then memory, at most 8. */
+  processes: ResourceProcess[];
+}
+
+export interface ResourcesBreakdown {
+  /** The machine's host name, without its domain. */
+  host: string;
+  /**
+   * The heaviest groups by the larger of their CPU share and their share of
+   * total RAM, at most 60, sorted by CPU then memory.
+   */
+  groups: ResourceGroup[];
+  /** Groups left out past the limit. */
+  omittedGroups: number;
+  sampledAt: number;
+}
+
+/** Answer to `resources_breakdown` with `watch: true` (with its `reqId`), then pushed every 2 s while watched. */
+export interface ResourcesBreakdownEvent {
+  type: "resources_breakdown";
+  reqId?: string;
+  breakdown: ResourcesBreakdown;
 }
 
 /**
@@ -2395,6 +2489,14 @@ export interface ConversationUpdatedEvent {
    * (notifications, wakes, subagent reports, restart notices) never set it.
    */
   ownerTurnFinished?: true;
+  /** Set on the update that follows a message the agent sent the owner (send_user_message): clients ping as for a finished owner turn. */
+  ownerMessage?: true;
+  /**
+   * Set on the update that follows a turn ending as the owner's reply
+   * (MessageMetadata.ownerReply: true), even when queued turns carry the chain
+   * on: owner-chat clients ping for it, not for the chain's end.
+   */
+  ownerReply?: true;
 }
 
 /** Targeted history truncation; clients discard only the indicated suffix. */
@@ -2578,6 +2680,8 @@ export interface SystemMessageEvent {
   route?: ConversationRouteNotice;
   /** For programs only: chat views don't show it and it isn't kept in history (moves onto or off API credits, which the usage block shows). */
   hidden?: boolean;
+  /** The entry's metadata as history keeps it (a sent_message entry: its kind, time and route). */
+  metadata?: MessageMetadata;
 }
 
 /**
@@ -2744,7 +2848,8 @@ export interface ImageDataEvent {
   type: "image_data";
   reqId: string;
   imageId: string;
-  format: "png" | "rgba";
+  /** "jpeg" only when the request said `jpeg: true`. */
+  format: "png" | "rgba" | "jpeg";
   width: number;
   height: number;
   base64: string;
@@ -3165,6 +3270,7 @@ export type Event =
   | MessageCompleteEvent
   | UsageUpdateEvent
   | MachineResourcesEvent
+  | ResourcesBreakdownEvent
   | ScratchpadUpdatedEvent
   | ScratchpadsEvent
   | AccountsEvent

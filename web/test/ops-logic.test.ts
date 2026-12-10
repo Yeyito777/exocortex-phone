@@ -7,7 +7,7 @@ import { activityCount, activityRows } from "../src/state/ops/activity";
 import { BtwMutationReplay, projectBtw, reduceBtw, turnHasAnswer, type BtwPanel } from "../src/state/ops/btw";
 import { chronoCommand, formatChronoRecurrence, formatChronoResult, parseChronoArgs } from "../src/state/ops/chrono";
 import { appendBoot } from "../src/state/ops/diagnostics";
-import { isCompletion, lastAssistantText, notificationTitle, snippetFromText } from "../src/state/ops/notify";
+import { isCompletion, pingFor, lastSentText, lastReplyText, lastAssistantText, notificationTitle, snippetFromText } from "../src/state/ops/notify";
 import { formatAccountDuration, formatTaskCountdown, formatTaskElapsed, msUntilLabelChange, parseGoalDuration, formatGoalDuration } from "../src/state/ops/time";
 import { parseHttpResponse } from "../src/state/ops/update-server";
 import { compactFiveHourText, compactUsage, fiveHourShare, providerUsageView, usageSummaryLine, usageTone, windowView } from "../src/state/ops/usage-view";
@@ -360,13 +360,47 @@ describe("BTW reducer + replay (tui/src/btw)", () => {
 
 describe("completion rule (tui/src/ping.ts)", () => {
   const base = summary("c1") as ConversationSummary;
-  test("streaming → idle with no stop reason, queue or sleep", () => {
-    expect(isCompletion({ prev: { streaming: true }, next: base, queued: 0 })).toBe(true);
-    expect(isCompletion({ prev: { streaming: false }, next: base, queued: 0 })).toBe(false);
-    expect(isCompletion({ prev: { streaming: true }, next: base, queued: 1 })).toBe(false);
-    expect(isCompletion({ prev: { streaming: true }, next: base, queued: 0, streamStopReason: "user" })).toBe(false);
+  test("streaming → idle of a chain he waits on, with no stop reason, queue or sleep", () => {
+    const owner = { ownerTurnFinished: true };
+    expect(isCompletion({ prev: { streaming: true }, next: base, queued: 0, ...owner })).toBe(true);
+    // A chain of only notifications, wakes or subagent reports is quiet work (TUI shouldPingForStreamCompletion).
+    expect(isCompletion({ prev: { streaming: true }, next: base, queued: 0 })).toBe(false);
+    expect(isCompletion({ prev: { streaming: false }, next: base, queued: 0, ...owner })).toBe(false);
+    expect(isCompletion({ prev: { streaming: true }, next: base, queued: 1, ...owner })).toBe(false);
+    expect(isCompletion({ prev: { streaming: true }, next: base, queued: 0, streamStopReason: "user", ...owner })).toBe(false);
     const sleeping = { ...base, tasks: [{ id: "chrono:sleep:1", kind: "chrono" as const, title: "", startedAt: 1, chronoMode: "sleep" as const }] };
-    expect(isCompletion({ prev: { streaming: true }, next: sleeping, queued: 0 })).toBe(false);
+    expect(isCompletion({ prev: { streaming: true }, next: sleeping, queued: 0, ...owner })).toBe(false);
+  });
+
+  test("owner chat pings (docs/owner-chat.md): sent messages always; his reply in the chat view, the chain end elsewhere", () => {
+    const chat = { ...base, ownerChat: true as const };
+    const idle = { prev: { ...chat, streaming: true } };
+    // A sent message pings in every view.
+    expect(pingFor({ summary: chat, ownerMessage: true }, idle.prev, 0, true)).toBe("sent");
+    expect(pingFor({ summary: chat, ownerMessage: true }, idle.prev, 0, false)).toBe("sent");
+    // Chat view: his reply, even while queued quiet turns carry the chain on; not the chain's end.
+    expect(pingFor({ summary: { ...chat, streaming: true }, ownerReply: true }, idle.prev, 2, true)).toBe("reply");
+    expect(pingFor({ summary: chat, ownerTurnFinished: true }, idle.prev, 0, true)).toBeNull();
+    // Quiet work never pings.
+    expect(pingFor({ summary: chat }, idle.prev, 0, true)).toBeNull();
+    expect(pingFor({ summary: chat }, idle.prev, 0, false)).toBeNull();
+    // Messages/Work views (and conversations without a chat) keep the chain-end ping.
+    expect(pingFor({ summary: chat, ownerTurnFinished: true }, idle.prev, 0, false)).toBe("finished");
+    expect(pingFor({ summary: { ...chat, streaming: true }, ownerReply: true }, idle.prev, 0, false)).toBeNull();
+    expect(pingFor({ summary: base, ownerTurnFinished: true }, { ...base, streaming: true }, 0, true)).toBe("finished");
+  });
+
+  test("ping bodies: the sent message, the stamped reply", () => {
+    const entries = [
+      { type: "user" as const, text: "q" },
+      { type: "ai" as const, blocks: [{ type: "text" as const, text: "My answer" }], metadata: { startedAt: 1, endedAt: 2, model: "m", tokens: 1, ownerReply: true } },
+      { type: "system" as const, text: "Heads up: rent is due", metadata: { startedAt: 3, endedAt: 3, model: "m", tokens: 0, kind: "sent_message", sent: { route: "terminal" as const } } },
+      { type: "user" as const, text: "[chrono wake: x] check" },
+      { type: "ai" as const, blocks: [{ type: "text" as const, text: "quiet log" }], metadata: { startedAt: 4, endedAt: 5, model: "m", tokens: 1, ownerReply: false } },
+    ];
+    expect(lastSentText(entries)).toBe("Heads up: rent is due");
+    expect(lastReplyText(entries)).toBe("My answer");
+    expect(lastReplyText(entries.slice(3))).toBeNull();
   });
   test("snippet = first line of the final response", () => {
     expect(snippetFromText("## Done\n\nAll good")).toBe("Done");

@@ -12,7 +12,7 @@
  * Turn openings are disclosure keys (`turn:<first message key>`), so they
  * survive streaming, completion and reloads like every other disclosure.
  */
-import { isAutomatedUserPrompt, isInformationalNotice, ownerRelayedText, type Block, type UserMessageAutomation } from "../../daemon/types";
+import { isAutomatedUserPrompt, isInformationalNotice, isOwnerPrompt, ownerAwaitsReply, ownerRelayedText, SENT_MESSAGE_KIND, type Block, type OwnerReplyMark, type UserMessageAutomation } from "../../daemon/types";
 import type { AssistantMsg, Msg, UserMsg } from "../../state/transcript/model";
 
 export const AUTOMATION_LABELS: Record<UserMessageAutomation["kind"], string> = {
@@ -163,6 +163,12 @@ export interface LiveFold {
    * committed rows above it, so the row never sits below the latest command.
    */
   revealed?: { msg: AssistantMsg; block: number } | null;
+  /**
+   * The chat view's live turn: "owner" answers him (only a `Working · 12s`
+   * row shows), "quiet" answers nothing of his (nothing shows). Absent
+   * outside the chat view.
+   */
+  chat?: "owner" | "quiet";
 }
 
 /**
@@ -222,6 +228,14 @@ export interface FoldPlan {
   merged: Map<string, MergedFold>;
   /** Messages in runs of background turns, by key. A closed run hides every member but its header. */
   runs: Map<string, RunFold>;
+  /** The chat view: messages of quiet work, which leave no row at all (planChat). */
+  chatHidden: ReadonlySet<string>;
+}
+
+/** The chat view's options for planFold. */
+export interface ChatPlan {
+  /** The loaded messages start the transcript (no older page): the live turn's scan may end there. */
+  startsTranscript: boolean;
 }
 
 function hasText(b: Block): boolean {
@@ -260,7 +274,17 @@ export function isNotice(m: Msg): boolean {
  * `runStartedAt` is the live run's start (the pending message's `startedAt`):
  * messages delivered into the run don't start a new turn for the working row.
  */
-export function planFold(msgs: readonly Msg[], liveBlocks: readonly Block[] | null, isOpen: (turn: string) => boolean, style: FoldStyle = "gutter", marks = true, runStartedAt?: number, ownSubagent?: OwnSubagent): FoldPlan {
+export function planFold(msgs: readonly Msg[], liveBlocks: readonly Block[] | null, isOpen: (turn: string) => boolean, style: FoldStyle = "gutter", marks = true, runStartedAt?: number, ownSubagent?: OwnSubagent, chat?: ChatPlan): FoldPlan {
+  const plan = planFolded(msgs, liveBlocks, isOpen, style, marks, runStartedAt, ownSubagent);
+  if (!chat) return plan;
+  const { hidden, live } = planChat(msgs, liveBlocks !== null, chat.startsTranscript);
+  // Like a messaging app's typing row: the live turn's work and streaming text stay out until the reply is in.
+  return { ...plan, chatHidden: hidden, live: plan.live && live ? { ...plan.live, chat: live, hidden: new Set(liveBlocks!.map((_, i) => i)), revealed: null, open: false } : plan.live };
+}
+
+const NO_KEYS: ReadonlySet<string> = new Set();
+
+function planFolded(msgs: readonly Msg[], liveBlocks: readonly Block[] | null, isOpen: (turn: string) => boolean, style: FoldStyle, marks: boolean, runStartedAt: number | undefined, ownSubagent: OwnSubagent | undefined): FoldPlan {
   const byKey = new Map<string, AssistantFold>();
   const merged = new Map<string, MergedFold>();
   let live: LiveFold | null = null;
@@ -388,10 +412,81 @@ export function planFold(msgs: readonly Msg[], liveBlocks: readonly Block[] | nu
     orphans.length = 0;
     start = i;
   }
-  if (style === "rows") return { byKey, live, merged, runs: planRuns(msgs, finished, byKey, isOpen, ownSubagent), gutter: new Map() };
+  if (style === "rows") return { byKey, live, merged, runs: planRuns(msgs, finished, byKey, isOpen, ownSubagent), gutter: new Map(), chatHidden: NO_KEYS };
   const liveFrom = liveBlocks === null ? msgs.length : liveTurnStart(msgs);
   const run = live ? { from: liveRunFrom, turn: live.turn } : null;
-  return { byKey, live, merged, runs: new Map(), gutter: planGutter(msgs, liveFrom, byKey, merged, isOpen, marks, ownSubagent, run) };
+  return { byKey, live, merged, runs: new Map(), gutter: planGutter(msgs, liveFrom, byKey, merged, isOpen, marks, ownSubagent, run), chatHidden: NO_KEYS };
+}
+
+// ── Chat view (TUI: turncollapse.ts planChat) ───────────────────────
+
+/** A sent message (send_user_message): every view shows it as the agent's message. */
+export function isSentMessage(m: Msg): boolean {
+  return m.kind === "system" && m.metadata?.kind === SENT_MESSAGE_KIND;
+}
+
+/** How the owner-reply scan reads a message (shared ownerAwaitsReply). */
+function ownerReplyMark(m: Msg): OwnerReplyMark {
+  if (m.kind === "assistant") return m.metadata?.ownerReply !== undefined ? "stamped" : null;
+  if (m.kind !== "user") return null;
+  const automation = m.automation ?? m.metadata?.automation;
+  return isOwnerPrompt(m.text, automation ? { automation } : null) ? "owner" : null;
+}
+
+/**
+ * Whether the live turn answers the owner: a message of his still waits.
+ * `startsTranscript`: nothing older is left to load (else an unseen message of
+ * his may wait, and the turn counts as his).
+ */
+export function liveTurnAwaitsOwner(msgs: readonly Msg[], startsTranscript: boolean): boolean {
+  return ownerAwaitsReply(msgs, msgs.length, ownerReplyMark, startsTranscript);
+}
+
+/** A message the chat keeps even inside quiet work: a sent message, an error, the system instructions. */
+function chatKeeps(m: Msg): boolean {
+  if (m.kind === "instructions") return true;
+  return m.kind === "system" && (isSentMessage(m) || !isInformationalNotice(m));
+}
+
+/**
+ * Fold quiet work out of the chat: every turn whose final message the daemon
+ * stamped ownerReply: false, with the unstamped turns just before it that no
+ * message of the owner's started (an interrupted part of the same automated
+ * run), and the live turn when it answers nothing of his. Sent messages and
+ * errors stay. Clients follow the stamp; unstamped history shows as before.
+ */
+export function planChat(msgs: readonly Msg[], live: boolean, startsTranscript: boolean): { hidden: Set<string>; live: "owner" | "quiet" | null } {
+  const hidden = new Set<string>();
+  const hide = (from: number, to: number) => {
+    for (let i = from; i < to; i++) if (!chatKeeps(msgs[i]!)) hidden.add(msgs[i]!.key);
+  };
+  const count = msgs.length;
+  const liveFrom = live ? liveTurnStart(msgs) : count;
+  let liveChat: "owner" | "quiet" | null = null;
+  if (live) {
+    const answers = liveTurnAwaitsOwner(msgs, startsTranscript);
+    if (!answers) hide(liveFrom, count);
+    liveChat = answers ? "owner" : "quiet";
+  }
+  // Turns, newest first: [from, to) from a user message to the next.
+  let to = liveFrom;
+  let quiet = false;
+  while (to > 0) {
+    let from = to - 1;
+    while (from > 0 && msgs[from]!.kind !== "user") from--;
+    let stamp: boolean | undefined;
+    for (let i = to - 1; i >= from && stamp === undefined; i--) {
+      const m = msgs[i]!;
+      if (m.kind === "assistant" && m.metadata?.ownerReply !== undefined) stamp = m.metadata.ownerReply;
+    }
+    const ownerHead = ownerReplyMark(msgs[from]!) === "owner";
+    // A quiet turn's unstamped predecessors without an owner's prompt belong to its run.
+    quiet = stamp === false || (quiet && stamp === undefined && !ownerHead);
+    if (quiet) hide(from, to);
+    if (ownerHead) quiet = false;
+    to = from;
+  }
+  return { hidden, live: liveChat };
 }
 
 /**
@@ -604,6 +699,7 @@ export function sameRun(a: RunFold | null | undefined, b: RunFold | null | undef
 export function sameFold(a: AssistantFold | LiveFold | null | undefined, b: AssistantFold | LiveFold | null | undefined): boolean {
   if (a === b) return true;
   if (!a || !b || a.summary !== b.summary || a.turn !== b.turn || a.open !== b.open) return false;
+  if (("chat" in a ? a.chat : undefined) !== ("chat" in b ? b.chat : undefined)) return false;
   const ra = "revealed" in a ? a.revealed : null, rb = "revealed" in b ? b.revealed : null;
   if (ra?.msg !== rb?.msg || ra?.block !== rb?.block) return false;
   if (a.hidden === b.hidden) return true;

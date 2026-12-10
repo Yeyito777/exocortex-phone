@@ -39,6 +39,15 @@ export interface OpenersConfig {
 }
 export interface OpenAIProviderConfig {
     /**
+     * What runs OpenAI conversation turns. `native` (default): Exocortex's own
+     * Responses client and tools. `codex`: OpenAI's Codex CLI (app-server), its
+     * own agent loop and tools, pinned and in Exocortex's own Codex home
+     * (docs/codex-harness.md). Codex needs an API-key login.
+     */
+    harness?: "native" | "codex";
+    /** Path of the Codex CLI for the Codex harness; default the version pinned in daemon/package.json. */
+    codexBinary?: string;
+    /**
      * If true, an OpenAI usage_limit_reached 429 with a reset timestamp keeps the
      * stream open and retries when the usage window resets. Defaults to false.
      */
@@ -263,18 +272,42 @@ export interface TuiConfig {
     hideSensitiveInfo?: boolean;
     /** If true, the TUI shows output-token counts alongside response throughput. */
     diagnostics?: boolean;
-    /** Ctrl+O: show every turn's work and every notification instead of folding them. */
+    /** Ctrl+I: show every turn's work and every notification instead of folding them. */
     showTurnWork?: boolean;
+    /** Ctrl+O: show every turn's final response, not only the chat with the owner. */
+    showAllMessages?: boolean;
     /** Clock for the message finish time in AI metadata: "12h" (default, `2:03pm`) or "24h" (`14:03`). */
     clock?: "12h" | "24h";
     /** How sidebar folders open: expand in place ("tree", default) or replace the list ("navigate"). */
     sidebarFolders?: "navigate" | "tree";
+    /** Where sidebar rows draw their activity, task, star and mark icons: before the name, after it, or right-aligned (default "right" for both). */
+    sidebarIndicators?: {
+        folders?: "before" | "after" | "right";
+        conversations?: "before" | "after" | "right";
+    };
     /** Display math: typeset images on Kitty-graphics terminals ("auto", default), always "text", or force "image". */
     math?: "auto" | "text" | "image";
     /** Scroll the message area with terminal scroll regions (DECSTBM + SU/SD) and draw only exposed rows; default true. */
     scrollRegions?: boolean;
     /** Show the GPU and VRAM column of the status line's resources block; default false. */
     resourcesGpu?: boolean;
+}
+/** Messages the agent sends the owner with send_user_message (docs/owner-chat.md). */
+export interface OwnerMessagesConfig {
+    /**
+     * Run when a message is sent while the owner is away from every terminal:
+     * argv (no shell), the message on stdin, EXOCORTEX_CONVERSATION_ID,
+     * EXOCORTEX_CONVERSATION_TITLE and EXOCORTEX_ATTACHMENTS (newline-separated
+     * file paths) in its environment. Absent: messages only show in the chat.
+     */
+    push?: {
+        command: string[];
+        timeoutMs?: number;
+    };
+    /** No input at a focused terminal for this long counts as away; default 10 minutes. */
+    awayAfterMs?: number;
+    /** Turns other than the owner's are quiet and the tool is offered; default true. */
+    enabled?: boolean;
 }
 /** The app API (docs/app-api.md). */
 export interface AppApiConfig {
@@ -304,6 +337,8 @@ export interface ExocortexConfig {
     ping?: PingConfig;
     /** TUI display/privacy preferences. */
     tui?: TuiConfig;
+    /** Messages the agent sends the owner, and whether other turns are quiet. */
+    ownerMessages?: OwnerMessagesConfig;
     /** Legacy pre-/ping sound setting. Prefer ping.sound for new writes. */
     sound?: string | null;
     /** TUI open-on-enter commands for links and file paths. */

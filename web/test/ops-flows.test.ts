@@ -49,7 +49,7 @@ describe("completion notifications (§16)", () => {
       d.reply(cmd, loaded(c.convId, c.reqId.startsWith("notif-") ? { entries: [{ type: "user", text: "q" }, { type: "ai", blocks: [{ type: "text", text: "All tests pass.\nDetails…" }], metadata: null }] } : {}));
     });
     daemon.push({ type: "conversation_updated", summary: summary("c2", { title: "Other chat", streaming: true }) } as Event);
-    daemon.push({ type: "conversation_updated", summary: summary("c2", { title: "Other chat", streaming: false }) } as Event);
+    daemon.push({ type: "conversation_updated", summary: summary("c2", { title: "Other chat", streaming: false }), ownerTurnFinished: true } as Event);
     await until(() => calls(bridge, "notifications.post").length === 1);
     const post = calls(bridge, "notifications.post")[0]!;
     expect(post).toMatchObject({ title: "Other chat", body: "All tests pass.", threadId: "c2", data: { convId: "c2" } });
@@ -65,7 +65,7 @@ describe("completion notifications (§16)", () => {
     app.settings.update({ notifyOnComplete: true });
     const finish = (id: string, extra: Record<string, unknown> = {}, reason?: string) => {
       daemon.push({ type: "conversation_updated", summary: summary(id, { streaming: true, ...extra }) } as Event);
-      daemon.push({ type: "conversation_updated", summary: summary(id, { streaming: false, ...extra }), ...(reason ? { streamStopReason: reason } : {}) } as Event);
+      daemon.push({ type: "conversation_updated", summary: summary(id, { streaming: false, ...extra }), ownerTurnFinished: true, ...(reason ? { streamStopReason: reason } : {}) } as Event);
     };
     finish("c2", { notificationsMuted: true });
     finish("c2", {}, "user_abort");
@@ -81,6 +81,40 @@ describe("completion notifications (§16)", () => {
     await tick(60);
     expect(calls(bridge, "notifications.post").length).toBe(1);
   });
+
+  test("owner chat: quiet work never notifies; his reply and sent messages do, with their text", async () => {
+    const chat = { ownerChat: true as const, title: "Paramount" };
+    const { app, bridge, daemon } = await ready({ convs: [summary("c1"), summary("c3", chat)] });
+    app.settings.update({ notifyOnComplete: true });
+    daemon.on("load_conversation", (cmd, d) => {
+      const c = cmd as { convId: string; reqId: string };
+      d.reply(cmd, loaded(c.convId, c.reqId.startsWith("notif-") ? { entries: [
+        { type: "user", text: "when is the tutorial?" },
+        { type: "ai", blocks: [{ type: "text", text: "10am in BA 1130." }], metadata: { startedAt: 1, endedAt: 2, model: "m", tokens: 1, ownerReply: true } },
+        { type: "system", text: "Rent is due Friday.", metadata: { startedAt: 3, endedAt: 3, model: "m", tokens: 0, kind: "sent_message", sent: { route: "phone" } } },
+        { type: "user", text: "[chrono wake: x] sweep" },
+        { type: "ai", blocks: [{ type: "text", text: "Mail sweep: nothing." }], metadata: { startedAt: 4, endedAt: 5, model: "m", tokens: 1, ownerReply: false } },
+      ] } : {}));
+    });
+    // A quiet chain settling: nothing.
+    daemon.push({ type: "conversation_updated", summary: summary("c3", { ...chat, streaming: true }) } as Event);
+    daemon.push({ type: "conversation_updated", summary: summary("c3", { ...chat, streaming: false }) } as Event);
+    await tick(60);
+    expect(calls(bridge, "notifications.post").length).toBe(0);
+    // His reply, while a queued quiet turn carries the chain on: at once, with the reply's line.
+    daemon.push({ type: "conversation_updated", summary: summary("c3", { ...chat, streaming: true }), ownerReply: true } as Event);
+    await until(() => calls(bridge, "notifications.post").length === 1);
+    expect(calls(bridge, "notifications.post")[0]).toMatchObject({ title: "Paramount", body: "10am in BA 1130.", threadId: "c3" });
+    // The chain's end after it: no second ping in the chat view.
+    daemon.push({ type: "conversation_updated", summary: summary("c3", { ...chat, streaming: false }), ownerTurnFinished: true } as Event);
+    await tick(60);
+    expect(calls(bridge, "notifications.post").length).toBe(1);
+    // A sent message (past the 5 s throttle): its own text.
+    await tick(5100);
+    daemon.push({ type: "conversation_updated", summary: summary("c3", chat), ownerMessage: true } as Event);
+    await until(() => calls(bridge, "notifications.post").length === 2, 3000);
+    expect(calls(bridge, "notifications.post")[1]).toMatchObject({ body: "Rent is due Friday." });
+  }, 12000);
 
   test("taps open the chat as soon as it exists (cold launch + later sidebar)", async () => {
     const convs = [summary("c1"), summary("c2", { title: "Other chat" })];

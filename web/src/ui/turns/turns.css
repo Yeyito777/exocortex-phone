@@ -35,3 +35,6 @@
 .sheet-image img { width: 100%; height: 100%; object-fit: cover; display: block; }
 .sheet-image .att-remove { position: absolute; top: 3px; right: 3px; background: color-mix(in srgb, var(--app-background) 75%, transparent); }
 .rewind-confirm { flex-grow: 1.6; }
+/* The chat view: his message sent while a turn runs reads as sent (owner chat). */
+.row-user.delivered > .queued-hit { display: flex; justify-content: flex-end; max-width: 100%; text-align: left; }
+.row-user.delivered.removing > .queued-hit { opacity: 0.3; }

@@ -134,6 +134,7 @@ export function Composer({ draftId, convId }: { draftId: string; convId: string 
 
   const onText = (v: string) => {
     app.lastTypedAt = Date.now();
+    app.presence?.input();
     app.drafts.set(draftId, v);
     if (app.composer.error(draftId)) app.composer.setError(draftId, null);
     if (v.trim()) prewarm();
@@ -180,7 +181,8 @@ export function Composer({ draftId, convId }: { draftId: string; convId: string 
       return;
     }
     const nowStreaming = app.isStreaming(convId);
-    if (nowStreaming && !timing && !isCommand) {
+    // The chat view sends at once, as delivered (App.deliver: CHAT_SEND_TIMING); Messages and deeper ask.
+    if (nowStreaming && !timing && !isCommand && app.viewOf(convId) !== "chat") {
       const steer = app.generation.forConversation(convId!).provider !== "anthropic";
       openActionSheet({
         title: "Deliver message",

@@ -15,6 +15,10 @@ export {
   isAutomatedUserPrompt,
   ownerRelayedText,
   isInformationalNotice,
+  isOwnerPrompt,
+  ownerAwaitsReply,
+  SENT_MESSAGE_KIND,
+  SEND_USER_MESSAGE_TOOL,
 } from "./protocol/messages";
 export type {
   ModelInfo,
@@ -26,6 +30,8 @@ export type {
   GenerationThroughput,
   ConversationTaskSummary,
   UsageWindow,
+  OwnerReplyMark,
+  SentMessageInfo,
 } from "./protocol/messages";
 
 import type { Command, Event } from "./protocol/protocol";

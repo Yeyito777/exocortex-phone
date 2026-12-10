@@ -5,6 +5,7 @@
  * Tapping a result closes the sheet, scrolls to the message and pauses
  * following. "Load all & search" pages in the rest of the history first.
  */
+import { isFoldedView } from "../../state/view";
 import { useEffect, useMemo, useState } from "preact/hooks";
 import type { Block } from "../../daemon/types";
 import type { App } from "../../state/app";
@@ -16,7 +17,7 @@ import { transcriptControl } from "./control";
 import { isHiddenMsg } from "./messages";
 import { msgPlainText, roleLabel, type PlainTextEnv } from "./plaintext";
 import { disclosureSet, toggleExpanded } from "./expansion";
-import { notificationLabel, ownSubagentIds, planFold } from "./fold";
+import { notificationLabel, ownSubagentIds, planChat, planFold } from "./fold";
 import "./search.css";
 
 export const SEARCH_DEBOUNCE_MS = 180;
@@ -79,11 +80,14 @@ export function searchMessages(msgs: readonly Msg[], query: string, env: PlainTe
  * revealing it shows the match (TUI `/` does the same).
  */
 export function openFoldedHit(app: App, store: TranscriptStore, key: string, query: string): void {
-  if (app.settings.value.peek().showTurnWork) return;
+  const view = app.viewOf(store.convId);
+  if (!isFoldedView(view)) return;
   const s = store.current;
   const msgs = [...s.messages, ...s.tail];
   const msg = msgs.find((m) => m.key === key);
   if (!msg) return;
+  // A hit in quiet work the chat folds away: the Messages view shows it (then its fold opens as there).
+  if (view === "chat" && planChat(msgs, false, !s.window.hasOlder).hidden.has(key)) app.setView("messages");
   const settings = app.settings.value.peek();
   // A top-level conversation's own subagents' messages fold like notifications (Transcript).
   const subagents = ownSubagentIds(store.convId, app.sidebar.conversations.peek());

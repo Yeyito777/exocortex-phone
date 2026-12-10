@@ -10,6 +10,8 @@ import { openReader } from "../reader";
 import { isHiddenMsg } from "./messages";
 import { exportTranscript } from "./plaintext";
 import { lazy, openLazy } from "../lazy";
+import { openActionSheet } from "../overlay/overlay";
+import { offersChat, VIEW_LABELS, VIEWS } from "../../state/view";
 
 const findInChat = lazy(() => import("./search"));
 
@@ -34,12 +36,35 @@ export function transcriptMenuActions(app: App, convId: string): SheetAction[] {
         }, 250);
       },
     }] : []),
-    {
-      label: app.settings.value.peek().showTurnWork ? "Fold finished work" : "Show all work",
-      detail: app.settings.value.peek().showTurnWork ? "Replies only; tap a row to open one" : "Every tool call and notification",
-      icon: <IconChecklist />,
-      run: () => app.settings.update({ showTurnWork: !app.settings.value.peek().showTurnWork }),
-    },
+    viewMenuAction(app, convId),
     { label: "Copy conversation link", detail: "exocortex://conversation/…", icon: <IconCopy />, disabled: draft, run: () => app.copy(`exocortex://conversation/${convId}`) },
   ];
+}
+
+/**
+ * The transcript's view (state/view.ts; the TUI's Ctrl+O, Ctrl+I and
+ * Ctrl+Shift+I): Chat, Messages, Work, Detail. Chat only where the daemon
+ * gives the conversation one.
+ */
+export function viewMenuAction(app: App, convId: string): SheetAction {
+  const current = app.viewOf(convId);
+  return {
+    label: `View: ${VIEW_LABELS[current].label}`,
+    detail: VIEW_LABELS[current].detail,
+    icon: <IconChecklist />,
+    run: () => openViewSheet(app, convId),
+  };
+}
+
+export function openViewSheet(app: App, convId: string): void {
+  const current = app.viewOf(convId);
+  const chat = offersChat(app.sidebar.conversations.peek().get(convId));
+  openActionSheet({
+    title: "View",
+    actions: VIEWS.filter((v) => v !== "chat" || chat).map((v) => ({
+      label: `${VIEW_LABELS[v].label}${v === current ? "  ✓" : ""}`,
+      detail: VIEW_LABELS[v].detail,
+      run: () => { app.haptic("selection"); app.setView(v); },
+    })),
+  });
 }

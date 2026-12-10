@@ -48,7 +48,12 @@ export function openQueuedActions(app: App, q: QueuedMessageInfo): void {
   });
 }
 
-export function QueuedRow({ q }: { q: QueuedMessageInfo }) {
+/**
+ * `delivered`: the chat view shows his message sent while a turn runs as
+ * sent (Exocortex owner chat): a plain bubble, no timing, no spinner. A tap
+ * still offers the queue's actions until the daemon delivers it.
+ */
+export function QueuedRow({ q, delivered = false }: { q: QueuedMessageInfo; delivered?: boolean }) {
   const app = useApp();
   const optimistic = app.queueOps.isOptimistic(q.id);
   const removing = app.queueOps.removing.value.has(q.id);
@@ -61,6 +66,20 @@ export function QueuedRow({ q }: { q: QueuedMessageInfo }) {
   const why = automated
     ? notificationBubble(q.text, q.automation, AUTOMATION_LABELS[q.automation!.kind] ?? q.automation!.kind, (id) => app.sidebar.conversations.value.get(id)?.title?.split("\n")[0]).label
     : null;
+  if (delivered) {
+    return (
+      <div class={`row-user delivered${removing ? " removing" : ""}`} data-key={`q:${q.id}`}>
+        <button class="queued-hit" aria-label="Your message" onClick={() => openQueuedActions(app, q)} onContextMenu={onLong}>
+          <div class="bubble">
+            {text && <div class="bubble-text">{text}</div>}
+            {files.length > 0 && <div class="bubble-files meta">{files.map((f) => <span>📎 {f.name}</span>)}</div>}
+          </div>
+        </button>
+        {q.images?.length ? <ImageStrip images={q.images} convId={q.convId} square /> : null}
+        {(removing || error) && <div class={`queued-label meta${error ? " error-text" : ""}`}>{removing ? "Removing…" : error}</div>}
+      </div>
+    );
+  }
   return (
     <div class={`row-user queued${automated ? " automated" : ""}${removing ? " removing" : ""}`} data-key={`q:${q.id}`}>
       <button class="queued-hit" aria-label={automated ? `Queued automated message, ${why!.replace(/^⚙ /, "")}: actions` : "Queued message actions"} onClick={() => openQueuedActions(app, q)} onContextMenu={onLong}>

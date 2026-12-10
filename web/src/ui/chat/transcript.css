@@ -389,3 +389,10 @@
 .jump-latest.shown { opacity: 1; transform: none; pointer-events: auto; }
 .jump-latest:active { transform: scale(0.92); }
 .jump-latest svg { width: 20px; height: 20px; }
+
+/* ── owner chat (Exocortex docs/owner-chat.md) ────────── */
+.chat-working { pointer-events: none; }
+.chat-working .turn-fold-label { letter-spacing: 0.04em; }
+.meta-line.sent-line, .meta-line.chat-meta { letter-spacing: 0.04em; }
+.row-user.failed-send .bubble { opacity: 0.86; }
+.row-user.failed-send .automation-label { font-style: normal; color: var(--error); }

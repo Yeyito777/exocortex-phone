@@ -1,17 +1,28 @@
 /**
  * Completion notifications, tap routing, badge and background grace (§16).
  *
- * A notification fires for ANY conversation whose summary goes from
- * streaming to not streaming with no stop reason and no pending work
- * (tui/src/ping.ts + main.ts), unless muted, unless that chat is on screen
- * with the app active, and at most once per conversation per 5 s. Title is
- * the conversation title, body the first line of the final response,
+ * Notifications follow the TUI's pings (tui/src/ping.ts + main.ts, Exocortex
+ * docs/owner-chat.md): only messages to the owner, never quiet work.
+ *
+ * - A message the agent sent him (`conversation_updated.ownerMessage`) in
+ *   every view; the body is that message.
+ * - In the chat view (the conversation has `ownerChat`, and Messages and Work
+ *   are off): a turn ending as his reply (`conversation_updated.ownerReply`,
+ *   sent even while queued quiet turns carry the chain on); the body is that
+ *   reply.
+ * - Elsewhere: the daemon's "chain he is waiting on settled" transition
+ *   (streaming → not streaming, `ownerTurnFinished`, no stop reason, nothing
+ *   queued); the body is the final response.
+ *
+ * Never for a muted conversation, the chat on screen with the app active, or
+ * more than once per conversation per 5 s. Title is the conversation title,
  * threadId + data carry the convId.
  */
 import { effect, signal } from "@preact/signals";
 import type { NotificationAuthorization } from "../../bridge/types";
-import type { ConversationLoadedEvent, ConversationSummary, ConversationUpdatedEvent, DisplayEntry, Event } from "../../daemon/types";
+import { SENT_MESSAGE_KIND, type ConversationLoadedEvent, type ConversationSummary, type ConversationUpdatedEvent, type DisplayEntry, type Event } from "../../daemon/types";
 import type { App } from "../app";
+import type { AssistantMsg } from "../transcript/model";
 
 export const THROTTLE_MS = 5_000;
 export const DENIED_MESSAGE = "Notifications are disabled in iPhone Settings.";
@@ -26,6 +37,8 @@ export interface CompletionInput {
   next: ConversationSummary;
   streamStopReason?: unknown;
   queued: number;
+  /** The daemon's mark that the settled chain is one the owner started or joined. */
+  ownerTurnFinished?: boolean;
 }
 
 /** Whether a sleeping Chrono turn still owns model work (taskvisibility.ts hasInProgressModelWork). */
@@ -35,8 +48,42 @@ function inProgress(c: Pick<ConversationSummary, "streaming" | "tasks">): boolea
 }
 
 /** The daemon's "whole turn chain settled" transition (shouldPingForStreamCompletion). */
-export function isCompletion({ prev, next, streamStopReason, queued }: CompletionInput): boolean {
-  return streamStopReason === undefined && !!prev?.streaming && !next.streaming && !inProgress(next) && queued === 0;
+export function isCompletion({ prev, next, streamStopReason, queued, ownerTurnFinished }: CompletionInput): boolean {
+  return ownerTurnFinished === true && streamStopReason === undefined && !!prev?.streaming && !next.streaming && !inProgress(next) && queued === 0;
+}
+
+/** What an update pings for (null: nothing): a sent message, his reply (chat view), or a settled chain he waits on. */
+export type PingKind = "sent" | "reply" | "finished";
+
+export function pingFor(e: Pick<ConversationUpdatedEvent, "summary" | "streamStopReason" | "ownerTurnFinished" | "ownerMessage" | "ownerReply">, prev: ConversationSummary | undefined, queued: number, chatView: boolean): PingKind | null {
+  if (e.ownerMessage === true) return "sent";
+  const chatPings = e.summary.ownerChat === true && chatView;
+  if (chatPings) return e.ownerReply === true ? "reply" : null;
+  return isCompletion({ prev, next: e.summary, streamStopReason: e.streamStopReason, queued, ownerTurnFinished: e.ownerTurnFinished === true }) ? "finished" : null;
+}
+
+/** The newest message the agent sent the owner, in display entries. */
+export function lastSentText(entries: readonly DisplayEntry[]): string | null {
+  for (let i = entries.length - 1; i >= 0; i--) {
+    const e = entries[i]!;
+    if (e.type === "system" && e.metadata?.kind === SENT_MESSAGE_KIND) return e.text;
+  }
+  return null;
+}
+
+/** The newest reply to the owner (the turn stamped ownerReply), in display entries. */
+export function lastReplyText(entries: readonly DisplayEntry[]): string | null {
+  for (let i = entries.length - 1; i >= 0; i--) {
+    const e = entries[i]!;
+    if (e.type !== "ai" || e.metadata?.ownerReply !== true) continue;
+    // The stamped entry closes the turn; its text, else the turn's earlier parts'.
+    for (let j = i; j >= 0 && entries[j]!.type !== "user"; j--) {
+      const t = lastAssistantText([entries[j]!]);
+      if (t) return t;
+    }
+    return null;
+  }
+  return null;
 }
 
 /** First non-empty line of the last assistant text, trimmed to the banner size. */
@@ -215,7 +262,10 @@ export class CompletionNotifier {
     const { app } = this;
     const next = e.summary;
     const queued = app.sidebar.queueByConv.value.get(next.id)?.length ?? 0;
-    if (!isCompletion({ prev, next, streamStopReason: e.streamStopReason, queued })) return;
+    // The chat view's rule (TUI chatPingsFor): Messages and Work keep the chain-end ping.
+    const settings = app.settings.value.peek();
+    const kind = pingFor(e, prev, queued, !settings.showAllMessages && !settings.showTurnWork);
+    if (!kind) return;
     if (!this.enabled || next.notificationsMuted) return;
     const onScreen = app.appState.value === "active" && app.ui.page.value === "chat" && app.ui.openConvId.value === next.id;
     if (onScreen) return;
@@ -224,11 +274,11 @@ export class CompletionNotifier {
     if (last !== undefined && now - last <= THROTTLE_MS) return;
     this.recent.set(next.id, now);
     if (this.recent.size > 100) for (const [k, t] of this.recent) if (now - t > 60_000) this.recent.delete(k);
-    void this.post(next, now);
+    void this.post(next, now, kind);
   }
 
-  private async post(summary: ConversationSummary, at: number): Promise<void> {
-    const body = (await this.snippet(summary.id)) ?? "Response finished";
+  private async post(summary: ConversationSummary, at: number, kind: PingKind): Promise<void> {
+    const body = (await this.snippet(summary.id, kind)) ?? (kind === "sent" ? "New message" : "Response finished");
     this.app.bridge.send("notifications.post", {
       id: `done-${summary.id}-${at}`,
       title: notificationTitle(summary.title),
@@ -239,12 +289,30 @@ export class CompletionNotifier {
     this.posted.value += 1;
   }
 
-  /** The final response's first line: from the local transcript, else a 1-turn read. */
-  private async snippet(convId: string): Promise<string | null> {
+  /**
+   * The first line of what it pings for: the sent message, his reply, or the
+   * final response; from the local transcript, else a short read.
+   */
+  private async snippet(convId: string, kind: PingKind = "finished"): Promise<string | null> {
     const { app } = this;
     const store = app.transcripts.peek(convId);
     const s = store?.current;
-    if (s?.loaded && !s.pending) {
+    if (kind !== "finished") {
+      // A subscribed chat already has it (the system_message / message_complete come first).
+      const all = s?.loaded ? [...s.messages, ...s.tail] : [];
+      for (let i = all.length - 1; i >= 0; i--) {
+        const m = all[i]!;
+        if (kind === "sent" && m.kind === "system" && m.metadata?.kind === SENT_MESSAGE_KIND) return snippetFromText(m.text);
+        if (kind === "reply" && m.kind === "assistant" && m.metadata?.ownerReply === true) {
+          for (let j = i; j >= 0 && all[j]!.kind === "assistant"; j--) {
+            const t = snippetFromText(lastAssistantText([{ type: "ai", blocks: (all[j] as AssistantMsg).blocks, metadata: null }]));
+            if (t) return t;
+          }
+          break;
+        }
+      }
+    }
+    if (kind === "finished" && s?.loaded && !s.pending) {
       for (let i = s.messages.length - 1; i >= 0; i--) {
         const m = s.messages[i]!;
         if (m.kind === "user") break;
@@ -258,9 +326,11 @@ export class CompletionNotifier {
     const reqId = `${SNIPPET_REQ_PREFIX}${app.client.newReqId("load")}`;
     try {
       const e = await app.client.request<ConversationLoadedEvent>(
-        { type: "load_conversation", reqId, convId, requestedAt: Date.now(), turns: 1 },
+        { type: "load_conversation", reqId, convId, requestedAt: Date.now(), turns: kind === "finished" ? 1 : 3 },
         { timeoutMs: SNIPPET_TIMEOUT_MS, accept: (ev) => ev.type === "conversation_loaded" },
       );
+      if (kind === "sent") return snippetFromText(lastSentText(e.entries));
+      if (kind === "reply") return snippetFromText(lastReplyText(e.entries));
       return snippetFromText(lastAssistantText(e.entries, e.pendingAI));
     } catch {
       return null;

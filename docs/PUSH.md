@@ -18,6 +18,13 @@ What exists already:
   `conversation_updated` streaming → idle transition with no
   `streamStopReason`, no queued work and `notificationsMuted` unset (the same
   rule the phone and the TUI use).
+- Owner chats (Dec 2026, PAR-416/417): the phone's local pings follow the
+  TUI's rule, so a relay should too: `conversation_updated.ownerReply`
+  (a turn answered him) and `ownerMessage` (a sent message) for owner chats,
+  `ownerTurnFinished: true` for a true finish elsewhere. The daemon already
+  pushes sent messages to Discord unless a client reports `client_presence`
+  `focused: true`; the phone does so only in the foreground with
+  notifications on.
 
 ## Design
 

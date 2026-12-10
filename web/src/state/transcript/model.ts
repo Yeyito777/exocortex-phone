@@ -53,6 +53,8 @@ export interface SystemMsg extends MsgBase {
   metadata?: MessageMetadata | null;
   /** Locally generated notice (retry/compaction); replaced by canonical history. */
   local?: boolean;
+  /** A sent message waiting (in the live tail) for the result of the call that sent it. */
+  afterCall?: string;
 }
 
 export interface InstructionsMsg extends MsgBase {

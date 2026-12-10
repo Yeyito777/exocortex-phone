@@ -29,7 +29,18 @@ export function isProviderId(value: unknown): value is ProviderId {
  * to their system prompt and offers them only its host tools over MCP.
  */
 export function runsOwnAgentLoop(provider: ProviderId | null | undefined): boolean {
-  return provider === "anthropic" || provider === "gemini";
+  return provider === "anthropic" || provider === "gemini" || (provider === "openai" && openAIRunsOwnAgentLoop());
+}
+
+let openAIRunsOwnAgentLoop: () => boolean = () => false;
+
+/**
+ * Whether OpenAI turns run in an agent CLI (the Codex harness,
+ * `providers.openai.harness`). The daemon installs the check; elsewhere
+ * OpenAI runs Exocortex's own loop.
+ */
+export function setOpenAIRunsOwnAgentLoop(check: () => boolean): void {
+  openAIRunsOwnAgentLoop = check;
 }
 
 /** Provider-scoped model identifier. */
@@ -93,7 +104,7 @@ export const DEFAULT_PROVIDER_ORDER: readonly ProviderId[] = PROVIDER_IDS;
 
 /** Preferred default model per provider when the app needs a fallback selection. */
 export const DEFAULT_MODEL_BY_PROVIDER = {
-  openai: "gpt-6-astra",
+  openai: "gpt-6.2-astra",
   anthropic: "claude-opus-5-5",
   gemini: "gemini-4-neon",
   deepseek: "deepseek-v4-pro",
@@ -109,7 +120,7 @@ export const DEFAULT_EFFORT: EffortLevel = "high";
 /** Default effort fallback when the app only knows the provider/model ids. */
 export function defaultEffortForModelId(providerId: ProviderId, model: ModelId): EffortLevel {
   if (providerId === "openrouter") return model.startsWith("nousresearch/hermes-4-") ? "high" : "none";
-  if (providerId === "openai" && (model === "gpt-6-astra" || model === "gpt-6.1-sol")) return "low";
+  if (providerId === "openai" && (model === "gpt-6-astra" || model === "gpt-6.1-sol" || model === "gpt-6.1-terra" || /^gpt-6\.2-/.test(model))) return "low";
   if (providerId === "openai" && (model === "gpt-6-sol" || model === "gpt-6-sol-daybreak" || model === "gpt-6-luna")) return "medium";
   if (providerId === "openai" && (/^gpt-5\.6-/.test(model) || /^gpt-5\.5(?:-|$)/.test(model))) return "medium";
   return DEFAULT_EFFORT;
@@ -144,6 +155,9 @@ export const MAX_CONTEXT: Record<string, number> = {
   // These OpenAI models run through the ChatGPT Codex backend. Their public
   // API and configurable maximum context windows differ and should be modeled
   // separately if Exocortex adds those modes.
+  "gpt-6.2-astra": 272_000,
+  "gpt-6.2-sol": 500_000,
+  "gpt-6.1-terra": 500_000,
   "gpt-6-astra": 272_000,
   // Conservative Codex defaults; live model metadata takes precedence.
   "gpt-6-sol": 272_000,
@@ -316,7 +330,31 @@ export const PROVIDER_NOTICE_KIND = "provider_notice";
 export const CLIENT_HOST_NOTICE_KIND = "client_host";
 export const REMOTE_HOST_NOTICE_KIND = "remote_host";
 export const GOAL_NOTICE_KIND = "conversation_goal";
-export const MODEL_ONLY_NOTICE_KINDS: readonly string[] = [CLIENT_HOST_NOTICE_KIND, REMOTE_HOST_NOTICE_KIND, GOAL_NOTICE_KIND];
+/**
+ * A message the agent sent the owner with send_user_message: a display-only
+ * system entry whose text is the message. Every view shows it as the agent's
+ * message; it is never sent to the model (the model sees its own tool call).
+ */
+export const SENT_MESSAGE_KIND = "sent_message";
+/** The tool that sends one. */
+export const SEND_USER_MESSAGE_TOOL = "send_user_message";
+
+/** Where a sent message went: shown in the chat while the owner is at a terminal, or also pushed to his phone. */
+export type SentMessageRoute = "terminal" | "phone" | "chat";
+
+export interface SentMessageInfo {
+  route: SentMessageRoute;
+  /** Files sent with it (stored like attach's). */
+  images?: ImageRef[];
+}
+
+export function isSentMessageEntry(msg: { role: string; metadata?: Pick<MessageMetadata, "kind"> | null }): boolean {
+  return msg.role === "system" && msg.metadata?.kind === SENT_MESSAGE_KIND;
+}
+
+/** Tells a subagent moved with exo reparent who its parent is now. */
+export const SUBAGENT_PARENT_NOTICE_KIND = "subagent_parent";
+export const MODEL_ONLY_NOTICE_KINDS: readonly string[] = [CLIENT_HOST_NOTICE_KIND, REMOTE_HOST_NOTICE_KIND, GOAL_NOTICE_KIND, SUBAGENT_PARENT_NOTICE_KIND];
 /**
  * The other agents working in a conversation's folder (daemon/src/folder-agents.ts),
  * told to the model before a turn-starting message. Clients fold it away like an
@@ -491,6 +529,41 @@ export function ownerRelayedText(text: string, metadata: Pick<MessageMetadata, "
   return readableRelayBody(lines.join("\n"));
 }
 
+/**
+ * Whether a prompt carries the owner's own words: typed by him, or his
+ * Discord/WhatsApp message relayed by a notification. Everything else (a
+ * wake, a notification, a subagent's report, another conversation's message,
+ * a goal continuation or restart prompt) is automated.
+ */
+export function isOwnerPrompt(text: string, metadata: Pick<MessageMetadata, "automation"> | null | undefined): boolean {
+  return !isAutomatedUserPrompt(text, metadata) || ownerRelayedText(text, metadata) !== null;
+}
+
+/** How the owner-reply scan reads one transcript entry. */
+export type OwnerReplyMark = "owner" | "stamped" | null;
+
+/**
+ * Whether the owner's latest message still waits for a turn to answer it:
+ * scanning back from `end`, an owner message ("owner") comes before any turn
+ * already stamped with ownerReply ("stamped"). Unstamped turns (interrupted,
+ * suspended, older history) don't answer him, so a replay or the next clean
+ * finish does. Reaching the start of `messages` answers `startsTranscript`
+ * false: only a window cut from a longer transcript may hide his message.
+ */
+export function ownerAwaitsReply<T>(
+  messages: readonly T[],
+  end: number,
+  mark: (message: T) => OwnerReplyMark,
+  startsTranscript: boolean,
+): boolean {
+  for (let index = Math.min(end, messages.length) - 1; index >= 0; index--) {
+    const found = mark(messages[index]!);
+    if (found === "owner") return true;
+    if (found === "stamped") return false;
+  }
+  return !startsTranscript;
+}
+
 const AUDIO_ATTACHMENT = /(?:^voice-message|\.(?:ogg|oga|opus|m4a|mp3|wav|aac))$/i;
 
 /**
@@ -567,6 +640,17 @@ export interface MessageMetadata {
   folderAgents?: FolderAgentRef[];
   /** Set when the turn ran on API credits instead of a Claude subscription. */
   billing?: MessageBilling;
+  /**
+   * On a turn's final assistant message in a top-level conversation (owner
+   * chat, DESIGN in docs/owner-chat.md): true when the turn answered the
+   * owner's message, false when nothing of the owner's was waiting (a quiet
+   * turn: its final response is a work-log entry). Absent on history from
+   * before, on interrupted or suspended turns, and in subagent and app
+   * conversations: those read as before.
+   */
+  ownerReply?: boolean;
+  /** On a sent_message entry: how it reached the owner. */
+  sent?: SentMessageInfo;
 }
 
 export type MessageBilling = "api-credits";
@@ -613,6 +697,10 @@ export function combineMessageMetadata(
     // example tool-round salvage on abort), so their token counts are already
     // cumulative. Distinct starts are separate continuation turns and should add.
     tokens: sameAssistantTurn ? Math.max(current.tokens, next.tokens) : current.tokens + next.tokens,
+    // A fragment that answered the owner keeps the whole entry a reply.
+    ...(current.ownerReply === true || next.ownerReply === true
+      ? { ownerReply: true }
+      : next.ownerReply === undefined && current.ownerReply !== undefined ? { ownerReply: current.ownerReply } : {}),
   };
 }
 
@@ -839,6 +927,13 @@ export interface ConversationSummary {
    * from its subagents like notifications.
    */
   parentConversationId?: string;
+  /**
+   * The daemon splits this conversation's turns into replies to the owner and
+   * quiet work (MessageMetadata.ownerReply) and offers send_user_message:
+   * clients may show it as a chat. Absent for subagents, apps and daemons
+   * without owner chat.
+   */
+  ownerChat?: true;
   /** Ephemeral number of child subagent turns currently running for this conversation. */
   subagentCount?: number;
   /** Ephemeral number of detached background tool processes currently running for this conversation. */
@@ -956,10 +1051,15 @@ export const EXO_INLINE_TEXT_MAX = 100;
  * clients to show as the call's body.
  */
 export function exoCallDetail(input: Record<string, unknown>): string {
-  const action = (["subagent", "message", "status", "restart"] as const).find(key => input[key] !== undefined) ?? "abort";
+  const action = (["subagent", "message", "status", "restart", "reparent"] as const).find(key => input[key] !== undefined) ?? "abort";
   const str = (value: unknown) => typeof value === "string" ? value : "";
   let header: string = action;
   let text = str(input[action]);
+  if (action === "reparent") {
+    const reparent = input.reparent as { conversations?: unknown; parent?: unknown } | undefined;
+    const moved = Array.isArray(reparent?.conversations) ? reparent.conversations.map(str).filter(Boolean) : [];
+    return `reparent: ${moved.join(", ")} → ${str(reparent?.parent)}`;
+  }
   if (action === "message") {
     const message = input.message as { conversation?: unknown; text?: unknown } | undefined;
     header = `message: ${str(message?.conversation)}`;

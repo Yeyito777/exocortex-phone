@@ -21,7 +21,7 @@ import type {
   MessageMetadata,
   ImageAttachment,
 } from "../../daemon/types";
-import { CONTEXT_COMPACTION_FINISHED_KIND } from "../../daemon/types";
+import { CONTEXT_COMPACTION_FINISHED_KIND, SENT_MESSAGE_KIND, SEND_USER_MESSAGE_TOOL } from "../../daemon/types";
 import {
   assignKeys,
   emptyTranscript,
@@ -155,8 +155,8 @@ export function reduceTranscript(state: TranscriptState, input: TranscriptInput)
         }],
       }));
 
-    case "tool_result":
-      return withPending(state, (p) => ({
+    case "tool_result": {
+      const s = withPending(state, (p) => ({
         ...p,
         hydrated: false,
         blocks: [...p.blocks, {
@@ -164,6 +164,13 @@ export function reduceTranscript(state: TranscriptState, input: TranscriptInput)
           ...(input.images?.length ? { images: input.images } : {}),
         }],
       }));
+      // A message the agent sent the owner goes right after the result of the call that sent it (daemon afterToolResult).
+      const sent = s.tail.findIndex((m) => m.kind === "system" && m.afterCall === input.toolCallId);
+      if (sent < 0) return s;
+      const committed = commitPendingSegment(s);
+      const { afterCall: _a, ...msg } = s.tail[sent] as SystemMsg;
+      return { ...committed, messages: [...committed.messages, msg], tail: s.tail.filter((_, i) => i !== sent) };
+    }
 
     case "tokens_update":
       return withPending(state, (p) => ({
@@ -183,6 +190,8 @@ export function reduceTranscript(state: TranscriptState, input: TranscriptInput)
         endedAt: input.endedAt,
         tokens: input.tokens,
         ...(input.generationThroughput ? { generationThroughput: input.generationThroughput } : {}),
+        // Whether the turn answered the owner (owner chat): the chat view folds quiet turns away.
+        ...(input.ownerReply !== undefined ? { ownerReply: input.ownerReply } : {}),
       };
       const messages = hasVisibleBlocks(blocks) ? [...state.messages, { kind: "assistant", key: historyKey(state.messages, p), blocks, metadata } as AssistantMsg] : state.messages;
       return finishStream({ ...state, messages });
@@ -239,6 +248,7 @@ export function reduceTranscript(state: TranscriptState, input: TranscriptInput)
     case "system_message": {
       // For programs only (route moves the usage block shows); the TUI skips them too.
       if (input.hidden) return state;
+      if (input.metadata?.kind === SENT_MESSAGE_KIND) return onSentMessage(state, input.text, input.metadata, input.color);
       const terminal = input.color === "error" || input.text.startsWith("✗");
       const notice: SystemMsg = { kind: "system", key: `n:${input.streamSeq ?? ""}:${hash(input.text)}`, text: input.text, local: true };
       if (input.color) notice.color = input.color;
@@ -380,10 +390,37 @@ function withPending(state: TranscriptState, f: (p: PendingAI) => PendingAI): Tr
   return state.pending ? { ...state, pending: f(state.pending) } : state;
 }
 
+/**
+ * A message the agent sent the owner (send_user_message): a system entry keyed
+ * like its history entry (`s:<startedAt>`), so the canonical copy never
+ * remounts it. It arrives while its call runs: it waits in the tail (above the
+ * live row) until that call's result, then goes right after it, where history
+ * puts it; with no call running it goes in at once.
+ */
+function onSentMessage(state: TranscriptState, text: string, metadata: MessageMetadata, color: string | undefined): TranscriptState {
+  const key = identityBase("system", metadata.startedAt, undefined);
+  if (state.messages.some((m) => m.key === key) || state.tail.some((m) => m.key === key)) return state;
+  const msg: SystemMsg = { kind: "system", key, text, metadata };
+  if (color) msg.color = color;
+  const p = state.pending;
+  if (p && hasVisibleBlocks(p.blocks)) {
+    const answered = new Set(p.blocks.flatMap((b) => (b.type === "tool_result" ? [b.toolCallId] : [])));
+    const call = [...p.blocks].reverse().find((b) => b.type === "tool_call" && b.toolName === SEND_USER_MESSAGE_TOOL && !answered.has(b.toolCallId));
+    if (call?.type === "tool_call") return { ...state, tail: [...state.tail, { ...msg, afterCall: call.toolCallId }] };
+  }
+  const s = commitPendingSegment(state);
+  return { ...s, messages: [...s.messages, msg] };
+}
+
 function finishStream(state: TranscriptState): TranscriptState {
+  const tail = state.tail.some((m) => m.kind === "system" && m.afterCall) ? state.tail.map((m) => {
+    if (m.kind !== "system" || !m.afterCall) return m;
+    const { afterCall: _a, ...rest } = m;
+    return rest;
+  }) : state.tail;
   return {
     ...state,
-    messages: state.tail.length ? [...state.messages, ...state.tail] : state.messages,
+    messages: tail.length ? [...state.messages, ...tail] : state.messages,
     tail: [],
     pending: null,
     retry: null,
@@ -488,7 +525,7 @@ function sameMsg(a: Msg, b: Msg): boolean {
   switch (a.kind) {
     case "assistant": {
       const bb = b as AssistantMsg;
-      return a.metadata?.endedAt === bb.metadata?.endedAt && a.metadata?.tokens === bb.metadata?.tokens && blocksSame(a.blocks, bb.blocks);
+      return a.metadata?.endedAt === bb.metadata?.endedAt && a.metadata?.tokens === bb.metadata?.tokens && a.metadata?.ownerReply === bb.metadata?.ownerReply && blocksSame(a.blocks, bb.blocks);
     }
     case "user": {
       const bu = b as UserMsg;
@@ -496,7 +533,8 @@ function sameMsg(a: Msg, b: Msg): boolean {
         && (a.contextCheckpoint?.editable ?? true) === (bu.contextCheckpoint?.editable ?? true);
     }
     case "system":
-      return a.text === (b as SystemMsg).text && a.color === (b as SystemMsg).color;
+      return a.text === (b as SystemMsg).text && a.color === (b as SystemMsg).color
+        && a.metadata?.kind === (b as SystemMsg).metadata?.kind && a.metadata?.sent?.route === (b as SystemMsg).metadata?.sent?.route;
     case "instructions":
       return a.text === (b as typeof a).text;
   }

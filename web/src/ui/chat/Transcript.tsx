@@ -36,6 +36,8 @@ import { registerTranscriptControl } from "./control";
 import { openFileLink } from "./filelinks";
 import { closeFoldsOnShowAll, disclosureSet, loadDisclosures } from "./expansion";
 import { notificationLabel, ownSubagentIds, planFold, sameFold, sameGutter, sameRun, type GutterEntry, type AssistantFold, type LiveFold, type MergedFold, type OwnSubagent, type RunFold } from "./fold";
+import { isFoldedView } from "../../state/view";
+import { FailedSendRow } from "./sent";
 import { textScale } from "../a11y/textsize";
 import "./transcript.css";
 
@@ -85,9 +87,11 @@ interface Row {
   gutter: GutterEntry | null;
   /** A user message's notification label, or null for a prompt. */
   note: string | null;
+  /** The chat view folds it away: quiet work (planChat). */
+  chatHidden: boolean;
 }
 
-function buildRows(messages: readonly Msg[], tail: readonly Msg[], pendingFollows: boolean, folds: ReadonlyMap<string, AssistantFold> | null, runs: ReadonlyMap<string, RunFold>, merged: ReadonlyMap<string, MergedFold>, gutter: ReadonlyMap<string, GutterEntry>, isOpen: (key: string) => boolean, ownSubagent: OwnSubagent | undefined): Row[] {
+function buildRows(messages: readonly Msg[], tail: readonly Msg[], pendingFollows: boolean, folds: ReadonlyMap<string, AssistantFold> | null, runs: ReadonlyMap<string, RunFold>, merged: ReadonlyMap<string, MergedFold>, gutter: ReadonlyMap<string, GutterEntry>, isOpen: (key: string) => boolean, ownSubagent: OwnSubagent | undefined, chatHidden: ReadonlySet<string>): Row[] {
   const all = tail.length ? [...messages, ...tail] : messages;
   const metas = footerMetadata(all, pendingFollows && !tail.length);
   // Folded work that shows nothing (a turn a notice split, its first part all folded) leaves no lone footer.
@@ -111,6 +115,7 @@ function buildRows(messages: readonly Msg[], tail: readonly Msg[], pendingFollow
       merged: merged.get(msg.key) ?? null,
       gutter: gutter.get(msg.key) ?? null,
       note,
+      chatHidden: chatHidden.has(msg.key),
     };
   });
 }
@@ -161,8 +166,15 @@ function useStableMerged(next: MergedMap | null): MergedMap {
  */
 function ownQueued(q: QueuedMessageInfo, ownSubagent: OwnSubagent | undefined): boolean {
   if (q.automation?.kind === "exo_send") return !(q.automation.sourceId && ownSubagent?.(q.automation.sourceId));
+  return ownerWords(q);
+}
+
+/** His own words, typed or relayed: all the chat view shows of the queue, as sent. */
+function ownerWords(q: QueuedMessageInfo): boolean {
   return !q.automation || ownerRelayedText(q.text, { automation: q.automation }) !== null;
 }
+
+const NO_HIDDEN: ReadonlySet<string> = new Set();
 
 /** A run of background turns hides every member but its row while closed. */
 function runHidden(run: RunFold | null): boolean {
@@ -277,9 +289,12 @@ export function Transcript({ store }: { store: TranscriptStore }) {
   const scale = textScale(app.settings.value.value.textSize);
 
   const messages = state.messages;
-  // Folding (TUI turn collapse): "Show all work" off folds finished turns and notifications.
-  // Turned on, it waits folded for the work its folded pages left out (App.showWork).
-  const collapse = !app.settings.value.value.showTurnWork || store.unfolding.value;
+  // The view (state/view.ts): Chat and Messages fold finished turns and notifications; Chat also
+  // folds quiet work away. Work and Detail wait folded for the work folded pages left out (App.showWork).
+  const view = app.viewOf(store.convId);
+  const chat = view === "chat";
+  const collapse = isFoldedView(view) || store.unfolding.value;
+  const startsTranscript = !state.window.hasOlder;
   const foldStyle = app.settings.value.value.foldStyle ?? "gutter";
   const foldMarks = app.settings.value.value.foldMarks !== false;
   const toggled = disclosureSet(store.convId).value;
@@ -297,18 +312,22 @@ export function Transcript({ store }: { store: TranscriptStore }) {
   }, [subagentList]);
   const plan = useMemo(
     // Notices that came in mid-stream (the tail) belong to the live turn: it stays planned as live.
-    () => (collapse ? planFold(state.tail.length ? [...messages, ...state.tail] : messages, pending ? pending.blocks : null, isOpen, foldStyle, foldMarks, pending && (pending !== cachedLive || state.cachedRun) ? pending.metadata.startedAt : undefined, ownSubagent) : null),
-    [collapse, messages, state.tail, pending?.blocks, pending?.metadata.startedAt, toggled, foldStyle, foldMarks, ownSubagent, state.cachedRun],
+    () => (collapse ? planFold(state.tail.length ? [...messages, ...state.tail] : messages, pending ? pending.blocks : null, isOpen, foldStyle, foldMarks, pending && (pending !== cachedLive || state.cachedRun) ? pending.metadata.startedAt : undefined, ownSubagent, chat ? { startsTranscript } : undefined) : null),
+    [collapse, chat, startsTranscript, messages, state.tail, pending?.blocks, pending?.metadata.startedAt, toggled, foldStyle, foldMarks, ownSubagent, state.cachedRun],
   );
   const folds = useStableFolds(plan?.byKey ?? null, plan?.live ?? null, (keys) => { for (const key of keys) heights.current.delete(key); });
-  const lastCollapse = useRef(collapse);
-  if (lastCollapse.current !== collapse) { lastCollapse.current = collapse; heights.current.clear(); }
+  const lastCollapse = useRef(`${collapse}:${chat}`);
+  if (lastCollapse.current !== `${collapse}:${chat}`) { lastCollapse.current = `${collapse}:${chat}`; heights.current.clear(); }
   const runs = useStableRuns(plan?.runs ?? null, (keys) => { for (const key of keys) heights.current.delete(key); });
   const merged = useStableMerged(plan?.merged ?? null);
   const gutter = useStableGutter(plan?.gutter ?? null, (keys) => { for (const key of keys) heights.current.delete(key); });
-  const rows = useMemo(() => buildRows(messages, state.tail, !!pending, folds.byKey, runs, merged, gutter, isOpen, ownSubagent), [messages, state.tail, !!pending, folds.byKey, runs, merged, gutter, toggled, ownSubagent]);
+  const chatHidden = plan?.chatHidden ?? NO_HIDDEN;
+  const rows = useMemo(() => buildRows(messages, state.tail, !!pending, folds.byKey, runs, merged, gutter, isOpen, ownSubagent, chatHidden), [messages, state.tail, !!pending, folds.byKey, runs, merged, gutter, toggled, ownSubagent, chatHidden]);
   // A cached chat whose turn started after it was saved: no start to time the footer from.
-  const pendingMeta = useMemo(() => (pending && (pending !== cachedLive || state.cachedRun) ? segmentMetadata(messages, messages.length - 1, pending.metadata) : null), [pending, messages]);
+  // The chat's working row has no metadata line (no tokens/s while a reply is on its way).
+  const pendingMeta = useMemo(() => (pending && !chat && (pending !== cachedLive || state.cachedRun) ? segmentMetadata(messages, messages.length - 1, pending.metadata) : null), [pending, messages, chat]);
+  // The chat shows nothing of a quiet live turn; the sidebar's busy marker and the header cover it.
+  const showPending = !!pending && folds.live?.chat !== "quiet";
   const indexByKey = useMemo(() => new Map(rows.map((r, i) => [r.msg.key, i])), [rows]);
 
   // ── window ────────────────────────────────────────────────────────
@@ -317,7 +336,7 @@ export function Transcript({ store }: { store: TranscriptStore }) {
   const est = (i: number) => {
     const r = rows[i]!;
     // Hidden run members are display:none: no height and no gap.
-    if (runHidden(r.run) || (r.merged && !r.merged.open) || (r.gutter && !r.gutter.open && r.gutter.role !== "host")) return 0;
+    if (r.chatHidden || runHidden(r.run) || (r.merged && !r.merged.open) || (r.gutter && !r.gutter.open && r.gutter.role !== "host")) return 0;
     const folded = r.folded || (!!r.run && !r.run.open);
     return (heights.current.get(r.msg.key) ?? estimateRowHeight(r.msg, width(), scale, folded ? "folded" : r.fold)) + ROW_GAP;
   };
@@ -556,6 +575,8 @@ export function Transcript({ store }: { store: TranscriptStore }) {
     correct();
     updateWindow();
     observeToolOutputs();
+    // A page of only quiet work shows nothing in the chat: page older history in while the top is near.
+    if (chat && positioned.current) maybeLoadOlder();
     const ms = performance.now() - t0;
     if (ms > 8) dlog(`[transcript] layout+correct ${ms.toFixed(1)} ms`);
   });
@@ -773,9 +794,12 @@ export function Transcript({ store }: { store: TranscriptStore }) {
           </div>
           <div class="vrows" ref={vrows}>
             {/* One keyed list: the live tail keeps its element when it completes into a history row. */}
-            {visibleRows.map((r) => <MessageRow key={r.msg.key} msg={r.msg} store={store} meta={r.meta} fold={r.fold} run={r.run} merged={r.merged} gutter={r.gutter} note={r.note} />)
-              .concat(atEnd && pending ? [<MessageRow key={pending.key} msg={pendingAsMsg(pending)} store={store} meta={pendingMeta} live fold={folds.live} />] : [])}
-            {atEnd && orderQueued(collapse ? queued.filter((q) => ownQueued(q, ownSubagent)) : queued).map((q) => <QueuedRow key={`q:${q.id}`} q={q} />)}
+            {visibleRows.map((r) => <MessageRow key={r.msg.key} msg={r.msg} store={store} meta={r.meta} fold={r.fold} run={r.run} merged={r.merged} gutter={r.gutter} note={r.note} chat={chat} hidden={r.chatHidden} />)
+              // The chat shows his messages sent while a turn runs as delivered, above the turn's working row.
+              .concat(atEnd && chat ? orderQueued(queued.filter(ownerWords)).map((q) => <QueuedRow key={`q:${q.id}`} q={q} delivered />) : [])
+              .concat(atEnd && showPending ? [<MessageRow key={pending!.key} msg={pendingAsMsg(pending!)} store={store} meta={pendingMeta} live fold={folds.live} chat={chat} />] : [])}
+            {atEnd && !chat && orderQueued(collapse ? queued.filter((q) => ownQueued(q, ownSubagent)) : queued).map((q) => <QueuedRow key={`q:${q.id}`} q={q} />)}
+            {atEnd && chat && app.failedSends.value.filter((f) => f.convId === store.convId).map((f) => <FailedSendRow key={`f:${f.id}`} failed={f} />)}
           </div>
           {!atEnd && <div class="vspacer" data-key="__below" style={{ height: `${Math.round(estBelow)}px` }} />}
           <TranscriptStatus store={store} empty={!rows.length && !pending} />
