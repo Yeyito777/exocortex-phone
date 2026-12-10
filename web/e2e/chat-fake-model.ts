@@ -118,6 +118,9 @@ const SCRIPTS: Record<string, Step[]> = {
   "S-STREAM": [{ text: "Streaming a reply slowly, word by word, so the chat should hide it until it's done. ".repeat(4), slow: true }],
   "S-HOLD": [{ text: "Finally done after the long hold.", hold: 90 }],
   "S-THINKLONG": [{ text: "Answer after 20s.", hold: 20 }],
+  // Talking through tools (Exocortex 6716fe81): $MSG is the [msg:ID] the daemon added to his message.
+  "S-REACT": [{ tool: "react_to_message", args: { message_id: "$MSG", emoji: "👍" }, hold: 2 }, { text: "Work log: reacted.", hold: 1 }],
+  "S-QUOTE": [{ tool: "send_user_message", args: { message: "Chapters 3 and 4, Friday at 10.", reply_to: "$MSG" }, hold: 2 }, { text: "Work log: answered.", hold: 1 }],
 };
 
 function messageText(message: any): string {
@@ -176,6 +179,9 @@ Bun.serve({
       }
       current = SCRIPTS[name!]![step + 1] ?? { text: "ok" };
     }
+    // The newest user message's chat id (the daemon's hidden `[msg:ID]` line).
+    const msgId = /\[msg:([a-z0-9]{5})\]\s*$/.exec(lastUser)?.[1] ?? "none0";
+    if ("tool" in current) current = { ...current, args: JSON.parse(JSON.stringify(current.args).replaceAll("$MSG", msgId)) };
     const step2 = current;
     const stream = new ReadableStream({
       async start(controller) {

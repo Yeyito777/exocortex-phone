@@ -12,7 +12,7 @@
  * Turn openings are disclosure keys (`turn:<first message key>`), so they
  * survive streaming, completion and reloads like every other disclosure.
  */
-import { isAutomatedUserPrompt, isInformationalNotice, isOwnerPrompt, ownerAwaitsReply, ownerRelayedText, SENT_MESSAGE_KIND, type Block, type OwnerReplyMark, type UserMessageAutomation } from "../../daemon/types";
+import { isAutomatedUserPrompt, isInformationalNotice, isOwnerPrompt, ownerAwaitsReply, ownerRelayedText, REACTION_KIND, SENT_MESSAGE_KIND, type Block, type MessageMetadata, type OwnerReplyMark, type UserMessageAutomation } from "../../daemon/types";
 import type { AssistantMsg, Msg, UserMsg } from "../../state/transcript/model";
 
 export const AUTOMATION_LABELS: Record<UserMessageAutomation["kind"], string> = {
@@ -29,30 +29,30 @@ export const AUTOMATION_LABELS: Record<UserMessageAutomation["kind"], string> = 
 export interface OwnerRelay {
   /** The owner's own words, shown in their bubble. */
   text: string;
-  /** Where it came from, e.g. `Discord/paramount · DM`, `WhatsApp · Mom`. */
+  /** Where it came from, its parts set apart with `|`: `Discord/paramount | DM`, `WhatsApp | Mom`. */
   source: string;
   /** His message answers a quoted one in that chat (`↳ [reply-to:…]`). */
   replyTo: boolean;
 }
 
 /**
- * His relayed words as he means them (F20): a WhatsApp `/ai` command without
- * its `/ai`, from the chat it was sent in (`Mom [chat:…]` above the trigger
- * line): `via WhatsApp · Mom`. Other relays keep their header as the source.
+ * His relayed words as his bubble shows them (TUI relayBubbleText): without the
+ * WhatsApp `/ai` he typed to address the agent. Where it came from (TUI
+ * relayProvenance): the app and, from a chat with others in it, that chat (the
+ * notification's second line, `Mom [chat:…]`) rather than the notification
+ * source's name; else the source's parts, all set apart with `|` like the
+ * metadata rows (F20, F30).
  */
 function relayParts(full: string, words: string): OwnerRelay {
   const lines = full.split("\n");
   const trigger = lines.findIndex((l) => l.startsWith("→ "));
-  let chat: string | null = null;
-  for (let i = trigger - 1; i >= 0; i--) {
-    const match = /^(.+?) \[chat:[^\]]*\]$/.exec(lines[i]!.trim());
-    if (match) { chat = match[1]!; break; }
-  }
-  const tool = /^\[notification\][ \t]+([^/\s·]+)/.exec(lines[0] ?? "")?.[1];
-  const command = /^\/ai\b[ \t]*/i;
+  const [app, kind, ...rest] = notificationPreview(lines[0] ?? "").split(" · ");
+  const chat = /^[^\n]*\n([^\n[]+?)[ \t]*\[(?:chat|ch):[^\]\n]*\][ \t]*(?:\n|$)/.exec(full)?.[1]?.trim();
+  const parts = chat && kind && !/\bDM$/.test(kind) ? [app, chat] : [app, kind, ...rest];
+  const bare = words.replace(/^\/ai(?:\s+|$)/i, "");
   return {
-    text: command.test(words) ? words.replace(command, "") : words,
-    source: chat && tool ? `${tool} · ${chat}` : notificationPreview(lines[0] ?? ""),
+    text: bare.trim() ? bare : words,
+    source: parts.filter(Boolean).join(" | "),
     replyTo: trigger >= 0 && /↳ \[reply-to:/.test(lines[trigger]!),
   };
 }
@@ -466,10 +466,84 @@ export function liveTurnAwaitsOwner(msgs: readonly Msg[], startsTranscript: bool
   return ownerAwaitsReply(msgs, msgs.length, ownerReplyMark, startsTranscript);
 }
 
+/**
+ * When his oldest message no turn has answered yet was sent (the
+ * ownerAwaitsReply scan back from `end`), or null when none waits (TUI
+ * ownerWaitingSince).
+ */
+export function ownerWaitingSince(msgs: readonly Msg[], end: number): number | null {
+  let since: number | null = null;
+  for (let i = Math.min(end, msgs.length) - 1; i >= 0; i--) {
+    const m = msgs[i]!;
+    const found = ownerReplyMark(m);
+    if (found === "stamped") break;
+    if (found === "owner" && m.kind === "user" && m.metadata?.startedAt !== undefined) since = m.metadata.startedAt;
+  }
+  return since;
+}
+
+/** Whether the turn `meta` began with the prompt just before it (not a replay or a resumed run). */
+function hasOwnPrompt(msgs: readonly Msg[], before: number, meta: MessageMetadata): boolean {
+  for (let i = before - 1; i >= 0; i--) {
+    const m = msgs[i]!;
+    if (m.kind === "user" && !m.metadata?.system) return m.metadata?.startedAt === meta.startedAt;
+  }
+  return false;
+}
+
+/**
+ * Where the chat counts a turn's time from (TUI chatTurnMetadata, ee0e0af3):
+ * how long he waited, from his oldest message it answers, or the turn's start
+ * when that is later (it waited in the queue). A turn a daemon restart replayed
+ * has no start of its own, so it counts from his message. A turn answering
+ * nothing of his keeps its own start, or a replay its work timer.
+ */
+export function chatTurnMetadata(msgs: readonly Msg[], before: number, meta: MessageMetadata): MessageMetadata {
+  const ownPrompt = hasOwnPrompt(msgs, before, meta);
+  const since = ownerWaitingSince(msgs, before);
+  if (since !== null) return { ...meta, startedAt: ownPrompt ? Math.max(since, meta.startedAt) : since };
+  if (ownPrompt || meta.workTimerStartedAt === undefined || meta.workTimerStartedAt >= meta.startedAt) return meta;
+  return { ...meta, startedAt: meta.workTimerStartedAt };
+}
+
 /** A message the chat keeps even inside quiet work: a sent message, an error, the system instructions. */
 function chatKeeps(m: Msg): boolean {
   if (m.kind === "instructions") return true;
-  return m.kind === "system" && (isSentMessage(m) || !isInformationalNotice(m));
+  return m.kind === "system" && !isReaction(m) && (isSentMessage(m) || !isInformationalNotice(m));
+}
+
+/** The agent's reaction to one of his messages (react_to_message): a chip under that message, never a row. */
+export function isReaction(m: Msg): boolean {
+  return m.kind === "system" && m.metadata?.kind === REACTION_KIND;
+}
+
+/**
+ * The agent's reactions to his messages, newest winning (a second reaction
+ * replaces the first). By his message's chat id (`metadata.messageId`), and
+ * by its time for his messages that came in live, whose echo has no id yet
+ * (the reaction's target keeps his message's start).
+ */
+export interface ChatReactions { byId: ReadonlyMap<string, string>; byAt: ReadonlyMap<number, string> }
+
+export function chatReactions(msgs: readonly Msg[]): ChatReactions | null {
+  let byId: Map<string, string> | null = null;
+  let byAt: Map<number, string> | null = null;
+  for (const m of msgs) {
+    const reaction = m.kind === "system" && isReaction(m) ? m.metadata?.reaction : undefined;
+    if (!reaction?.target?.id || !reaction.emoji) continue;
+    (byId ??= new Map()).set(reaction.target.id, reaction.emoji);
+    if (Number.isFinite(reaction.target.at)) (byAt ??= new Map()).set(reaction.target.at, reaction.emoji);
+  }
+  return byId ? { byId, byAt: byAt ?? new Map() } : null;
+}
+
+/** The reaction under his message, if any. */
+export function reactionFor(m: Msg, reactions: ChatReactions | null): string | null {
+  if (!reactions || m.kind !== "user") return null;
+  const id = m.metadata?.messageId;
+  if (id) return reactions.byId.get(id) ?? null;
+  const at = m.metadata?.startedAt;
+  return at !== undefined && isOwnerPrompt(m.text, m.automation ? { automation: m.automation } : m.metadata) ? reactions.byAt.get(at) ?? null : null;
 }
 
 /**
@@ -513,7 +587,8 @@ export function planChat(msgs: readonly Msg[], live: boolean, startsTranscript: 
     const ownerHead = ownerReplyMark(msgs[from]!) === "owner";
     // A quiet turn's unstamped predecessors without an owner's prompt belong to its run.
     quiet = stamp === false || (quiet && stamp === undefined && !ownerHead);
-    if (quiet) hide(from, to);
+    // His own message always shows: a turn that answered it with a message or a reaction is quiet work (TUI 6716fe81).
+    if (quiet) hide(ownerHead ? from + 1 : from, to);
     else if (carriedOn && stamp === undefined) hide(ownerHead ? from + 1 : from, to);
     if (ownerHead) quiet = false;
     carriedOn = continuesRun(msgs, from, to, undefined);

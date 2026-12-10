@@ -19,6 +19,8 @@ export {
   ownerAwaitsReply,
   SENT_MESSAGE_KIND,
   SEND_USER_MESSAGE_TOOL,
+  REACTION_KIND,
+  splitOwnerMessageId,
 } from "./protocol/messages";
 export type {
   ModelInfo,
@@ -32,6 +34,8 @@ export type {
   UsageWindow,
   OwnerReplyMark,
   SentMessageInfo,
+  MessageQuote,
+  ReactionInfo,
 } from "./protocol/messages";
 
 import type { Command, Event } from "./protocol/protocol";

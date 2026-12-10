@@ -380,8 +380,9 @@ describe("completion rule (tui/src/ping.ts)", () => {
     expect(pingFor({ summary: chat, ownerMessage: true }, idle.prev, 0, false)).toBe("sent");
     // Chat view: his reply, even while queued quiet turns carry the chain on; not the chain's end.
     expect(pingFor({ summary: { ...chat, streaming: true }, ownerReply: true }, idle.prev, 2, true)).toBe("reply");
-    // His turn ending with no reply is a candidate error ping (posted only when an error ended it, F14).
-    expect(pingFor({ summary: chat, ownerTurnFinished: true }, idle.prev, 0, true)).toBe("error");
+    // His chain ending in an error pings once (ownerTurnFailed); a clean end that sent nothing never does.
+    expect(pingFor({ summary: chat, ownerTurnFinished: true, ownerTurnFailed: true }, idle.prev, 0, true)).toBe("error");
+    expect(pingFor({ summary: chat, ownerTurnFinished: true }, idle.prev, 0, true)).toBeNull();
     // Quiet work never pings.
     expect(pingFor({ summary: chat }, idle.prev, 0, true)).toBeNull();
     expect(pingFor({ summary: chat }, idle.prev, 0, false)).toBeNull();

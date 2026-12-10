@@ -37,7 +37,7 @@ import { onTranscriptClick, onTranscriptCopy } from "./interactions";
 import { registerTranscriptControl } from "./control";
 import { openFileLink } from "./filelinks";
 import { closeFoldsOnShowAll, disclosureSet, loadDisclosures } from "./expansion";
-import { isSentMessage, liveTurnAwaitsOwner, notificationLabel, ownSubagentIds, planFold, sameFold, sameGutter, sameRun, type GutterEntry, type AssistantFold, type LiveFold, type MergedFold, type OwnSubagent, type RunFold } from "./fold";
+import { chatReactions, chatTurnMetadata, isReaction, isSentMessage, liveTurnAwaitsOwner, reactionFor, notificationLabel, ownSubagentIds, planFold, sameFold, sameGutter, sameRun, type GutterEntry, type AssistantFold, type LiveFold, type MergedFold, type OwnSubagent, type RunFold } from "./fold";
 import { isFoldedView } from "../../state/view";
 import { ChatSleepRow, chatSleep } from "./sent";
 import { textScale } from "../a11y/textsize";
@@ -89,11 +89,13 @@ interface Row {
   gutter: GutterEntry | null;
   /** A user message's notification label, or null for a prompt. */
   note: string | null;
-  /** The chat view folds it away: quiet work (planChat). */
+  /** The chat view folds it away: quiet work (planChat). A reaction entry, in every view (its chip is under his message). */
   chatHidden: boolean;
+  /** The agent's reaction to this message of his: a chip under it. */
+  reaction?: string | null;
 }
 
-function buildRows(messages: readonly Msg[], tail: readonly Msg[], pendingFollows: boolean, folds: ReadonlyMap<string, AssistantFold> | null, runs: ReadonlyMap<string, RunFold>, merged: ReadonlyMap<string, MergedFold>, gutter: ReadonlyMap<string, GutterEntry>, isOpen: (key: string) => boolean, ownSubagent: OwnSubagent | undefined, chatHidden: ReadonlySet<string>): Row[] {
+function buildRows(messages: readonly Msg[], tail: readonly Msg[], pendingFollows: boolean, folds: ReadonlyMap<string, AssistantFold> | null, runs: ReadonlyMap<string, RunFold>, merged: ReadonlyMap<string, MergedFold>, gutter: ReadonlyMap<string, GutterEntry>, isOpen: (key: string) => boolean, ownSubagent: OwnSubagent | undefined, chatHidden: ReadonlySet<string>, chat = false): Row[] {
   const all = tail.length ? [...messages, ...tail] : messages;
   const metas = footerMetadata(all, pendingFollows && !tail.length);
   // Folded work that shows nothing (a turn a notice split, its first part all folded) leaves no lone footer.
@@ -106,18 +108,22 @@ function buildRows(messages: readonly Msg[], tail: readonly Msg[], pendingFollow
     for (let j = i; j >= 0 && all[j]!.kind === "assistant"; j--) if (shows(all[j]!)) return true;
     return false;
   };
+  const reactions = chatReactions(all);
   return all.map((msg, i) => {
     const note = msg.kind === "user" && !msg.metadata?.system ? notificationLabel(msg, ownSubagent) : null;
+    const reaction = reactionFor(msg, reactions);
     return {
       msg,
-      meta: metas.has(i) && (!folds || footerShows(i)) ? metas.get(i)! : null,
+      // The chat counts a reply's time from his oldest message it answers (TUI chatTurnMetadata).
+      meta: metas.has(i) && (!folds || footerShows(i)) ? (chat ? chatTurnMetadata(all, i, metas.get(i)!) : metas.get(i)!) : null,
       fold: folds?.get(msg.key) ?? null,
       folded: !!folds && note !== null && !isOpen(msg.key),
       run: runs.get(msg.key) ?? null,
       merged: merged.get(msg.key) ?? null,
       gutter: gutter.get(msg.key) ?? null,
       note,
-      chatHidden: chatHidden.has(msg.key),
+      chatHidden: chatHidden.has(msg.key) || isReaction(msg),
+      ...(reaction ? { reaction } : {}),
     };
   });
 }
@@ -413,7 +419,7 @@ export function Transcript({ store }: { store: TranscriptStore }) {
     ...allHeld.filter((h) => h.convId === store.convId).map((h): FailedSend & { sending: true } => ({ id: h.id, convId: h.convId, at: h.at, text: h.text, ...(h.images ? { images: h.images } : {}), reason: h.waitingFor, restored: false, sending: true })),
   ] : []), [chat, allFailed, allHeld, store.convId]);
   const days = useMemo(() => {
-    const built = buildRows(messages, state.tail, !!pending, folds.byKey, runs, merged, gutter, isOpen, ownSubagent, chatHidden);
+    const built = buildRows(messages, state.tail, !!pending, folds.byKey, runs, merged, gutter, isOpen, ownSubagent, chatHidden, chat);
     return chat ? withDayRows(withFailedSends(built, failedHere), Date.now()) : { rows: built, lastDay: null };
   }, [messages, state.tail, !!pending, folds.byKey, runs, merged, gutter, toggled, ownSubagent, chatHidden, chat, today, failedHere]);
   const rows = days.rows;
@@ -945,7 +951,7 @@ export function Transcript({ store }: { store: TranscriptStore }) {
           </div>
           <div class="vrows" ref={vrows}>
             {/* One keyed list: the live tail keeps its element when it completes into a history row. */}
-            {visibleRows.map((r) => <MessageRow key={r.msg.key} msg={r.msg} store={store} meta={r.meta} fold={r.fold} run={r.run} merged={r.merged} gutter={r.gutter} note={r.note} chat={chat} hidden={r.chatHidden} />)
+            {visibleRows.map((r) => <MessageRow key={r.msg.key} msg={r.msg} store={store} meta={r.meta} fold={r.fold} run={r.run} merged={r.merged} gutter={r.gutter} note={r.note} chat={chat} hidden={r.chatHidden} reaction={r.reaction ?? null} />)
               // The chat shows his messages sent while a turn runs as delivered, above the turn's working row.
               // His messages sent today after a day that ended the chat get today's day row (F3).
               .concat(atEnd && chat && days.lastDay !== today && queued.some(ownerWords) ? [<div key="__today" data-key="__today" class="chat-day" role="separator">Today</div>] : [])
@@ -970,7 +976,8 @@ export function Transcript({ store }: { store: TranscriptStore }) {
 function latestChatReply(rows: readonly Row[]): Row | null {
   for (let i = rows.length - 1; i >= 0; i--) {
     const r = rows[i]!;
-    if (r.msg.kind === "assistant" && r.meta && rowShows(r)) return r;
+    // A message sent to him counts too: in the chat that talks through tools it is the reply.
+    if (((r.msg.kind === "assistant" && r.meta) || isSentMessage(r.msg)) && rowShows(r)) return r;
   }
   return null;
 }
@@ -979,7 +986,7 @@ function latestChatReply(rows: readonly Row[]): Row | null {
 function replyStart(rows: readonly Row[]): string | null {
   let i = rows.length - 1;
   while (i >= 0 && !(rows[i]!.msg.kind === "user" && rowShows(rows[i]!))) i -= 1;
-  for (let j = i + 1; j < rows.length; j++) if (rows[j]!.msg.kind === "assistant" && rowShows(rows[j]!)) return rows[j]!.msg.key;
+  for (let j = i + 1; j < rows.length; j++) if ((rows[j]!.msg.kind === "assistant" || isSentMessage(rows[j]!.msg)) && rowShows(rows[j]!)) return rows[j]!.msg.key;
   return null;
 }
 

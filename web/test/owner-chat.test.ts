@@ -119,21 +119,22 @@ describe("chat view finish (FINISH.md)", () => {
     const meta = { startedAt: at("2026-12-10T02:00:00Z"), endedAt: at("2026-12-10T02:12:00Z"), model: "claude-opus-5-5", tokens: 1 } as MessageMetadata;
     expect(chatMetadataText(meta, { now, timeZone: TZ })).toBe("Opus-5.5 | 12m 0s | 9:12pm");
   });
-  test("F21: a sent message that reached only the chat while he was away says it wasn't pushed", async () => {
+  test("F21: a sent message whose push to his phone failed says so; one with no push route says nothing", async () => {
     const { chatMetadataText } = await import("../src/ui/chat/metadata");
     const m = { startedAt: at("2026-12-10T15:00:00Z"), endedAt: at("2026-12-10T15:00:00Z"), model: "deepseek-v4-pro", tokens: 0 } as MessageMetadata;
     const now = at("2026-12-10T15:05:00Z");
-    expect(chatMetadataText(m, { now, timeZone: TZ, sent: { route: "chat", workStartedAt: null } })).toBe("↗ DeepSeek V4 Pro | 10:00am | not pushed");
+    expect(chatMetadataText(m, { now, timeZone: TZ, sent: { route: "chat", pushFailed: true, workStartedAt: null } })).toBe("↗ DeepSeek V4 Pro | 10:00am | phone failed");
+    expect(chatMetadataText(m, { now, timeZone: TZ, sent: { route: "chat", workStartedAt: null } })).toBe("↗ DeepSeek V4 Pro | 10:00am");
     expect(chatMetadataText(m, { now, timeZone: TZ, sent: { route: "phone", workStartedAt: null } })).toBe("↗ DeepSeek V4 Pro | 10:00am | phone");
     expect(chatMetadataText(m, { now, timeZone: TZ, sent: { route: "terminal", workStartedAt: null } })).toBe("↗ DeepSeek V4 Pro | 10:00am");
   });
   test("F20: a WhatsApp /ai relay reads as his words, from the chat it was sent in", async () => {
     const { ownerRelay } = await import("../src/ui/chat/fold");
-    const text = "[notification] WhatsApp/owner-ai · message\nMom [chat:5076@s.whatsapp.net]\n\n→ Owner <5071@s.whatsapp.net> [owner] ↳ [reply-to:ABC]:\n/ai tell her I land at 6:40pm on the 19th\n[msg:XYZ]";
+    const text = "[notification] WhatsApp · owner /ai\nMom [chat:5076@s.whatsapp.net]\n\n→ Owner <5071@s.whatsapp.net> [owner] ↳ [reply-to:ABC]:\n/ai tell her I land at 6:40pm on the 19th\n[msg:XYZ]";
     const relay = ownerRelay({ kind: "user", key: "u:wa", text, metadata: null, automation: { kind: "external_notification" } } as UserMsg);
-    expect(relay).toEqual({ text: "tell her I land at 6:40pm on the 19th", source: "WhatsApp · Mom", replyTo: true });
+    expect(relay).toEqual({ text: "tell her I land at 6:40pm on the 19th", source: "WhatsApp | Mom", replyTo: true });
     const dm = "[notification] Discord/paramount · DM\nYeyito [ch:1]\n\n→ Yeyito <@3> [owner]:\nping\n[msg:5]";
-    expect(ownerRelay({ kind: "user", key: "u:dc", text: dm, metadata: null, automation: { kind: "external_notification" } } as UserMsg)).toEqual({ text: "ping", source: "Discord/paramount · DM", replyTo: false });
+    expect(ownerRelay({ kind: "user", key: "u:dc", text: dm, metadata: null, automation: { kind: "external_notification" } } as UserMsg)).toEqual({ text: "ping", source: "Discord/paramount | DM", replyTo: false });
   });
   test("F14: the error that ended his turn is what the ping says; a stop, a reply or a sent message isn't one", async () => {
     const { lastErrorText } = await import("../src/state/ops/notify");
@@ -178,5 +179,54 @@ describe("planChat: only his words, not the unanswered part of a run he joined (
     expect(replayed.hidden.has("a:ans")).toBe(false);
     const stopped = planChat([u("u:1", "long answer please", 1_000), r("a:first", 1_000), u("u:2", "never mind, short", 9_000), r("a:short", 9_000, true)], false, true);
     expect(stopped.hidden.has("a:first")).toBe(false);
+  });
+});
+
+describe("talking through tools (Exocortex 6716fe81, docs/owner-chat.md)", () => {
+  const typed = (key: string, text: string, startedAt: number, messageId?: string): UserMsg => ({ kind: "user", key, text, metadata: { startedAt, ...(messageId ? { messageId } : {}) } as MessageMetadata });
+  const reply = (key: string, startedAt: number, ownerReply?: boolean): AssistantMsg => ({
+    kind: "assistant", key, blocks: [{ type: "text", text: key }],
+    metadata: { startedAt, endedAt: startedAt + 1, model: "m", tokens: 1, ...(ownerReply !== undefined ? { ownerReply } : {}) } as MessageMetadata,
+  });
+  const reaction = (key: string, emoji: string, id: string, at: number): SystemMsg => ({ kind: "system", key, text: `reacted ${emoji}`, metadata: { startedAt: at + 5, endedAt: at + 5, model: "m", tokens: 0, kind: "reaction", reaction: { emoji, target: { id, author: "owner", excerpt: "x", at } } } as unknown as MessageMetadata });
+
+  test("his message in a turn stamped ownerReply:false still shows; the work log folds", async () => {
+    const plan = planChat([typed("u:1", "book it", 1_000, "k3f9a"), reply("a:log", 1_000, false)], false, true);
+    expect(plan.hidden.has("u:1")).toBe(false);
+    expect(plan.hidden.has("a:log")).toBe(true);
+  });
+  test("his relayed Discord/WhatsApp message is a notification: it folds out of Chat", () => {
+    const relay: UserMsg = { kind: "user", key: "u:r", text: "[notification] Discord/paramount · DM\nYeyito [ch:1]\n\n→ Yeyito <@3> [owner]:\nping\n[msg:5]", metadata: { startedAt: 1 } as MessageMetadata, automation: { kind: "external_notification" } };
+    expect(planChat([relay, reply("a:r", 1, false)], false, true).hidden.has("u:r")).toBe(true);
+  });
+  test("a reaction is a chip under the message with its id, the newest wins; never a row", async () => {
+    const { chatReactions, isReaction, reactionFor } = await import("../src/ui/chat/fold");
+    const his = typed("u:1", "book it", 1_000, "k3f9a");
+    const live = typed("u:2", "and the hotel", 2_000);
+    const msgs: Msg[] = [his, reaction("s:1", "👍", "k3f9a", 1_000), live, reaction("s:2", "👀", "zzzzz", 2_000), reaction("s:3", "❤️", "k3f9a", 1_000)];
+    const r = chatReactions(msgs);
+    expect(reactionFor(his, r)).toBe("❤️");
+    // His message that came in live has no id yet: matched by its time.
+    expect(reactionFor(live, r)).toBe("👀");
+    // Its entry leaves no row in any view (Transcript buildRows hides every reaction).
+    expect(isReaction(msgs[1]!)).toBe(true);
+  });
+  test("a reply's quote is one plain line", async () => {
+    const { plainExcerpt } = await import("../src/ui/chat/sent");
+    expect(plainExcerpt("**Book** the `Copa` flight\n- 19th\n[link](http://x)")).toBe("Book the Copa flight 19th link");
+  });
+  test("Working and a reply's time count from his oldest unanswered message (ee0e0af3)", async () => {
+    const { chatTurnMetadata } = await import("../src/ui/chat/fold");
+    // A quiet turn he joined at 5000 counts from his message, not its own start.
+    const msgs: Msg[] = [typed("u:0", "hi", 100), reply("a:0", 100, false), { ...wake("u:w", "[chrono]"), metadata: { startedAt: 1_000 } as MessageMetadata }, typed("u:1", "where are we", 5_000)];
+    expect(chatTurnMetadata(msgs, msgs.length, { startedAt: 1_000, endedAt: 9_000, model: "m", tokens: 1 } as MessageMetadata).startedAt).toBe(5_000);
+    // His message waited in the queue: the turn's own later start.
+    expect(chatTurnMetadata([typed("u:1", "x", 5_000)], 1, { startedAt: 7_000, endedAt: 9_000, model: "m", tokens: 1 } as MessageMetadata).startedAt).toBe(5_000);
+    expect(chatTurnMetadata([typed("u:1", "x", 7_000)], 1, { startedAt: 7_000, endedAt: 9_000, model: "m", tokens: 1 } as MessageMetadata).startedAt).toBe(7_000);
+  });
+  test("outside the chat view a failed push reads `· phone failed`", async () => {
+    const { sentMessageLine } = await import("../src/ui/chat/metadata");
+    const meta = { startedAt: Date.now(), endedAt: Date.now(), model: "m", tokens: 0, kind: "sent_message", sent: { route: "chat", pushFailed: true } } as unknown as MessageMetadata;
+    expect(sentMessageLine(meta, Date.now())).toMatch(/^↗ .+ · phone failed$/);
   });
 });

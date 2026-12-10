@@ -3,7 +3,7 @@
  * the owner (send_user_message), the chat view's metadata row and working
  * row, and a chat send the daemon refused.
  */
-import type { Block, ConversationSummary, MessageMetadata } from "../../daemon/types";
+import type { Block, ConversationSummary, MessageMetadata, MessageQuote } from "../../daemon/types";
 import { chronoCallLine, formatChronoProgress, inlineLongSleepStartedAt, isTurnChronoSleep } from "../../daemon/protocol/chrono";
 import type { FailedSend } from "../../state/app";
 import type { Msg, SystemMsg } from "../../state/transcript/model";
@@ -15,6 +15,7 @@ import { ImageStrip } from "./blocks";
 import { Markdown } from "./Markdown";
 import { openMessageActions } from "./message-actions";
 import { chatMetadataText, formatClock, sentMessageLine, sentWorkStartedAt } from "./metadata";
+import { ownerWaitingSince } from "./fold";
 
 /**
  * A message the agent sent the owner: its text as the agent's, the files sent
@@ -25,18 +26,48 @@ export function SentRow({ msg, store, chat }: { msg: SystemMsg; store: Transcrip
   const app = useApp();
   useLocalDay();
   const images = msg.metadata?.sent?.images ?? [];
+  const agentName = app.sidebar.conversations.value.get(store.convId)?.title || "agent";
   const ctx = { app, store, convId: store.convId };
   const meta = msg.metadata;
   const line = chat && meta
-    ? chatMetadataText(meta, { now: Date.now(), sent: { route: meta.sent?.route, workStartedAt: workStart(store, msg) } })
+    ? chatMetadataText(meta, { now: Date.now(), sent: { route: meta.sent?.route, pushFailed: meta.sent?.pushFailed, workStartedAt: workStart(store, msg) } })
     : sentMessageLine(meta, Date.now());
   return (
     <div class="row-assistant row-sent" data-key={msg.key}>
+      {meta?.sent?.replyTo && <QuoteRow quote={meta.sent.replyTo} agent={agentName} />}
       <div class="blk-text selectable"><Markdown text={msg.text} /></div>
       {images.length > 0 && <ImageStrip images={images} convId={store.convId} />}
-      <button class="meta-line sent-line" aria-label={`Sent to you${meta?.sent?.route === "phone" ? ", also to your phone" : meta?.sent?.route === "chat" ? ", not pushed to your phone" : ""}. ${line.replace(/^↗ /, "")}`} aria-description="Double tap for message actions" onClick={() => openMessageActions(msg, ctx)}>
+      <button class="meta-line sent-line" aria-label={`Sent to you${meta?.sent?.route === "phone" ? ", also to your phone" : meta?.sent?.pushFailed ? ", the push to your phone failed" : ""}. ${line.replace(/^↗ /, "")}`} aria-description="Double tap for message actions" onClick={() => openMessageActions(msg, ctx)}>
         <span class="meta-rest">{line}</span>
       </button>
+    </div>
+  );
+}
+
+/** One plain line of a quoted message: markdown marks and newlines out (TUI plainExcerpt). */
+export function plainExcerpt(text: string): string {
+  return text
+    .replace(/!?\[([^\]]*)\]\([^)]*\)/g, "$1")
+    .replace(/(\*\*|__|`+|~~)/g, "")
+    .replace(/^\s*(#{1,6}|>|[-*+])\s+/gm, "")
+    .replace(/\s+/g, " ")
+    .trim();
+}
+
+/**
+ * The quote row above a reply (reply_to): `▎ you  <excerpt…>`, the bar in the
+ * quoted author's colour (the agent's own messages show the conversation's
+ * name), always one row.
+ */
+function QuoteRow({ quote, agent }: { quote: MessageQuote; agent: string }) {
+  const owner = quote.author === "owner";
+  const author = owner ? "you" : agent;
+  const excerpt = plainExcerpt(quote.excerpt ?? "") || "(earlier message)";
+  return (
+    <div class={`sent-quote meta${owner ? " owner" : ""}`} aria-label={`In reply to ${owner ? "your message" : author}: ${excerpt}`}>
+      <span class="sent-quote-bar">▎</span>
+      <span class="sent-quote-author">{author}</span>
+      <span class="sent-quote-excerpt">{excerpt}</span>
     </div>
   );
 }
@@ -47,8 +78,10 @@ function workStart(store: TranscriptStore, msg: Msg): number | null {
   const all = s.tail.length ? [...s.messages, ...s.tail] : s.messages;
   const at = all.indexOf(msg);
   if (at < 0) return null;
-  const found = sentWorkStartedAt(all, at);
-  return found ?? s.pending?.metadata.startedAt ?? null;
+  // From its turn's start, or his message when that came later (he joined the turn; TUI ee0e0af3).
+  const start = sentWorkStartedAt(all, at) ?? s.pending?.metadata.startedAt ?? null;
+  const since = ownerWaitingSince(all, at);
+  return start === null ? since : since === null ? start : Math.max(start, since);
 }
 
 /** The chat view's row under a reply to the owner: `Opus-5.5 | 6m 34s | 8:17am`. */

@@ -370,7 +370,7 @@ test("only the owner's own words get their bubble; another conversation's prompt
   const title = (id: string) => titles.get(id);
   const relay = "[notification] Discord/paramount · DM\nYeyito [ch:1]\n\n→ Yeyito <@3> [owner]:\nfix it\n[msg:5]";
   expect(userBubble(user("u:1", "typed"), title)).toEqual({ automated: false, label: null });
-  expect(userBubble(user("u:2", relay, { kind: "external_notification" }), title)).toEqual({ automated: false, label: "via Discord/paramount · DM" });
+  expect(userBubble(user("u:2", relay, { kind: "external_notification" }), title)).toEqual({ automated: false, label: "via Discord/paramount | DM" });
   expect(userBubble(user("u:3", "[GAP354 → manager] done", { kind: "exo_send", sourceId: "gap354" }), title))
     .toEqual({ automated: true, label: "⚙ Exo delegation · from You are GAP354, a research agent" });
   expect(userBubble(user("u:4", "by id", { kind: "exo_send", sourceId: "1791667824123-k14mhj" }), title))

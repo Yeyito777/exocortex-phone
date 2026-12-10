@@ -59,10 +59,11 @@ export function isCompletion({ prev, next, streamStopReason, queued, ownerTurnFi
  */
 export type PingKind = "sent" | "reply" | "error" | "finished";
 
-export function pingFor(e: Pick<ConversationUpdatedEvent, "summary" | "streamStopReason" | "ownerTurnFinished" | "ownerMessage" | "ownerReply">, prev: ConversationSummary | undefined, queued: number, chatView: boolean): PingKind | null {
+export function pingFor(e: Pick<ConversationUpdatedEvent, "summary" | "streamStopReason" | "ownerTurnFinished" | "ownerTurnFailed" | "ownerMessage" | "ownerReply">, prev: ConversationSummary | undefined, queued: number, chatView: boolean): PingKind | null {
   if (e.ownerMessage === true) return "sent";
   const chatPings = e.summary.ownerChat === true && chatView;
-  if (chatPings) return e.ownerReply === true ? "reply" : e.ownerTurnFinished === true ? "error" : null;
+  // His chain that ended in an error pings once (the daemon's ownerTurnFailed, 50155c68); a clean end that sent nothing never does.
+  if (chatPings) return e.ownerReply === true ? "reply" : e.ownerTurnFinished === true && e.ownerTurnFailed === true ? "error" : null;
   return isCompletion({ prev, next: e.summary, streamStopReason: e.streamStopReason, queued, ownerTurnFinished: e.ownerTurnFinished === true }) ? "finished" : null;
 }
 

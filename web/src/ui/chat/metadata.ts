@@ -218,11 +218,11 @@ export function chatModelName(model: string): string {
  * working is its turn's own (not the run's work timer) and the clock its
  * finish; a sent message reads `↗ Opus-5.5 | 2m 5s | 8:29am | phone`, its time
  * working from its turn's start (`workStartedAt`, left out when unknown) to the
- * send. A sent message that reached only the chat while he was away (no push
- * route, or the push failed) ends `| not pushed` (F21). No throughput or token
- * counts; the clock has no day, the day rows above carry it (F3).
+ * send. One whose push to his phone failed while he was away ends
+ * `| phone failed` (F21, `sent.pushFailed`). No throughput or token counts; the
+ * clock has no day, the day rows above carry it (F3).
  */
-export function chatMetadataText(meta: MessageMetadata, opts: { now: number; active?: boolean; timeZone?: string; sent?: { route?: string; workStartedAt: number | null } }): string {
+export function chatMetadataText(meta: MessageMetadata, opts: { now: number; active?: boolean; timeZone?: string; sent?: { route?: string; pushFailed?: boolean; workStartedAt: number | null } }): string {
   const parts = [chatModelName(meta.model)];
   if (opts.sent) {
     const sentAt = meta.startedAt;
@@ -231,7 +231,7 @@ export function chatMetadataText(meta: MessageMetadata, opts: { now: number; act
     const time = formatClock(sentAt, opts.timeZone);
     if (time) parts.push(time);
     if (opts.sent.route === "phone") parts.push("phone");
-    else if (opts.sent.route === "chat") parts.push("not pushed");
+    else if (opts.sent.pushFailed) parts.push("phone failed");
     return `↗ ${parts.join(" | ")}`;
   }
   const end = opts.active ? opts.now : meta.endedAt ?? opts.now;
@@ -241,10 +241,10 @@ export function chatMetadataText(meta: MessageMetadata, opts: { now: number; act
   return parts.join(" | ");
 }
 
-/** The row under a sent message outside the chat view: `↗ 3:41pm`, and `· phone` when it was pushed there. */
+/** The row under a sent message outside the chat view: `↗ 3:41pm`, `· phone` when it was pushed there, `· phone failed` when that failed. */
 export function sentMessageLine(meta: MessageMetadata | null | undefined, now: number, timeZone?: string): string {
   const time = formatFinishTime(meta?.startedAt, now, timeZone) ?? "";
-  return `↗ ${time}${meta?.sent?.route === "phone" ? " · phone" : ""}`;
+  return `↗ ${time}${meta?.sent?.route === "phone" ? " · phone" : meta?.sent?.pushFailed ? " · phone failed" : ""}`;
 }
 
 /**
