@@ -218,11 +218,14 @@ export function reduceTranscript(state: TranscriptState, input: TranscriptInput)
           || (input.startedAt !== undefined && m.metadata?.startedAt === input.startedAt)));
       if (dup >= 0) {
         const existing = state.messages[dup] as UserMsg;
-        if (!existing.optimistic && !input.images?.length) return state;
+        const newId = !!input.messageId && existing.metadata?.messageId !== input.messageId;
+        if (!existing.optimistic && !input.images?.length && !newId) return state;
         const messages = state.messages.slice();
         const confirmed: UserMsg = { ...existing };
         delete confirmed.optimistic;
         if (input.images?.length) confirmed.images = input.images;
+        // His chat message's id (reactions and quotes name it).
+        if (newId && existing.metadata) confirmed.metadata = { ...existing.metadata, messageId: input.messageId! };
         messages[dup] = confirmed;
         return { ...state, messages };
       }
@@ -232,6 +235,7 @@ export function reduceTranscript(state: TranscriptState, input: TranscriptInput)
         startedAt, endedAt: startedAt, model: s.pending?.metadata.model ?? s.model ?? "", tokens: 0,
         ...(input.queueId ? { queueEntryId: input.queueId } : {}),
         ...(input.automation ? { automation: input.automation } : {}),
+        ...(input.messageId ? { messageId: input.messageId } : {}),
       };
       const user: UserMsg = { kind: "user", key: nextKey(s.messages, identityBase("user", startedAt, undefined)), text: input.text, metadata };
       if (input.images?.length) user.images = input.images;

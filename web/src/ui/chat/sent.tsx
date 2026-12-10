@@ -19,8 +19,8 @@ import { ownerWaitingSince } from "./fold";
 
 /**
  * A message the agent sent the owner: its text as the agent's, the files sent
- * with it, and one dim row. In the chat view `↗ Opus-5.5 | 2m 5s | 8:29am |
- * phone`, elsewhere `↗ 3:41pm · phone`. Every view shows it.
+ * with it, and one dim row. In the chat view `Opus-5.5 | 2m 5s | 8:29am |
+ * phone` (no ↗, Exocortex ac93a9cb), elsewhere `↗ 3:41pm · phone`. Every view shows it.
  */
 export function SentRow({ msg, store, chat }: { msg: SystemMsg; store: TranscriptStore; chat: boolean }) {
   const app = useApp();

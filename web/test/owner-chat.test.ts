@@ -123,10 +123,10 @@ describe("chat view finish (FINISH.md)", () => {
     const { chatMetadataText } = await import("../src/ui/chat/metadata");
     const m = { startedAt: at("2026-12-10T15:00:00Z"), endedAt: at("2026-12-10T15:00:00Z"), model: "deepseek-v4-pro", tokens: 0 } as MessageMetadata;
     const now = at("2026-12-10T15:05:00Z");
-    expect(chatMetadataText(m, { now, timeZone: TZ, sent: { route: "chat", pushFailed: true, workStartedAt: null } })).toBe("↗ DeepSeek V4 Pro | 10:00am | phone failed");
-    expect(chatMetadataText(m, { now, timeZone: TZ, sent: { route: "chat", workStartedAt: null } })).toBe("↗ DeepSeek V4 Pro | 10:00am");
-    expect(chatMetadataText(m, { now, timeZone: TZ, sent: { route: "phone", workStartedAt: null } })).toBe("↗ DeepSeek V4 Pro | 10:00am | phone");
-    expect(chatMetadataText(m, { now, timeZone: TZ, sent: { route: "terminal", workStartedAt: null } })).toBe("↗ DeepSeek V4 Pro | 10:00am");
+    expect(chatMetadataText(m, { now, timeZone: TZ, sent: { route: "chat", pushFailed: true, workStartedAt: null } })).toBe("DeepSeek V4 Pro | 10:00am | phone failed");
+    expect(chatMetadataText(m, { now, timeZone: TZ, sent: { route: "chat", workStartedAt: null } })).toBe("DeepSeek V4 Pro | 10:00am");
+    expect(chatMetadataText(m, { now, timeZone: TZ, sent: { route: "phone", workStartedAt: null } })).toBe("DeepSeek V4 Pro | 10:00am | phone");
+    expect(chatMetadataText(m, { now, timeZone: TZ, sent: { route: "terminal", workStartedAt: null } })).toBe("DeepSeek V4 Pro | 10:00am");
   });
   test("F20: a WhatsApp /ai relay reads as his words, from the chat it was sent in", async () => {
     const { ownerRelay } = await import("../src/ui/chat/fold");
@@ -223,6 +223,17 @@ describe("talking through tools (Exocortex 6716fe81, docs/owner-chat.md)", () =>
     // His message waited in the queue: the turn's own later start.
     expect(chatTurnMetadata([typed("u:1", "x", 5_000)], 1, { startedAt: 7_000, endedAt: 9_000, model: "m", tokens: 1 } as MessageMetadata).startedAt).toBe(5_000);
     expect(chatTurnMetadata([typed("u:1", "x", 7_000)], 1, { startedAt: 7_000, endedAt: 9_000, model: "m", tokens: 1 } as MessageMetadata).startedAt).toBe(7_000);
+  });
+  test("his live message carries its chat id (user_message.messageId), so a reaction finds it at once", () => {
+    const fresh = reduceTranscript(emptyTranscript(C), { type: "user_message", convId: C, text: "book it", startedAt: 1_000, messageId: "k3f9a" } as Event);
+    expect((fresh.messages.at(-1) as UserMsg).metadata?.messageId).toBe("k3f9a");
+    // His optimistic bubble gets the id when the daemon echoes it.
+    const opt = reduceTranscript(emptyTranscript(C), { type: "local_send", text: "and the hotel", startedAt: 2_000 });
+    const confirmed = reduceTranscript(opt, { type: "user_message", convId: C, text: "and the hotel", startedAt: 2_000, messageId: "zz9aa" } as Event);
+    const users = confirmed.messages.filter((m) => m.kind === "user") as UserMsg[];
+    expect(users).toHaveLength(1);
+    expect(users[0]!.metadata?.messageId).toBe("zz9aa");
+    expect(users[0]!.optimistic).toBeUndefined();
   });
   test("outside the chat view a failed push reads `· phone failed`", async () => {
     const { sentMessageLine } = await import("../src/ui/chat/metadata");

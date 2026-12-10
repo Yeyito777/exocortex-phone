@@ -401,6 +401,9 @@ if (finish && sock) {
       return his ? { chip: (his.querySelector(".reaction-chip") as HTMLElement | null)?.innerText ?? null, right: his.querySelector(".reaction-chip") ? Math.round(his.querySelector(".bubble")!.getBoundingClientRect().right - his.querySelector(".reaction-chip")!.getBoundingClientRect().right) : null } : null;
     }, tag);
     const reacted = await chipUnder();
+    const liveId = await app(`const s = app.transcripts.peek(${JSON.stringify(convId)}).current; return [...s.messages].reverse().find((m) => m.kind === "user" && m.text.includes("thanks for booking ${tag}"))?.metadata?.messageId ?? null;`).catch(() => null);
+    console.log(`  live message id: ${liveId}`);
+    check(typeof liveId === "string" && /^[a-z0-9]{5}$/.test(liveId), "tools: his live message carries its chat id (user_message.messageId)");
     const after = await rows(p);
     console.log(`  reaction: ${JSON.stringify(reacted)}`);
     await shot("finish-reaction");

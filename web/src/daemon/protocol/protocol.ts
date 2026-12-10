@@ -2595,6 +2595,8 @@ export interface UserMessageEvent {
   queueId?: string;
   /** Present when the user-shaped turn was authored by Exocortex automation. */
   automation?: UserMessageAutomation;
+  /** His chat message's id (MessageMetadata.messageId); its id line is already out of `text`. */
+  messageId?: string;
 }
 
 /** Authoritative full queue snapshot, broadcast after every mutation and during bootstrap. */

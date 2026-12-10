@@ -216,7 +216,7 @@ export function chatModelName(model: string): string {
  * The chat view's one dim row under a message to the owner
  * (Exocortex docs/owner-chat.md): `Opus-5.5 | 6m 34s | 8:17am`. A reply's time
  * working is its turn's own (not the run's work timer) and the clock its
- * finish; a sent message reads `↗ Opus-5.5 | 2m 5s | 8:29am | phone`, its time
+ * finish; a sent message reads `Opus-5.5 | 2m 5s | 8:29am | phone`, its time
  * working from its turn's start (`workStartedAt`, left out when unknown) to the
  * send. One whose push to his phone failed while he was away ends
  * `| phone failed` (F21, `sent.pushFailed`). No throughput or token counts; the
@@ -232,7 +232,8 @@ export function chatMetadataText(meta: MessageMetadata, opts: { now: number; act
     if (time) parts.push(time);
     if (opts.sent.route === "phone") parts.push("phone");
     else if (opts.sent.pushFailed) parts.push("phone failed");
-    return `↗ ${parts.join(" | ")}`;
+    // The chat's sent row carries no ↗ (Exocortex ac93a9cb); the other views keep it.
+    return parts.join(" | ");
   }
   const end = opts.active ? opts.now : meta.endedAt ?? opts.now;
   parts.push(formatDuration(Math.max(0, end - meta.startedAt)));
