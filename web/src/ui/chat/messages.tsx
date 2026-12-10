@@ -24,7 +24,7 @@ import { useLocalDay, useSecondTick } from "../time";
 import { AUTOMATION_LABELS, notificationBubble, notificationLabel, notificationPreview, ownerRelay, userBubble, type AssistantFold, type GutterEntry, type MergedFold, type LiveFold, type RunFold, type UserBubble } from "./fold";
 import { userMessageActions } from "../turns/RewindSheet";
 import { isSentMessage } from "./fold";
-import { ChatMetaLine, ChatNoticeRow, ChatSleepRow, ChatWorkingRow, chatSleep, SentRow } from "./sent";
+import { ChatMetaLine, ChatNoticeRow, ChatSleepRow, ChatWorkingRow, chatSleep, FailedSendRow, SentRow } from "./sent";
 import { isTerminalNotice } from "./metadata";
 
 /** Assistant messages show at most this many blocks before "Open all N blocks" (PAR-134). */
@@ -64,6 +64,8 @@ registerMessageAction({
 export const MessageRow = memo(function MessageRow({ msg, store, meta, live, fold, run, merged, gutter, note, chat = false, hidden = false }: { msg: Msg; store: TranscriptStore; meta: MessageMetadata | null; live?: boolean; fold?: AssistantFold | LiveFold | null; run?: RunFold | null; merged?: MergedFold | null; gutter?: GutterEntry | null; note?: string | null; chat?: boolean; hidden?: boolean }) {
   // The chat view (owner chat): quiet work leaves no row at all.
   if (hidden) return <div data-key={msg.key} class="row-hidden" />;
+  // A refused chat send, where he sent it (F8).
+  if (msg.kind === "user" && msg.failed) return <FailedSendRow failed={{ ...msg.failed, at: msg.metadata?.startedAt ?? 0, text: msg.text, ...(msg.images ? { images: msg.images } : {}) }} sending={msg.failed.sending === true} />;
   // The chat view's day row (F3).
   if (msg.kind === "system" && msg.day) return <div data-key={msg.key} class="chat-day" role="separator">{msg.text}</div>;
   // A message the agent sent the owner shows in every view, folded or not.

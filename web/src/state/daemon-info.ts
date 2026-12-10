@@ -23,6 +23,8 @@ export class DaemonInfoStore {
   readonly tools = signal<ReadonlyMap<string, ToolDisplayInfo>>(new Map());
   readonly externalStyles = signal<readonly ExternalToolStyle[]>([]);
   readonly providers = signal<readonly ProviderInfo[]>([]);
+  /** Which providers are signed in (tools_available); null until the daemon says. */
+  readonly authByProvider = signal<Readonly<Record<string, boolean>> | null>(null);
   readonly defaults = signal<ConversationDefaultsSnapshot | null>(null);
   /** Daemon paths for macro expansion (PAR-208); null until advertised. */
   readonly macroEnvironment = signal<MacroEnvironment | null>(null);
@@ -43,6 +45,7 @@ export class DaemonInfoStore {
           this.tools.value = new Map(e.tools.map((t) => [t.name, t]));
           this.externalStyles.value = e.externalToolStyles ?? [];
           this.providers.value = e.providers;
+          if (e.authByProvider) this.authByProvider.value = e.authByProvider;
           if (e.conversationDefaults) this.defaults.value = e.conversationDefaults;
           if (e.macroEnvironment) this.macroEnvironment.value = e.macroEnvironment;
         });

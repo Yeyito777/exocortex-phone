@@ -53,6 +53,8 @@ describe("titles & marks", () => {
   test("first line, mark stripped for display, Untitled chat when blank", () => {
     expect(displayTitle({ title: "🔥 Fix the build\nmore" })).toBe("Fix the build");
     expect(displayTitle({ title: "  " })).toBe("Untitled chat");
+    // The daemon's placeholder while it names a new conversation shows as nothing (F27).
+    expect(displayTitle({ title: "pending" })).toBe("");
     // Search keeps marks on ASCII-led titles and strips them from emoji-led ones.
     expect(searchTitle({ title: "🐛 crash" })).toBe("crash");
     expect(searchTitle({ title: "a 🐛 crash" })).toBe("a 🐛 crash");

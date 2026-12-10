@@ -428,3 +428,5 @@
 /* A history shorter than the pane sits right above the composer: in Chat, and in any view while older
    pages are still to come in above it, so an open draws the newest rows where they stay (F31). */
 .transcript.bottom .history-edge { margin-top: auto; }
+/* A chat send held while the link is down (F9): a dim `sending…`, the bubble as sent. */
+.row-user.held-send .held-label { font-style: normal; }

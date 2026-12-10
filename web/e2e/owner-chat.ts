@@ -167,6 +167,7 @@ if (finish && sock) {
   const pos = () => p.evaluate(() => { const e = document.querySelector(".transcript") as HTMLElement; return e.scrollHeight - e.clientHeight - e.scrollTop; });
   const scrollUp = async (px = 1600) => { await p.evaluate((d) => { const e = document.querySelector(".transcript") as HTMLElement; e.scrollTop = Math.max(0, e.scrollHeight - e.clientHeight - d); }, px); await p.waitForTimeout(400); };
   const cue = () => p.evaluate(() => (document.querySelector(".new-messages") as HTMLElement | null)?.innerText ?? null);
+  const idle = () => p.waitForFunction((id) => !(window as any).__exoApp.isStreaming(id), convId, { timeout: 90000, polling: 250 }).then(() => p.waitForTimeout(600), () => console.log("  (turn still running after 90s)"));
   // One mounted transcript (the live pass leaves its new conversation's page mounted too).
   await p.reload();
   await p.waitForFunction(() => (window as any).__exoApp?.client.status.value === "ready" && (window as any).__exoApp.sidebar.loaded.value, null, { timeout: 40000 });
@@ -309,14 +310,18 @@ if (finish && sock) {
     for (let i = 0; i < 60 && top === null; i++) {
       await p.waitForTimeout(500);
       top = await p.evaluate(() => {
-        const row = [...document.querySelectorAll(".vrows > .row-assistant, .vrows > .gutter-host")].find((r) => (r as HTMLElement).innerText.includes("Here is the full plan for the week")) as HTMLElement | undefined;
+        const all = [...document.querySelectorAll(".vrows > *")] as HTMLElement[];
+        const asked = all.findLastIndex((r) => r.innerText.includes("[S-LONG] the full plan please"));
+        const row = asked < 0 ? undefined : all.slice(asked + 1).find((r) => r.innerText.includes("Here is the full plan for the week"));
         const sc = document.querySelector(".transcript") as HTMLElement;
         return row ? row.getBoundingClientRect().top - sc.getBoundingClientRect().top : null;
       });
     }
     await p.waitForTimeout(800);
     const settled = await p.evaluate(() => {
-      const row = [...document.querySelectorAll(".vrows > .row-assistant, .vrows > .gutter-host")].find((r) => (r as HTMLElement).innerText.includes("Here is the full plan for the week")) as HTMLElement | undefined;
+      const all = [...document.querySelectorAll(".vrows > *")] as HTMLElement[];
+        const asked = all.findLastIndex((r) => r.innerText.includes("[S-LONG] the full plan please"));
+        const row = asked < 0 ? undefined : all.slice(asked + 1).find((r) => r.innerText.includes("Here is the full plan for the week"));
       const sc = document.querySelector(".transcript") as HTMLElement;
       return row ? row.getBoundingClientRect().top - sc.getBoundingClientRect().top : null;
     });
@@ -341,7 +346,46 @@ if (finish && sock) {
     check((await rows(p)).filter((r) => /Working/.test(r)).length === 0, "F10: no Working row beside it");
     // His next message wakes it.
     await send("thanks");
-    await p.waitForTimeout(16000);
+    await idle();
+  }
+
+  // F19: a send to a model not signed in waits in place, `waiting for sign-in`, and goes from that bubble.
+  {
+    await app(`window.__auth = app.daemon.authByProvider.value; app.daemon.authByProvider.value = { ...(window.__auth ?? {}), deepseek: false };`);
+    await send("[S-QSILENT] is the gym open late");
+    await p.waitForTimeout(700);
+    const held = await rows(p);
+    await shot("finish-signin-wait");
+    const waiting = held.findLast((r) => r.includes("is the gym open late"));
+    console.log(`  held: ${waiting}`);
+    check(!!waiting && /waiting for sign-in$/.test(waiting) && !held.some((r) => /^row-assistant: Working/.test(r)), "F19: `waiting for sign-in` under his bubble, no Working row");
+    await app(`app.daemon.authByProvider.value = window.__auth ?? null;`);
+    let sent = await rows(p);
+    for (let i = 0; i < 16 && !sent.some((r) => /^row-assistant: Working/.test(r)); i++) { await p.waitForTimeout(250); sent = await rows(p); }
+    const bubble = sent.filter((r) => r.includes("is the gym open late"));
+    console.log(`  after: ${JSON.stringify(sent.slice(-4))}`);
+    check(bubble.length === 1 && !/waiting for sign-in/.test(bubble[0]!) && sent.some((r) => /^row-assistant: Working/.test(r)), "F19: once signed in it goes from that bubble (one bubble, then Working)");
+    await idle();
+  }
+
+  // F9: a send while the link is down: `sending…`, no Working row; it goes when the link is back.
+  {
+    await app(`app.client.status.value = "offline";`);
+    await send("[S-QSILENT] and the pool");
+    await p.waitForTimeout(700);
+    const held = await rows(p);
+    await shot("finish-offline-send");
+    const waiting = held.findLast((r) => r.includes("and the pool"));
+    console.log(`  held: ${waiting}`);
+    check(!!waiting && /sending…$/.test(waiting) && !held.some((r) => /^row-assistant: Working/.test(r)), "F9: `sending…` under his bubble, no Working row, while the link is down");
+    await p.waitForTimeout(2000);
+    await app(`app.client.status.value = "ready";`);
+    let sent = await rows(p);
+    for (let i = 0; i < 16 && !sent.some((r) => /^row-assistant: Working/.test(r)); i++) { await p.waitForTimeout(250); sent = await rows(p); }
+    const bubble = sent.filter((r) => r.includes("and the pool"));
+    console.log(`  after: ${JSON.stringify(sent.slice(-4))}`);
+    check(bubble.length === 1 && !/sending…/.test(bubble[0]!) && sent.some((r) => /^row-assistant: Working · [0-2]s/.test(r)), "F9: on reconnect it goes, its time from then");
+    await idle();
   }
 
   // F31: a cold open places the chat once: the newest rows where they stay, no early spinner.

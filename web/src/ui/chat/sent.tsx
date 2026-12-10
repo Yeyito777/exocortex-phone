@@ -98,13 +98,20 @@ export function ChatNoticeRow({ msg, at }: { msg: SystemMsg; at: number | null }
   );
 }
 
-/** A chat send the daemon refused: his bubble stays where it was, marked (TUI `✗ not delivered`). */
-export function FailedSendRow({ failed }: { failed: FailedSend }) {
+/**
+ * A chat send the daemon refused: his bubble stays where he sent it, marked
+ * (TUI `✗ not delivered: <reason>`, F8). `sending`: held while the link is
+ * down, a dim `sending…` under it until it goes (F9); to a model not signed
+ * in, `waiting for sign-in` (F19).
+ */
+export function FailedSendRow({ failed, sending = false }: { failed: FailedSend; sending?: boolean }) {
   return (
-    <div class="row-user failed-send" data-key={`f:${failed.id}`}>
+    <div class={`row-user ${sending ? "held-send" : "failed-send"}`} data-key={`f:${failed.id}`}>
       <div class="bubble"><div class="bubble-text">{failed.text}</div></div>
       {failed.images?.length ? <ImageStrip images={failed.images} convId={failed.convId} square /> : null}
-      <div class="automation-label meta error-text">✗ not delivered: {failed.reason || "refused"}{failed.restored ? " · back in the composer" : ""}</div>
+      {sending
+        ? <div class="automation-label meta held-label">{failed.reason === "sign-in" ? "waiting for sign-in" : "sending…"}</div>
+        : <div class="automation-label meta error-text">✗ not delivered: {failed.reason || "refused"}</div>}
     </div>
   );
 }

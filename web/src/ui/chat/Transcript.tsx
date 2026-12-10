@@ -23,7 +23,8 @@ import { DEBUG, dlog } from "../../util/debug";
 import { computed, type ReadonlySignal } from "@preact/signals";
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "preact/hooks";
 import { ownerRelayedText, type MessageMetadata, type QueuedMessageInfo } from "../../daemon/types";
-import type { Msg, PendingAI, TranscriptState } from "../../state/transcript/model";
+import type { Msg, PendingAI, TranscriptState, UserMsg } from "../../state/transcript/model";
+import type { FailedSend } from "../../state/app";
 import type { TranscriptStore } from "../../state/transcripts";
 import { useApp } from "../context";
 import { IconArrowDown } from "../icons";
@@ -38,7 +39,7 @@ import { openFileLink } from "./filelinks";
 import { closeFoldsOnShowAll, disclosureSet, loadDisclosures } from "./expansion";
 import { isSentMessage, liveTurnAwaitsOwner, notificationLabel, ownSubagentIds, planFold, sameFold, sameGutter, sameRun, type GutterEntry, type AssistantFold, type LiveFold, type MergedFold, type OwnSubagent, type RunFold } from "./fold";
 import { isFoldedView } from "../../state/view";
-import { ChatSleepRow, chatSleep, FailedSendRow } from "./sent";
+import { ChatSleepRow, chatSleep } from "./sent";
 import { textScale } from "../a11y/textsize";
 import "./transcript.css";
 
@@ -224,6 +225,26 @@ function withDayRows(rows: readonly Row[], now: number): { rows: Row[]; lastDay:
   return { rows: out, lastDay: day };
 }
 
+/**
+ * His refused chat sends (F8) as rows where he sent them: before the first
+ * row that came after, so a reply landing later and his next messages go
+ * below, and the bubble never floats to the bottom.
+ */
+function withFailedSends(rows: Row[], failed: readonly (FailedSend & { sending?: true })[]): Row[] {
+  if (!failed.length) return rows;
+  const out = [...rows];
+  for (const f of [...failed].sort((a, b) => a.at - b.at)) {
+    let at = out.length;
+    for (let i = 0; i < out.length; i++) {
+      const t = rowTime(out[i]!.msg);
+      if (t !== null && t > f.at && !out[i]!.msg.key.startsWith("f:")) { at = i; break; }
+    }
+    const msg: UserMsg = { kind: "user", key: `f:${f.id}`, text: f.text, ...(f.images?.length ? { images: f.images } : {}), metadata: { startedAt: f.at } as MessageMetadata, failed: { id: f.id, convId: f.convId, reason: f.reason, restored: f.restored, ...(f.sending ? { sending: true } : {}) } };
+    out.splice(at, 0, { msg, meta: null, fold: null, folded: false, run: null, merged: null, gutter: null, note: null, chatHidden: false });
+  }
+  return out;
+}
+
 /** A message to him (a reply, a sent message, an error), for the new-message cue (F2). */
 function toOwner(r: Row): boolean {
   if (!rowShows(r)) return false;
@@ -385,10 +406,16 @@ export function Transcript({ store }: { store: TranscriptStore }) {
   const gutter = useStableGutter(plan?.gutter ?? null, (keys) => { for (const key of keys) heights.current.delete(key); });
   const chatHidden = plan?.chatHidden ?? NO_HIDDEN;
   const today = useLocalDay();
+  const allFailed = app.failedSends.value;
+  const allHeld = app.heldSends.value;
+  const failedHere = useMemo(() => (chat ? [
+    ...allFailed.filter((f) => f.convId === store.convId),
+    ...allHeld.filter((h) => h.convId === store.convId).map((h): FailedSend & { sending: true } => ({ id: h.id, convId: h.convId, at: h.at, text: h.text, ...(h.images ? { images: h.images } : {}), reason: h.waitingFor, restored: false, sending: true })),
+  ] : []), [chat, allFailed, allHeld, store.convId]);
   const days = useMemo(() => {
     const built = buildRows(messages, state.tail, !!pending, folds.byKey, runs, merged, gutter, isOpen, ownSubagent, chatHidden);
-    return chat ? withDayRows(built, Date.now()) : { rows: built, lastDay: null };
-  }, [messages, state.tail, !!pending, folds.byKey, runs, merged, gutter, toggled, ownSubagent, chatHidden, chat, today]);
+    return chat ? withDayRows(withFailedSends(built, failedHere), Date.now()) : { rows: built, lastDay: null };
+  }, [messages, state.tail, !!pending, folds.byKey, runs, merged, gutter, toggled, ownSubagent, chatHidden, chat, today, failedHere]);
   const rows = days.rows;
   // A cached chat whose turn started after it was saved: no start to time the footer from.
   // The chat's working row has no metadata line (no tokens/s while a reply is on its way).
@@ -890,7 +917,6 @@ export function Transcript({ store }: { store: TranscriptStore }) {
   const hasOlder = state.window.hasOlder && state.loaded;
   const loading = store.loading.value;
   const visibleRows = rows.slice(lo, hi);
-  const failedHere = chat ? app.failedSends.value.filter((f) => f.convId === store.convId) : [];
   // His turn suspended in a long Chrono call: one row where Working would be (F10).
   const suspended = chat && atEnd && !pending && state.loaded && liveTurnAwaitsOwner(messages, startsTranscript)
     ? chatSleep(app.sidebar.conversations.value.get(store.convId), null, messages) : null;
@@ -922,12 +948,11 @@ export function Transcript({ store }: { store: TranscriptStore }) {
             {visibleRows.map((r) => <MessageRow key={r.msg.key} msg={r.msg} store={store} meta={r.meta} fold={r.fold} run={r.run} merged={r.merged} gutter={r.gutter} note={r.note} chat={chat} hidden={r.chatHidden} />)
               // The chat shows his messages sent while a turn runs as delivered, above the turn's working row.
               // His messages sent today after a day that ended the chat get today's day row (F3).
-              .concat(atEnd && chat && days.lastDay !== today && (queued.some(ownerWords) || failedHere.length) ? [<div key="__today" data-key="__today" class="chat-day" role="separator">Today</div>] : [])
+              .concat(atEnd && chat && days.lastDay !== today && queued.some(ownerWords) ? [<div key="__today" data-key="__today" class="chat-day" role="separator">Today</div>] : [])
               .concat(atEnd && chat ? orderQueued(queued.filter(ownerWords)).map((q) => <QueuedRow key={`q:${q.id}`} q={q} delivered />) : [])
               .concat(suspended ? [<ChatSleepRow key="__sleep" rowKey="__sleep" sleep={suspended} />] : [])
               .concat(atEnd && showPending ? [<MessageRow key={pending!.key} msg={pendingAsMsg(pending!)} store={store} meta={pendingMeta} live fold={folds.live} chat={chat} />] : [])}
             {atEnd && !chat && orderQueued(collapse ? queued.filter((q) => ownQueued(q, ownSubagent)) : queued).map((q) => <QueuedRow key={`q:${q.id}`} q={q} />)}
-            {atEnd && chat && failedHere.map((f) => <FailedSendRow key={`f:${f.id}`} failed={f} />)}
           </div>
           {!atEnd && <div class="vspacer" data-key="__below" style={{ height: `${Math.round(estBelow)}px` }} />}
           <TranscriptStatus store={store} empty={!rows.length && !pending} />

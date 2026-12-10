@@ -62,7 +62,14 @@ export function firstLine(title: string): string {
 
 /** What a row shows: first line, mark stripped (the mark renders as its own glyph). */
 export function displayTitle(conv: Pick<ConversationSummary, "title">): string {
+  // The daemon's placeholder while it names a new conversation shows as nothing (TUI 8d51b963, F27).
+  if (isPendingTitle(conv.title)) return "";
   return stripMark(firstLine(conv.title)).trim() || "Untitled chat";
+}
+
+/** The daemon's placeholder title (`pending`) while a new conversation's real one is made. */
+export function isPendingTitle(title: string | null | undefined): boolean {
+  return title?.trim() === "pending";
 }
 
 /** Search haystack (getSearchFilterConversationTitle): marks are stripped only from non-ASCII-led titles. */

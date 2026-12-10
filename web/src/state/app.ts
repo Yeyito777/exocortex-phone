@@ -62,6 +62,8 @@ export const CHAT_SEND_TIMING: QueueTiming = "next-turn";
 export interface FailedSend {
   id: string;
   convId: string;
+  /** When he sent it: its bubble stays there in the chat (F8). */
+  at: number;
   text: string;
   images?: ImageAttachment[];
   reason: string;
@@ -70,6 +72,20 @@ export interface FailedSend {
 }
 
 const OLDER_PAGE_TURNS = 15;
+/** A chat send held while the link is down (TUI sendecho.ts holdOfflineSend, F9). */
+export interface HeldSend {
+  id: string;
+  convId: string;
+  at: number;
+  text: string;
+  images?: ImageAttachment[];
+  origin: SendOrigin;
+  /** What it waits for: the link, or its provider's sign-in (F19). */
+  waitingFor: "link" | "sign-in";
+}
+
+/** Refused chat sends, kept across reloads (their bubbles stay where he sent them, F8). */
+const FAILED_SENDS_KEY = "chat/failedSends";
 const INITIAL_BACKFILL_TURNS = 10;
 
 /** The history viewport in terminal cells, as the daemon sizes windows (load_conversation viewport). */
@@ -147,6 +163,9 @@ export class App {
   lastTypedAt = 0;
   /** Chat-view sends the daemon refused (their bubbles stay, marked), newest last. */
   readonly failedSends = signal<readonly FailedSend[]>([]);
+  /** Chat sends made while the link is down: held as `sending…` bubbles, sent once it's back (F9). */
+  readonly heldSends = signal<readonly HeldSend[]>([]);
+  private heldWatch: (() => void) | null = null;
   /** Whether the owner is at this phone, for the daemon's phone push (state/presence.ts). */
   presence: PresenceTracker | null = null;
   private readonly disposers: (() => void)[] = [];
@@ -201,12 +220,14 @@ export class App {
 
   /** Cold start: hydrate everything from storage (fast), before first render. */
   async hydrate(): Promise<void> {
-    const keys = ["settings", "ui", "cache/sidebar", "cache/daemon", "cache/convIndex", ...ScratchpadStore.KEYS];
+    const keys = ["settings", "ui", "cache/sidebar", "cache/daemon", "cache/convIndex", FAILED_SENDS_KEY, ...ScratchpadStore.KEYS];
     const t0 = performance.now();
     const v = await this.persist.getManyJSON(keys, (read) => startup.set("hydrate", read));
     const t1 = performance.now();
     batch(() => {
       this.settings.hydrate(v.settings);
+      const failed = v[FAILED_SENDS_KEY] as FailedSend[] | undefined;
+      if (Array.isArray(failed) && failed.length && !this.failedSends.peek().length) this.failedSends.value = failed.filter((f) => typeof f?.at === "number");
       const ui = v.ui as Partial<UiSnapshot> | undefined;
       this.ui.hydrate(ui ?? null);
       if (ui?.expanded) this.sidebar.expanded.value = new Set(ui.expanded);
@@ -822,6 +843,16 @@ export class App {
   }
 
   private deliverNow({ convId, body, timing, images, origin, idle }: Delivery): Promise<boolean> {
+    // The chat with the link down: his bubble shows `sending…` with no Working row, and goes once it's back (F9);
+    // to a model not signed in, `waiting for sign-in`, and goes from there once it can (F19).
+    if (!idle && convId && this.viewOf(convId) === "chat") {
+      if (this.client.status.peek() !== "ready") return Promise.resolve(this.holdSend(convId, body, images, origin, "link"));
+      const provider = this.signedOutProvider(convId);
+      if (provider) {
+        this.ui.toast(`${this.daemon.providers.peek().find((p) => p.id === provider)?.label ?? provider} isn't signed in. Sign in to send it.`, "warning");
+        return Promise.resolve(this.holdSend(convId, body, images, origin, "sign-in"));
+      }
+    }
     if (idle) return this.queueOps.queueIdle({ convId, text: body, waitTarget: idle.waitTarget, origin, ...(images ? { images } : {}), ...(idle.command ? { command: idle.command } : {}) });
     if (!convId) return this.newConversation(body, this.ui.newChatFolderId.value, images, origin);
     if (this.isStreaming(convId)) {
@@ -870,6 +901,9 @@ export class App {
   async sendMessage(convId: string, text: string, images?: ImageAttachment[], send: SendOrigin = {}): Promise<boolean> {
     const store = this.transcripts.get(convId);
     const startedAt = Date.now();
+    const chat = this.viewOf(convId) === "chat";
+    // His next send in the chat clears the bubbles of earlier refused ones.
+    if (chat) this.clearFailedSends(convId);
     const summary = this.sidebar.conversations.value.get(convId);
     store.dispatch({ type: "local_send", text, startedAt, ...(summary?.model ? { model: summary.model } : {}), ...(images ? { images } : {}) });
     this.drafts.clear(convId);
@@ -885,7 +919,9 @@ export class App {
     } catch (err) {
       // Never leave a message looking sent after telling the user it failed.
       store.dispatch({ type: "local_send_failed", startedAt });
-      this.failSend(send.draftId ?? convId, send.restoreText ?? text, `Not sent: ${err instanceof Error ? err.message : String(err)}`);
+      const reason = err instanceof Error ? err.message : String(err);
+      if (chat) this.recordFailedSend({ id: `s${startedAt}`, convId, at: startedAt, text, images, reason }, send);
+      else this.failSend(send.draftId ?? convId, send.restoreText ?? text, `Not sent: ${reason}`);
       return false;
     }
   }
@@ -894,7 +930,7 @@ export class App {
     const queueId = uuid().toLowerCase();
     const optimistic = { id: queueId, convId, text, timing, source: "daemon" as const, createdAt: Date.now(), ...(images?.length ? { images } : {}) };
     // A new send from the chat clears the bubbles of earlier refused ones.
-    if (send.fromChat && this.failedSends.peek().some((f) => f.convId === convId)) this.failedSends.value = this.failedSends.peek().filter((f) => f.convId !== convId);
+    if (send.fromChat) this.clearFailedSends(convId);
     this.sidebar.addOptimisticQueue(optimistic);
     this.drafts.clear(convId);
     this.haptic("light");
@@ -910,12 +946,7 @@ export class App {
       this.sidebar.removeQueued(queueId);
       const reason = err instanceof Error ? err.message : String(err);
       if (send.fromChat) {
-        // Shown as delivered: its bubble stays, marked, and the text returns to an empty composer.
-        const draftId = send.draftId ?? convId;
-        const restored = !(this.drafts.get(draftId) ?? "").trim();
-        if (restored) this.restoreDraft(draftId, send.restoreText ?? text);
-        this.failedSends.value = [...this.failedSends.peek(), { id: queueId, convId, text, ...(images?.length ? { images } : {}), reason, restored }];
-        this.notifyHaptic("error");
+        this.recordFailedSend({ id: queueId, convId, at: optimistic.createdAt, text, images, reason }, send);
         return false;
       }
       this.failSend(send.draftId ?? convId, send.restoreText ?? text, `Not queued: ${reason}`);
@@ -938,7 +969,7 @@ export class App {
     for (const f of this.sidebar.folders.value.values()) if (!f.pinned && (f.parentId ?? null) === folderId && f.sortOrder < minOrder) minOrder = f.sortOrder;
     const placeholder: ConversationSummary = {
       id: convId, provider: defaults?.provider ?? "anthropic", model: defaults?.model ?? "", effort: defaults?.effort ?? "high", fastMode: defaults?.fastMode ?? false,
-      createdAt: now, updatedAt: now, messageCount: 1, title: "", marked: false, pinned: false, streaming: true, unread: false,
+      createdAt: now, updatedAt: now, messageCount: 1, title: "pending", marked: false, pinned: false, streaming: true, unread: false,
       sortOrder: minOrder - 1, folderId,
       // A conversation he starts is top-level: a chat from its first frame when the daemon gives
       // listed ones a chat (docs/owner-chat.md; the TUI's optimistic sidebar row does the same).
@@ -984,6 +1015,76 @@ export class App {
    * A send failed: restore the text into its originating draft (after the
    * draft's newer text, if any) and show the error there (PAR-185/189).
    */
+  /**
+   * Hold a chat send while the link is down (F9): it is sent once the client
+   * is ready again, its start that moment, so Working and the reply's time
+   * leave the outage out.
+   */
+  private holdSend(convId: string, text: string, images: ImageAttachment[] | undefined, origin: SendOrigin, waitingFor: HeldSend["waitingFor"]): boolean {
+    this.clearFailedSends(convId);
+    this.heldSends.value = [...this.heldSends.peek(), { id: uuid().toLowerCase(), convId, at: Date.now(), text, ...(images?.length ? { images } : {}), origin, waitingFor }];
+    this.drafts.clear(origin.draftId ?? convId);
+    this.haptic("light");
+    // Retried when the link, a sign-in or a conversation's model changes.
+    this.heldWatch ??= effect(() => {
+      void this.client.status.value;
+      void this.daemon.authByProvider.value;
+      void this.sidebar.conversations.value;
+      if (this.heldSends.peek().length) queueMicrotask(() => void this.flushHeldSends());
+    });
+    return true;
+  }
+
+  /** The conversation's provider when the daemon says it isn't signed in, else null. */
+  private signedOutProvider(convId: string): string | null {
+    const auth = this.daemon.authByProvider.peek();
+    const provider = this.sidebar.conversations.peek().get(convId)?.provider;
+    return auth && provider && auth[provider] === false ? provider : null;
+  }
+
+  private flushing = false;
+  /** Send what was held, in order, from its bubble, once it can go. */
+  private async flushHeldSends(): Promise<void> {
+    if (this.flushing) return;
+    this.flushing = true;
+    try {
+      while (this.client.status.peek() === "ready") {
+        const next = this.heldSends.peek()[0];
+        if (!next || this.signedOutProvider(next.convId)) break;
+        this.heldSends.value = this.heldSends.peek().slice(1);
+        await this.deliverNow({ convId: next.convId, body: next.text, ...(next.images ? { images: next.images } : {}), origin: next.origin });
+      }
+    } finally {
+      this.flushing = false;
+    }
+  }
+
+  /**
+   * A chat send the daemon refused (F8): its bubble stays where he sent it,
+   * marked `✗ not delivered: <reason>`, kept across reloads; the text goes back
+   * to an empty composer.
+   */
+  private recordFailedSend(f: { id: string; convId: string; at: number; text: string; images?: ImageAttachment[] | undefined; reason: string }, send: SendOrigin): void {
+    const draftId = send.draftId ?? f.convId;
+    const restored = !(this.drafts.get(draftId) ?? "").trim();
+    if (restored) this.restoreDraft(draftId, send.restoreText ?? f.text);
+    const { images, ...rest } = f;
+    this.failedSends.value = [...this.failedSends.peek(), { ...rest, ...(images?.length ? { images } : {}), restored }];
+    this.saveFailedSends();
+    this.notifyHaptic("error");
+  }
+
+  private clearFailedSends(convId: string): void {
+    if (!this.failedSends.peek().some((f) => f.convId === convId)) return;
+    this.failedSends.value = this.failedSends.peek().filter((f) => f.convId !== convId);
+    this.saveFailedSends();
+  }
+
+  /** Saved without their images (a reload shows the text and the mark). */
+  private saveFailedSends(): void {
+    void this.persist.setJSON(FAILED_SENDS_KEY, this.failedSends.peek().map(({ images: _i, ...f }) => f));
+  }
+
   failSend(draftId: string, text: string, message: string): void {
     this.restoreDraft(draftId, text);
     this.composer.setError(draftId, message);

@@ -34,6 +34,8 @@ export interface UserMsg extends MsgBase {
   automation?: UserMessageAutomation;
   /** Local echo of a send the daemon has not confirmed yet. */
   optimistic?: boolean;
+  /** A chat send the daemon refused, shown where he sent it (made by the transcript, F8). */
+  failed?: { id: string; convId: string; reason: string; restored: boolean; sending?: boolean };
 }
 
 export interface AssistantMsg extends MsgBase {

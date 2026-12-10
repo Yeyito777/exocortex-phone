@@ -60,9 +60,9 @@ function ChatHeader({ convId }: { convId: string | null }) {
   const g = app.generation.resolve(convId, draftId);
   const effort = g.effort;
   const label = generationLabel(app, g, { effort: false });
-  // "pending" is the daemon's placeholder while it generates a new chat's title.
+  // "pending" is the daemon's placeholder while it generates a new chat's title: no title until the real one (F27).
   const named = summary?.title?.trim();
-  const title = convId ? ((named && named !== "pending" ? named : "") || (streaming || named === "pending" ? "New chat…" : "Untitled")) : "New chat";
+  const title = convId ? ((named && named !== "pending" ? named : "") || (streaming || named === "pending" || summary?.title === "" ? "" : "Untitled")) : "New chat";
 
   let subtitle = generationLabel(app, g);
   let dot: "accent" | "warning" | "error" | null = null;

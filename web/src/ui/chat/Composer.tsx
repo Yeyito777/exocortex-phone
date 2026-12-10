@@ -215,7 +215,9 @@ export function Composer({ draftId, convId }: { draftId: string; convId: string 
 
   const stop = () => { if (convId && !stopping) void app.abort(convId); };
 
-  const canSubmit = hasContent && !submitting && !busy && ready && (!isCommand || extCount === 0 || command?.name === "queue");
+  // The chat view takes a plain message with the link down; it waits under his bubble as `sending…` (F9).
+  const holds = !isCommand && !!convId && app.viewOf(convId) === "chat";
+  const canSubmit = hasContent && !submitting && !busy && (ready || holds) && (!isCommand || extCount === 0 || command?.name === "queue");
   const idleTrailing = exts.filter((x) => x.IdleTrailing);
   const showSend = hasContent || submitting || idleTrailing.length === 0;
 
