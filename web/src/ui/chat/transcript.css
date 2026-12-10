@@ -392,7 +392,8 @@
 
 /* ── owner chat (Exocortex docs/owner-chat.md) ────────── */
 .chat-working { pointer-events: none; }
-.chat-working .turn-fold-label { letter-spacing: 0.04em; }
-.meta-line.sent-line, .meta-line.chat-meta { letter-spacing: 0.04em; }
+/* Owner chat rows read exactly like the TUI's ("Working · 16s", "Opus 5.5 | 11s | 10:32am",
+   "↗ 3:41pm · phone"): no inherited eyebrow/meta uppercase or tracking. */
+.chat-working .eyebrow, .meta-line.sent-line, .meta-line.chat-meta { text-transform: none; letter-spacing: 0; }
 .row-user.failed-send .bubble { opacity: 0.86; }
 .row-user.failed-send .automation-label { font-style: normal; color: var(--error); }

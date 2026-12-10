@@ -60,6 +60,13 @@ for (const view of ["chat", "messages", "work", "detail"] as const) {
   console.log(`--- ${view}\n${(await rows(p)).slice(-12).join("\n")}`);
 }
 await setView("chat");
+{
+  // Footer rows read like the TUI's: "Opus 5.5 | 11s | 10:32am", "↗ Opus 5.5 | 1m 26s | yesterday 8:01pm | phone".
+  const lines = await p.evaluate(() => [...document.querySelectorAll(".chat-meta, .sent-line")].map((e) => (e as HTMLElement).innerText.trim()));
+  const tui = /^(↗ )?[A-Z][\w .-]* \| (\d+[wdhms] ?)+ \| ((yesterday|[A-Z][a-z]{2} \d+( \d{4})?) )?\d{1,2}:\d\d(am|pm)( \| phone)?$/;
+  console.log(`--- chat footers\n${lines.join("\n")}`);
+  check(lines.length > 0 && lines.every((l) => tui.test(l)), "chat footers: the TUI's text exactly (case, separators, am/pm)");
+}
 
 if (live && sock) {
   const { connect } = await import("node:net");
@@ -71,8 +78,8 @@ if (live && sock) {
   });
   const frames: string[][] = [];
   const sample = async (ms: number, every = 150) => { const end = Date.now() + ms; while (Date.now() < end) { frames.push(await rows(p)); await p.waitForTimeout(every); } };
-  // innerText follows the eyebrow's text-transform: "WORKING · 3S".
-  const workingRows = (f: string[]) => f.filter((r) => /^row-assistant: working\b/i.test(r)).length;
+  // The TUI's text exactly ("Working · 3s"): innerText follows text-transform, so case is checked too.
+  const workingRows = (f: string[]) => f.filter((r) => /^row-assistant: Working · \d+[smhdw]/.test(r)).length;
   const dumpBad = (label: string, list: string[][], ok: (f: string[]) => boolean) => {
     const bad = list.find((f) => !ok(f));
     if (bad) console.log(`  first bad frame (${label}):\n    ${bad.slice(-6).join("\n    ")}`);
