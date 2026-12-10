@@ -42,6 +42,21 @@ const STORAGE_DIR = resolve(WEB_DIR, flag("storage", process.env.EXO_DEV_STORAGE
 const SSH = "/usr/bin/ssh";
 const DAEMON_SOCKET = flag("daemon-socket", process.env.EXO_DAEMON_SOCKET);
 const DAEMON_PORT = 46281;
+// Phone-link emulation (startup profiling): downlink bandwidth shared by every
+// channel, a one-way delay on each chunk and channel open, and the SSH handshake time.
+const LINK_KBPS = Number(flag("link-kbps", "0"));
+const LINK_RTT_MS = Number(flag("link-rtt", "0"));
+const SSH_CONNECT_MS = Number(flag("ssh-connect-ms", "0"));
+let linkFreeAt = 0;
+/** Waits until `bytes` would have crossed the emulated link. */
+async function linkDelay(bytes: number): Promise<void> {
+  if (!LINK_KBPS && !LINK_RTT_MS) return;
+  const now = performance.now();
+  const start = Math.max(now, linkFreeAt);
+  linkFreeAt = start + (LINK_KBPS ? (bytes * 8) / LINK_KBPS : 0);
+  const at = linkFreeAt + LINK_RTT_MS / 2;
+  if (at > now) await Bun.sleep(at - now);
+}
 const CONTROL = ["-o", "BatchMode=yes", "-o", "ControlMaster=auto", "-o", `ControlPath=/tmp/exo-dev-ssh-%C`, "-o", "ControlPersist=300", "-o", "ServerAliveInterval=10"];
 
 type SessionData = { id: number; channels: Set<string> };
@@ -68,6 +83,7 @@ async function probeSSH(): Promise<void> {
   // A local test daemon needs no ssh (whale cannot ssh to itself).
   const proc = Bun.spawn(DAEMON_SOCKET ? ["test", "-S", DAEMON_SOCKET] : [SSH, ...CONTROL, SSH_HOST, "true"], { stdout: "ignore", stderr: "pipe" });
   const code = await proc.exited;
+  if (SSH_CONNECT_MS) await Bun.sleep(SSH_CONNECT_MS);
   if (code === 0) {
     setSSH({ state: "connected", attempt: 0, connectedAt: Date.now(), nextRetryAt: undefined });
   } else {
@@ -120,6 +136,7 @@ function openChannel(owner: ServerWebSocket<SessionData>, port: number, framing:
     const decoder = new TextDecoder();
     let partial = "";
     for await (const chunk of proc.stdout) {
+      await linkDelay(chunk.length);
       if (framing === "raw") {
         emitTo(owner, [{ type: "channel.data", channelId: id, base64: Buffer.from(chunk).toString("base64") }]);
         continue;
@@ -246,6 +263,7 @@ async function handle(ws: ServerWebSocket<SessionData>, method: string, params: 
       simulateDrop("disconnected by app");
       return null;
     case "channel.open":
+      if (LINK_RTT_MS) await Bun.sleep(LINK_RTT_MS);
       return { channelId: openChannel(ws, Number(p.port), p.framing === "raw" ? "raw" : "lines") };
     case "channel.write": {
       const ch = channels.get(p.channelId);

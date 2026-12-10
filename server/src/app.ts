@@ -184,6 +184,7 @@ export async function startServer(opts: AppOptions & { pollMs?: number }) {
     port: opts.port ?? 46283,
     handler: createHandler(opts.store, opts.voice, opts.video),
     maxBodyBytes: (method, target) => (method === "PUT" && target.startsWith(VOICE_PREFIX) ? MAX_VOICE_BODY : MAX_REPORT_BODY),
+    accessLog: process.env.EXO_PHONE_UPDATES_ACCESS_LOG !== "0",
   });
   return {
     server,

@@ -69,6 +69,11 @@ export class SidebarStore {
   /** An authoritative list arrived from the daemon this session. */
   readonly loaded = signal(false);
   readonly fromCache = signal(false);
+  /**
+   * Folder totals saved with the first-paint cache, which holds only the rows
+   * the sidebar shows at once: shown until a whole list (stored or live) is in.
+   */
+  readonly cachedFolderActivity = signal<ReadonlyMap<string, FolderActivity> | null>(null);
   readonly search = signal("");
   readonly expanded = signal<ReadonlySet<string>>(new Set());
   /** Global daemon queue (queue_updated), shared with the chat view. */
@@ -182,6 +187,11 @@ export class SidebarStore {
       const q = this.queueByConv.value;
       const local = this.localStreaming.value;
       const out = new Map<string, FolderActivity>();
+      const cached = this.cachedFolderActivity.value;
+      if (cached) {
+        for (const id of folders.keys()) out.set(id, { ...(cached.get(id) ?? emptyFolderActivity()) });
+        return out;
+      }
       for (const id of folders.keys()) out.set(id, emptyFolderActivity());
       for (const c of this.conversations.value.values()) {
         let fid = c.folderId ?? null;
@@ -295,7 +305,8 @@ export class SidebarStore {
     }
   }
 
-  replaceAll(conversations: ConversationSummary[], folders: FolderSummary[] | undefined, fromCache = false): void {
+  /** `partial`: the first-paint cache (some rows only; folder totals in cachedFolderActivity). */
+  replaceAll(conversations: ConversationSummary[], folders: FolderSummary[] | undefined, fromCache = false, partial = false): void {
     // Keep identities of unchanged rows so a re-sent multi-megabyte list re-renders nothing.
     const prevC = this.authConversations.peek();
     const prevF = this.authFolders.peek();
@@ -327,6 +338,7 @@ export class SidebarStore {
       if (sameF) nextF = null;
     }
     batch(() => {
+      if (!partial) this.cachedFolderActivity.value = null;
       this.setAuth(same ? null : nextC, nextF);
       if (!fromCache) this.loaded.value = true;
       this.fromCache.value = fromCache;
@@ -518,10 +530,21 @@ export class SidebarStore {
   }
 
   /** Authoritative snapshot for the on-device cache (pre-optimistic; no unconfirmed rows). */
-  cacheSnapshot(): { conversations: ConversationSummary[]; folders: FolderSummary[] } {
+  /**
+   * The first-paint cache: what the sidebar shows at once (top level, pinned,
+   * expanded folders, `keep`), every folder, and each folder's totals. The
+   * whole list is kept apart (daemon/sidebar-cache.ts) and loaded after paint.
+   */
+  cacheSnapshot(keep: readonly (string | null)[] = []): { conversations: ConversationSummary[]; folders: FolderSummary[]; folderActivity: [string, FolderActivity][] } {
+    const expanded = this.expanded.peek();
     const conversations: ConversationSummary[] = [];
-    for (const c of this.authConversations.peek().values()) if (!this.optimisticConvs.has(c.id)) conversations.push(c);
-    return { conversations, folders: [...this.authFolders.peek().values()] };
+    for (const c of this.authConversations.peek().values()) {
+      if (this.optimisticConvs.has(c.id)) continue;
+      if (!c.folderId || c.pinned || expanded.has(c.folderId) || keep.includes(c.id)) conversations.push(c);
+    }
+    const folderActivity: [string, FolderActivity][] = [];
+    for (const [id, a] of this.folderActivity.peek()) if (a.count) folderActivity.push([id, { ...a, streaming: 0, warning: false, agents: 0, commands: 0, chrono: 0 }]);
+    return { conversations, folders: [...this.authFolders.peek().values()], folderActivity };
   }
 }
 

@@ -65,7 +65,7 @@ export async function httpGetBytes(bridge: Bridge, path: string, timeoutMs = 60_
 }
 
 /** The whole response, head and all. */
-async function httpRaw(bridge: Bridge, path: string, timeoutMs: number): Promise<Uint8Array> {
+async function httpRaw(bridge: Bridge, path: string, timeoutMs: number, method = "GET", body?: string): Promise<Uint8Array> {
   const { channelId } = await bridge.call("channel.open", { port: UPDATE_SERVER_PORT, framing: "raw" });
   const chunks: Uint8Array[] = [];
   return new Promise<Uint8Array>((resolve, reject) => {
@@ -86,9 +86,16 @@ async function httpRaw(bridge: Bridge, path: string, timeoutMs: number): Promise
     const timer = setTimeout(() => finish(new Error("The update server did not answer.")), timeoutMs);
     const offData = bridge.on("channel.data", (e) => { if (e.channelId === channelId) chunks.push(decodeBase64(e.base64)); });
     const offClosed = bridge.on("channel.closed", (e) => { if (e.channelId === channelId) finish(chunks.length ? undefined : new Error(e.error ?? "The update server closed the connection.")); });
-    const req = `GET ${path} HTTP/1.1\r\nHost: 127.0.0.1:${UPDATE_SERVER_PORT}\r\nConnection: close\r\n\r\n`;
+    const head = `${method} ${path} HTTP/1.1\r\nHost: 127.0.0.1:${UPDATE_SERVER_PORT}\r\nConnection: close\r\n`;
+    const req = body === undefined ? `${head}\r\n` : `${head}Content-Type: application/json\r\nContent-Length: ${new TextEncoder().encode(body).length}\r\n\r\n${body}`;
     bridge.call("channel.write", { channelId, data: req }).catch((err: unknown) => finish(err instanceof Error ? err : new Error(String(err))));
   });
+}
+
+/** POST one JSON report to the update server's log (`/v1/report`, docs/UPDATES.md). */
+export async function postReport(bridge: Bridge, report: Record<string, unknown>, timeoutMs = 15_000): Promise<void> {
+  const r = parseHttpResponse(await httpRaw(bridge, "/v1/report", timeoutMs, "POST", JSON.stringify(report)));
+  if (r.status !== 200) throw new Error(`Update server answered ${r.status}.`);
 }
 
 export async function fetchReleases(bridge: Bridge): Promise<ReleaseInfo[]> {

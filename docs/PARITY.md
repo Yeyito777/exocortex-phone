@@ -107,6 +107,8 @@ all UI, protocol handling and state.
 | PAR-048 | On `memory.warning`, drop the warm tier, image caches and off-screen rendered rows. | BRIDGE | P1 | |
 | PAR-049 | **History delta cache.** Send `cachedEntryHashes` (SHA-256 of `JSON.stringify(entry)`, at most 2048) and rebuild from `entryOrder`. On an invalid delta, retry once without hints. | `P:CachedHistoryRequest`, `TUI:history-cache.ts`, `Exocortex/docs/ssh-history-cache.md` | P2 | Saves bandwidth on cellular. |
 | PAR-050 | Persist the sidebar only after one authoritative load (`hasLoadedSidebar`). Histories for deleted conversations are pruned. | `CM:346-358,1346-1354` | P0 | |
+| PAR-418 | **Conversation list by digest** (`sidebar-digest-sync`, Exocortex `tui/src/sidebar-cache.ts`). The client keeps the daemon's exact serialized rows (`daemon/sidebar-cache.ts`), follows the sidebar events, and sends a digest (256 bucket hashes + folders) before the bootstrap ping, in a second `client_capabilities` after the open chat's load; the daemon answers with only the differing buckets and the list is rebuilt before anything else sees it (a delta it cannot rebuild asks for `list_conversations`). The rows are stored gzip+base64 under `cache/sidebar-rows` (3.5 MB → 440 KB for 7066 conversations), saved at most every 30 s and on background, loaded after first paint, digest precomputed meanwhile. Measured: 4.2 MB per connect → 155 KB. | `P:ClientCapabilitiesCommand.sidebarDigest`, `shared/sidebar-digest.ts` | P0 | `test/sidebar-cache.test.ts` checks the digest against the daemon's algorithm. |
+| PAR-419 | **First-paint sidebar cache is slim** (`cache/sidebar` v2): the rows shown at once (top level, pinned, expanded folders, the open chat), every folder and each folder's totals (count, unread; live work zeroed), shown until a whole list is in. The stored whole list fills the sidebar only if the daemon's has not come 3 s after it loaded. v1 caches still load. Before: 3.5 MB read and parsed before first paint. | `CM:285-315` | P0 | Replaces the 12 MB bound of PAR-040 for the sidebar. |
 
 ## 4. Sidebar & organisation
 
@@ -462,6 +464,7 @@ all UI, protocol handling and state.
 | PAR-319 | **Real push** through APNs (`push.register` → token sent to a relay on whale) for completions while the app is suspended. | BRIDGE `push.*`, `app-modernization-todo` | P2 | Needs a server-side relay. |
 | PAR-416 | **Owner chat pings** (TUI rule). In an owner chat seen in Chat, the phone notifies only for a message to him: a turn that answered him (`conversation_updated.ownerReply`, body = its reply) and a sent message (`ownerMessage`, body = that message); quiet work never notifies. Elsewhere a finish notifies only when the daemon says the turn truly finished (`ownerTurnFinished: true`), so restarts, aborts and chained turns stay silent. PAR-312 and PAR-315 still apply. | `Exocortex/docs/owner-chat.md` (pings), `TUI:ping.ts` | P0 | `state/ops/notify.ts` `pingFor` |
 | PAR-417 | **Presence** (`client_presence {focused, lastInputAt}`). The daemon skips the Discord push of a sent message while some client is present (focused, input within 10 minutes). The phone says `focused: true` only while it is in the foreground **and** its notifications are on (so it can show the message itself), refreshing input at most once a minute; backgrounded, disconnected or with notifications off it says `focused: false`. A wrong guess costs a duplicate, never a missed message. Sent only to daemons that offer `send_user_message`. | `Exocortex/docs/owner-chat.md` (presence), `P:ClientPresenceCommand` | P1 | `state/presence.ts` |
+| PAR-421 | **Token statistics on demand** (`token-stats-on-demand`): the ~0.7 MB `token_stats` snapshot is no longer pushed on every connect and turn; the Token statistics screen asks for it (`get_token_stats`) when it opens, and Usage always offers the row. | `P:GetTokenStatsCommand` | P1 | |
 
 ## 17. Settings, themes & appearance
 
@@ -522,6 +525,7 @@ all UI, protocol handling and state.
 | PAR-357 | Native event batches (`__exoNative.dispatch`) are processed in order and unknown native event types are ignored. | BRIDGE | P0 | |
 | PAR-358 | A FakeBridge fixture replays recorded daemon sessions for tests: streaming, completion, injected turns, rewind and reconnect. | BRIDGE, `T/CMR` scenarios | P1 | Port the old regression scenarios (§24). |
 | PAR-359 | A DevBridge supports desktop-browser development against the real daemon through `ssh whale -W`. | BRIDGE | P1 | |
+| PAR-420 | **Startup and resume timing reports.** Each cold start reports `startup` to the update server's log with ms since page start for boot, bridge, hydrated, render, paint, ssh, channel, ready, sidebar, chat, chatPaint, the storage read/parse sizes and times, and the bytes the daemon sent; each foreground after background reports `resume` (at most one per 2 min). Updater errors the shell retries silently are logged once per distinct message per boot (`update check failed: …`). | `web/src/state/ops/startup.ts`, `e2e/startup-profile.ts` | P1 | `bun run publish -- --reports` |
 
 ## 21. Accessibility
 
@@ -548,6 +552,7 @@ includes `messages.ts`, `model-display.ts`, `daybreak.ts`, `duration.ts`, `goals
 |---|---|---|
 | `client_capabilities` (`history-folded-elision`, `scratchpad` + `scratchpadHashes`) | 017, 037, 408, 409 | P0 |
 | `client_presence` | 417 | P1 |
+| `get_token_stats` (`token-stats-on-demand`: the Token statistics screen only) | 421 | P1 |
 | `ping` (bootstrap / `updateStatusOnly` resume probe / `/ping`) | 019, 020, 024, 233, 086 | P0 |
 | `subscribe` / `unsubscribe` | 018, 091, 106 | P0 |
 | `list_conversations` | 062, 073, 074 | P0 |

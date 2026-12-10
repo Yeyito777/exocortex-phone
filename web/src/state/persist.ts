@@ -42,15 +42,21 @@ export class Persist {
     }
   }
 
-  async getManyJSON(keys: string[]): Promise<Record<string, unknown>> {
+  /** `timing` gets how long the read and the parse took and how big each value was (startup timing). */
+  async getManyJSON(keys: string[], timing?: (t: { storageMs: number; parseMs: number; kb: Record<string, number> }) => void): Promise<Record<string, unknown>> {
     if (!keys.length) return {};
     try {
+      const t0 = performance.now();
       const raw = await this.bridge.call("storage.getMany", { keys });
+      const t1 = performance.now();
       const out: Record<string, unknown> = {};
+      const kb: Record<string, number> = {};
       for (const [k, v] of Object.entries(raw)) {
         if (v == null) continue;
+        kb[k] = Math.round(v.length / 1024);
         try { out[k] = JSON.parse(v); } catch { /* corrupt entry */ }
       }
+      timing?.({ storageMs: Math.round(t1 - t0), parseMs: Math.round(performance.now() - t1), kb });
       return out;
     } catch {
       return {};
@@ -76,13 +82,36 @@ export class Persist {
    * written); returning null removes the key.
    */
   schedule(key: string, delayMs: number, produce: () => unknown): void {
-    const existing = this.timers.get(key);
-    if (existing) clearTimeout(existing);
-    this.pendingValues.set(key, () => {
+    this.scheduleText(key, delayMs, () => {
       const v = produce();
       return v == null ? null : JSON.stringify(v);
     });
+  }
+
+  /** Like schedule, for a value that is already the stored text (no JSON encoding). */
+  scheduleText(key: string, delayMs: number, produce: () => string | null): void {
+    const existing = this.timers.get(key);
+    if (existing) clearTimeout(existing);
+    this.pendingValues.set(key, produce);
     this.timers.set(key, setTimeout(() => void this.flushKey(key), delayMs));
+  }
+
+  isScheduled(key: string): boolean {
+    return this.pendingValues.has(key);
+  }
+
+  async setText(key: string, value: string): Promise<void> {
+    await this.bridge.call("storage.set", { key, value });
+  }
+
+  /** A stored value as text, or null. */
+  async getText(key: string): Promise<string | null> {
+    try {
+      const raw = await this.bridge.call("storage.getMany", { keys: [key] });
+      return raw[key] ?? null;
+    } catch {
+      return null;
+    }
   }
 
   private cancel(key: string): void {

@@ -157,8 +157,12 @@ export class Transcripts {
   private cacheIndex: string[] = [];
 
   async loadCacheIndex(): Promise<string[]> {
-    const idx = await this.persist.getJSON<string[]>("cache/convIndex");
-    this.cacheIndex = Array.isArray(idx) ? idx.filter((x) => typeof x === "string").slice(0, CACHE_MAX_CONVERSATIONS) : [];
+    return this.setCacheIndex(await this.persist.getJSON<string[]>("cache/convIndex"));
+  }
+
+  /** The index as read with the rest of the boot keys (saves a storage round trip). */
+  setCacheIndex(idx: unknown): string[] {
+    this.cacheIndex = Array.isArray(idx) ? idx.filter((x): x is string => typeof x === "string").slice(0, CACHE_MAX_CONVERSATIONS) : [];
     return this.cacheIndex;
   }
 

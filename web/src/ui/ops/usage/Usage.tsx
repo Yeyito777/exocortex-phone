@@ -78,7 +78,7 @@ export function UsageLimits({ withAccounts = true }: { withAccounts?: boolean })
       {!entries.length && <div class="ops-empty-row meta">{connected ? "Waiting for provider usage…" : "Connect to load usage"}</div>}
       {entries.map(([provider, e]) => <ProviderCard key={provider} v={providerUsageView(provider, e.usage, e.receivedAt, connected, now)} />)}
       {showAccounts && <NavRow label="Accounts" detail="Sign-in, limits and conversations per account" onClick={() => openAccounts(app)} />}
-      {app.daemon.tokenStats.value && <NavRow label="Token statistics" detail={`Today ${formatTokens(app.daemon.tokenStats.value.today.totalTokens)} tokens · daily heatmap, models, cost`} onClick={openTokens} />}
+      <NavRow label="Token statistics" detail={app.daemon.tokenStats.value ? `Today ${formatTokens(app.daemon.tokenStats.value.today.totalTokens)} tokens · daily heatmap, models, cost` : "Daily heatmap, models, cost"} onClick={openTokens} />
     </div>
   );
 }

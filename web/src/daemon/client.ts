@@ -8,6 +8,7 @@
  * delivered to `onEvents` listeners in wire order, one call per bridge batch.
  */
 import { signal, type ReadonlySignal } from "@preact/signals";
+import { SidebarCache, type SidebarDigest } from "./sidebar-cache";
 import type { Bridge, SSHState } from "../bridge/types";
 import type { ClientCapabilitiesCommand, ClientCapability, Command, Event } from "./types";
 
@@ -19,6 +20,10 @@ export const CLIENT_CAPABILITIES: ClientCapability[] = [
   "sidebar-reorder-delta",
   "sidebar-state-patch",
   "history-block-pagination",
+  // token_stats only when asked (get_token_stats, the Token statistics screen): not ~0.7 MB on every connect and turn.
+  "token-stats-on-demand",
+  // The conversation list (MBs) comes as a delta against the copy this client holds (daemon/sidebar-cache.ts).
+  "sidebar-digest-sync",
   // Folded pages leave out the work they hide; it is fetched with load_display_blocks (state/elided-loader.ts).
   "history-folded-elision",
   // Scratchpad contents by hash: the bootstrap `scratchpads` and `scratchpad_updated` (state/scratchpad.ts).
@@ -319,6 +324,11 @@ export class DaemonClient {
       for (const hook of this.connectedHooks) {
         try { await hook(ctx); } catch (err) { this.log("warn", "connect hook failed", errorText(err)); }
       }
+      // The open chat is already asked for; the digest only has to precede the bootstrap ping
+      // (capabilities add up, so a second message carries it).
+      const sidebarDigest = await this.sidebarDigest();
+      if (this.generation !== generation) return;
+      if (sidebarDigest) this.write({ type: "client_capabilities", capabilities: ["sidebar-digest-sync"], sidebarDigest });
       const t0 = Date.now();
       await this.request({ type: "ping" }, { timeoutMs: this.opts.handshakeTimeoutMs, waitForReady: false, accept: (e) => e.type === "pong" });
       if (this.generation !== generation) return;
@@ -375,15 +385,46 @@ export class DaemonClient {
     });
   }
 
+  /** sidebar-digest-sync: the held conversation list (loaded from storage by the app, kept current here). */
+  readonly sidebarCache = new SidebarCache();
+  /** Which daemon this connection reaches (SSH host + host key); null keeps the cache out of it. */
+  sidebarScope: (() => string | null) | null = null;
+  /** Resolves when the stored list is loaded; the first handshake waits for it briefly. */
+  sidebarCacheLoaded: Promise<void> | null = null;
+
+  private async sidebarDigest(): Promise<SidebarDigest | null> {
+    const scope = this.sidebarScope?.();
+    if (!scope) return null;
+    if (this.sidebarCacheLoaded) await Promise.race([this.sidebarCacheLoaded, new Promise((r) => setTimeout(r, 1500))]);
+    try {
+      return await this.sidebarCache.beginSync(scope);
+    } catch {
+      this.sidebarCache.cancelSync();
+      return null;
+    }
+  }
+
+  /** What came in since the connection opened: total characters and the largest line per event type (startup timing). */
+  readonly inbound = { chars: 0, lines: 0, largest: new Map<string, number>() };
+
   private receive(lines: string[]): void {
     this.lastInboundAt = Date.now();
     const t0 = performance.now();
     const events: Event[] = [];
     for (const line of lines) {
       if (!line || line === "\r") continue;
+      this.inbound.chars += line.length;
+      this.inbound.lines += 1;
       try {
         const parsed = JSON.parse(line);
-        if (parsed && typeof parsed.type === "string") events.push(parsed as Event);
+        if (parsed && typeof parsed.type === "string") {
+          const scope = this.sidebarScope?.() ?? null;
+          const event = scope ? this.sidebarCache.receive(parsed as Event, scope) : (parsed as Event);
+          // A delta this copy cannot rebuild: ask for the whole list.
+          if (event) events.push(event);
+          else this.write({ type: "list_conversations" });
+          if (line.length > (this.inbound.largest.get(parsed.type) ?? 0)) this.inbound.largest.set(parsed.type, line.length);
+        }
       } catch {
         this.log("warn", "unparseable daemon line", line.slice(0, 200));
       }
@@ -440,6 +481,8 @@ export class DaemonClient {
       this.latencyS.value = Date.now() - t0;
       return true;
     } catch (err) {
+      // Bytes arrived while the pong waited behind them (a catch-up on a slow link): the channel is alive.
+      if (this.generation === generation && err instanceof RequestTimeoutError && this.lastInboundAt > t0) return true;
       if (this.generation === generation && !(err instanceof ConnectionLostError)) {
         this.log("warn", "daemon liveness probe failed; reconnecting", errorText(err));
         this.reconnect("The daemon stopped answering.");

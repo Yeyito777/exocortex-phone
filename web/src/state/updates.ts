@@ -30,6 +30,7 @@ export class UpdatesStore {
     this.bridge.on("updates.state", (e) => {
       const { type: _t, ...status } = e;
       this.status.value = status;
+      this.reportError(status);
       if (status.staged) this.staged.value = status.staged;
       else if (status.state !== "staged") this.staged.value = null;
     });
@@ -43,6 +44,19 @@ export class UpdatesStore {
     effect(() => {
       if (this.staged.value) queueMicrotask(() => this.maybeApply());
     });
+  }
+
+  private reportedErrors = new Set<string>();
+
+  /**
+   * The shell retries a failed check or download by itself but never reports
+   * it: put each distinct error in the update server's log once per boot, so a
+   * release that does not land can be explained without the phone in hand.
+   */
+  private reportError(status: UpdateStatus): void {
+    if (status.state !== "error" || !status.lastError || this.reportedErrors.has(status.lastError) || this.reportedErrors.size >= 5) return;
+    this.reportedErrors.add(status.lastError);
+    this.bridge.send("shell.log", { level: "warn", message: `update check failed: ${status.lastError}`, data: { current: status.current.version, staged: status.staged?.version ?? null } });
   }
 
   stop(): void {

@@ -11,6 +11,7 @@ import { render } from "preact";
 import { detectBridge } from "./bridge";
 import type { Bridge } from "./bridge/types";
 import { App } from "./state/app";
+import { startup } from "./state/ops/startup";
 import { AppContext } from "./ui/context";
 import { preloadLazyChunks, setLazyFailureReporter } from "./ui/lazy";
 import { Root } from "./ui/Root";
@@ -66,10 +67,12 @@ function devSafeAreas(): void {
 async function boot(): Promise<void> {
   // Boot timing (Diagnostics, e2e): module evaluated → first render.
   performance.mark("exo:boot");
+  startup.mark("boot");
   devSafeAreas();
   const bridge = await detectBridge();
   installErrorForwarding(bridge);
   await bridge.start();
+  startup.mark("bridge");
   const app = new App(bridge);
   (window as unknown as { __exoApp?: App }).__exoApp = app;
   setLazyFailureReporter((message) => app.ui.toast(message, "error"));
@@ -81,9 +84,12 @@ async function boot(): Promise<void> {
     // A corrupt cache must never keep the app from booting (the watchdog would roll back).
     bridge.send("shell.log", { level: "error", message: `hydrate failed: ${err instanceof Error ? err.message : String(err)}` });
   }
+  startup.mark("hydrated");
   const mount = document.getElementById("app")!;
   render(<AppContext.Provider value={app}><Root /></AppContext.Provider>, mount);
   performance.mark("exo:first-render");
+  startup.mark("render");
+  requestAnimationFrame(() => startup.mark("paint"));
   // After the first frame — but never depend on rAF alone: a web view launched in
   // the background may not paint, and a missing shell.ready rolls the bundle back.
   let started = false;

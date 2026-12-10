@@ -26,7 +26,8 @@ import { Persist } from "./persist";
 import { ScratchpadStore } from "./scratchpad";
 import { QueueOps } from "./queue-ops";
 import { SettingsStore } from "./settings";
-import { SidebarStore } from "./sidebar";
+import { SidebarStore, type FolderActivity } from "./sidebar";
+import { decodeRows, packRows, unpackRows } from "../daemon/sidebar-cache";
 import { SidebarActions } from "./sidebar-actions";
 import { TRANSCRIPT_EVENTS } from "./transcript/reducer";
 import { PREFETCH_SCREEN_BYTES, bottomScreenRefs, hasElided, refsFromView } from "./transcript/elided";
@@ -47,6 +48,7 @@ import { PathCompletionStore } from "./paths";
 import { Prewarmer } from "./prewarm";
 import { loadHighlight, loadKatex } from "../markdown/lazy";
 import { currentView, flagsForView, isFoldedView, offersChat, type TranscriptView, type ViewFlags } from "./view";
+import { reportResume, startup } from "./ops/startup";
 import { startPresence, type PresenceTracker } from "./presence";
 
 /**
@@ -86,12 +88,20 @@ export interface SendOrigin {
   fromChat?: boolean;
 }
 
+/**
+ * The sidebar's first-paint cache. v1 held every row (MBs, read before first
+ * paint); v2 holds the rows shown at once plus folder totals, and the whole
+ * list lives in SIDEBAR_ROWS_KEY (the digest-sync copy), loaded after paint.
+ */
 interface SidebarCache {
-  v: 1;
+  v: 1 | 2;
   savedAt: number;
   conversations: ConversationSummary[];
   folders: import("../daemon/types").FolderSummary[];
+  folderActivity?: [string, FolderActivity][];
 }
+
+const SIDEBAR_ROWS_KEY = "cache/sidebar-rows";
 
 export class App {
   readonly persist: Persist;
@@ -192,7 +202,9 @@ export class App {
   /** Cold start: hydrate everything from storage (fast), before first render. */
   async hydrate(): Promise<void> {
     const keys = ["settings", "ui", "cache/sidebar", "cache/daemon", "cache/convIndex", ...ScratchpadStore.KEYS];
-    const v = await this.persist.getManyJSON(keys);
+    const t0 = performance.now();
+    const v = await this.persist.getManyJSON(keys, (read) => startup.set("hydrate", read));
+    const t1 = performance.now();
     batch(() => {
       this.settings.hydrate(v.settings);
       const ui = v.ui as Partial<UiSnapshot> | undefined;
@@ -200,20 +212,32 @@ export class App {
       if (ui?.expanded) this.sidebar.expanded.value = new Set(ui.expanded);
       const sc = v["cache/sidebar"] as SidebarCache | undefined;
       // Live flags are ephemeral: never show a cached "working" state as current.
-      if (sc?.v === 1 && Array.isArray(sc.conversations)) {
-        this.sidebar.replaceAll(sc.conversations.map((c) => (c.streaming || c.providerWaiting ? { ...c, streaming: false, providerWaiting: false } : c)), sc.folders, true);
+      if ((sc?.v === 1 || sc?.v === 2) && Array.isArray(sc.conversations)) {
+        const partial = sc.v === 2;
+        if (partial) this.sidebar.cachedFolderActivity.value = new Map(sc.folderActivity ?? []);
+        this.sidebar.replaceAll(sc.conversations.map((c) => (c.streaming || c.providerWaiting ? { ...c, streaming: false, providerWaiting: false } : c)), sc.folders, true, partial);
       }
       const dc = v["cache/daemon"] as DaemonInfoSnapshot | undefined;
       if (dc?.providers) this.daemon.hydrate(dc);
       this.scratchpads.hydrate(v["cache/scratchpads"], v["ui/scratchpad-open"]);
     });
     applyTheme(this.settings.value.value.theme, this.bridge);
-    await this.transcripts.loadCacheIndex();
+    const t2 = performance.now();
+    this.transcripts.setCacheIndex(v["cache/convIndex"]);
     const open = this.ui.openConvId.value;
     if (open) {
       await this.transcripts.hydrateFromCache([open]);
       if (!this.foldedLoads()) this.showWork(open);
     }
+    startup.set("hydrate", {
+      ...(startup.detail.hydrate as object | undefined),
+      readMs: Math.round(t1 - t0),
+      applyMs: Math.round(t2 - t1),
+      transcriptMs: Math.round(performance.now() - t2),
+      sidebarRows: this.sidebar.authConversations.peek().size,
+      openChat: !!open,
+      openChatRows: open ? this.transcripts.peek(open)?.current.messages.length ?? 0 : 0,
+    });
   }
 
   /** Start network + background work (after first render). */
@@ -273,10 +297,12 @@ export class App {
         const structural = rev !== lastSavedRev;
         lastSavedRev = rev;
         this.persist.schedule("cache/sidebar", structural ? 500 : 3000, () => ({
-          v: 1,
+          v: 2,
           savedAt: Date.now(),
-          ...this.sidebar.cacheSnapshot(),
+          ...this.sidebar.cacheSnapshot([this.ui.openConvId.peek()]),
         } satisfies SidebarCache));
+        // The whole list (MBs): at most every 30 s, and on background (flush).
+        if (!this.sidebarRowsTimer) this.sidebarRowsTimer = setTimeout(() => void this.saveSidebarRows(), 30_000);
       }),
       effect(() => {
         void this.sidebar.expanded.value;
@@ -299,6 +325,12 @@ export class App {
       this.legacyReady = true;
       this.importLegacy();
     });
+    this.disposers.push(this.watchStartupTiming());
+    this.client.sidebarScope = () => {
+      const ssh = this.client.ssh.peek();
+      return ssh?.state === "connected" ? `${ssh.host}|${ssh.hostKeyFingerprint}` : null;
+    };
+    this.client.sidebarCacheLoaded = this.loadSidebarRows();
     this.client.start();
     this.updates.start();
     this.ops.start();
@@ -312,6 +344,107 @@ export class App {
     setTimeout(() => { void loadKatex().catch(() => {}); void loadHighlight().catch(() => {}); }, 1200);
     // Warm the rest of the transcript cache in the background.
     setTimeout(() => void this.transcripts.loadCacheIndex().then((ids) => this.transcripts.hydrateFromCache(ids.filter((id) => !this.transcripts.peek(id)))), 1500);
+  }
+
+  /**
+   * Cold start and resume timing (ops/startup.ts): marks each stage as it
+   * happens and reports once the open chat (or, with none, the sidebar) is
+   * live, or after 30 s with what there is.
+   */
+  private watchStartupTiming(): () => void {
+    const openAtStart = this.ui.openConvId.peek();
+    const inbound = () => ({
+      inboundKB: Math.round(this.client.inbound.chars / 1024),
+      largestKB: Object.fromEntries([...this.client.inbound.largest].sort((a, b) => b[1] - a[1]).slice(0, 4).map(([k, v]) => [k, Math.round(v / 1024)])),
+    });
+    const finish = () => startup.report(this.bridge, { firstBoot: this.hello.bundle.firstBoot, launchedIn: this.hello.appState, ...inbound() });
+    const deadline = setTimeout(finish, 30_000);
+    let resume: { at: number; backgroundMs: number; wasReady: boolean; ready?: number; sidebar?: number; chat?: number; inbound0: number } | null = null;
+    let backgroundAt = 0;
+    let lastResumeReport = 0;
+    const finishResume = () => {
+      const r = resume;
+      if (!r) return;
+      resume = null;
+      if (Date.now() - lastResumeReport < 120_000) return;
+      lastResumeReport = Date.now();
+      reportResume(this.bridge, {
+        backgroundSec: Math.round(r.backgroundMs / 1000), wasReady: r.wasReady,
+        ...(r.ready !== undefined ? { ready: r.ready } : {}), ...(r.sidebar !== undefined ? { sidebar: r.sidebar } : {}), ...(r.chat !== undefined ? { chat: r.chat } : {}),
+        inboundKB: Math.round((this.client.inbound.chars - r.inbound0) / 1024),
+      });
+    };
+    let resumeTimer: ReturnType<typeof setTimeout> | null = null;
+    const stop = [
+      effect(() => {
+        const ssh = this.ssh.value;
+        if (ssh?.state === "connected") startup.mark("ssh", ssh.connectedAt ? Math.round(ssh.connectedAt - performance.timeOrigin) : undefined);
+      }),
+      effect(() => {
+        const status = this.client.status.value;
+        if (status === "handshaking") startup.mark("channel");
+        if (status === "ready") {
+          startup.mark("ready");
+          if (resume && resume.ready === undefined) resume.ready = Math.round(performance.now() - resume.at);
+        }
+      }),
+      effect(() => {
+        if (!this.sidebar.loaded.value) return;
+        void this.sidebar.authConversations.value;
+        startup.mark("sidebar");
+        if (resume && resume.sidebar === undefined && !resume.wasReady) resume.sidebar = Math.round(performance.now() - resume.at);
+        if (!openAtStart) finish();
+      }),
+      this.client.onEvents((events) => {
+        const id = this.ui.openConvId.peek();
+        if (!id || !events.some((e) => e.type === "conversation_loaded" && e.convId === id)) return;
+        if (id === openAtStart && !("chat" in startup.marks)) {
+          startup.mark("chat");
+          requestAnimationFrame(() => { startup.mark("chatPaint"); finish(); });
+        }
+        if (resume && resume.chat === undefined) {
+          resume.chat = Math.round(performance.now() - resume.at);
+          finishResume();
+        }
+      }),
+      effect(() => {
+        const state = this.appState.value;
+        if (state === "background") { backgroundAt = performance.now(); return; }
+        if (state !== "active" || !backgroundAt) return;
+        resume = { at: performance.now(), backgroundMs: performance.now() - backgroundAt, wasReady: this.client.status.peek() === "ready", inbound0: this.client.inbound.chars };
+        backgroundAt = 0;
+        if (resumeTimer) clearTimeout(resumeTimer);
+        resumeTimer = setTimeout(finishResume, 20_000);
+      }),
+    ];
+    return () => { clearTimeout(deadline); if (resumeTimer) clearTimeout(resumeTimer); for (const s of stop) s(); };
+  }
+
+  /**
+   * After first paint: the whole stored conversation list, for the digest the
+   * first connection sends, and for the sidebar until the daemon's list is in
+   * (the first-paint cache held only the rows shown at once).
+   */
+  private async loadSidebarRows(): Promise<void> {
+    const t0 = performance.now();
+    const packed = await this.persist.getText(SIDEBAR_ROWS_KEY);
+    const text = packed ? await unpackRows(packed).catch(() => null) : null;
+    const stored = text ? decodeRows(text) : null;
+    if (!stored) return;
+    this.client.sidebarCache.load(stored.scope, stored.rows, stored.foldersJson);
+    startup.set("sidebarRows", { kb: Math.round(packed!.length / 1024), rows: stored.rows.size, ms: Math.round(performance.now() - t0) });
+    // The whole stored list fills the sidebar only when the daemon's is slow to come (offline, a slow link):
+    // parsing MBs right away would hold up the connection the live list arrives on.
+    setTimeout(() => {
+      if (this.sidebar.loaded.peek() || !this.sidebar.cachedFolderActivity.peek()) return;
+      const all = this.client.sidebarCache.parsed();
+      if (all) this.sidebar.replaceAll((all.conversations as ConversationSummary[]).map((c) => (c.streaming || c.providerWaiting ? { ...c, streaming: false, providerWaiting: false } : c)), all.folders as import("../daemon/types").FolderSummary[], true);
+    }, 3000);
+  }
+
+  /** token-stats-on-demand: ask for a fresh token_stats (the Token statistics screen). */
+  requestTokenStats(): void {
+    if (this.client.status.peek() === "ready") this.client.send({ type: "get_token_stats" });
   }
 
   /** Every (re)connection, before the bootstrap ping: catch up the open chat first. */
@@ -349,7 +482,25 @@ export class App {
     this.ui.save(0);
     const open = this.ui.openConvId.value;
     if (open) this.transcripts.saveSoon(open);
-    await this.persist.flush();
+    await Promise.all([this.persist.flush(), this.sidebarRowsTimer ? this.saveSidebarRows() : null]);
+  }
+
+  private sidebarRowsTimer: ReturnType<typeof setTimeout> | null = null;
+  private sidebarRowsSaved = -1;
+
+  /** The whole conversation list (digest-sync copy), compressed, when it changed since the last save. */
+  private async saveSidebarRows(): Promise<void> {
+    if (this.sidebarRowsTimer) clearTimeout(this.sidebarRowsTimer);
+    this.sidebarRowsTimer = null;
+    const cache = this.client.sidebarCache;
+    if (cache.revision === this.sidebarRowsSaved) return;
+    const revision = cache.revision;
+    const text = cache.encode();
+    if (!text) return;
+    try {
+      await this.persist.setText(SIDEBAR_ROWS_KEY, await packRows(text));
+      this.sidebarRowsSaved = revision;
+    } catch { /* the next change retries */ }
   }
 
   isIdle(): boolean {

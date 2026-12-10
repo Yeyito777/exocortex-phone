@@ -3,7 +3,7 @@
  * lifetime totals with estimated cost, breakdowns by model, provider and
  * source, and a daily heatmap of the last 26 weeks.
  */
-import { useState } from "preact/hooks";
+import { useEffect, useState } from "preact/hooks";
 import type { TokenStatsSnapshot } from "../../../daemon/types";
 import { formatTokens as formatSmall } from "../../format";
 import { useApp } from "../../context";
@@ -63,7 +63,10 @@ function TokensView() {
   const stats = app.daemon.tokenStats.value;
   const [tab, setTab] = useState<Tab>("models");
   const [picked, setPicked] = useState<{ day: string; tokens: number } | null>(null);
-  if (!stats) return <div class="ops-empty">{app.client.status.value === "ready" ? "The daemon has not reported token statistics yet." : "Connect to load token statistics."}</div>;
+  // token-stats-on-demand: the (hundreds of KB) snapshot is fetched only for this screen.
+  const ready = app.client.status.value === "ready";
+  useEffect(() => { if (ready) app.requestTokenStats(); }, [ready]);
+  if (!stats) return <div class="ops-empty">{ready ? "Loading token statistics…" : "Connect to load token statistics."}</div>;
   const life = stats.lifetime;
   const source: Record<string, Totals | undefined> = tab === "models" ? life.byModel : tab === "providers" ? life.byProvider : life.bySource;
   const rows = Object.entries(source)

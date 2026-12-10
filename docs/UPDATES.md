@@ -36,6 +36,12 @@ the shell's minimal HTTP client stays trivial.
 | `DELETE /v1/voice/<id>` | Removes whale's copy |
 | `GET /v1/health` | `{ ok: true, current, waiters }` |
 
+Every request is logged to the journal (`journalctl --user -u exocortex-phone-updates`:
+method, target, status, bytes, time); `EXO_PHONE_UPDATES_ACCESS_LOG=0` turns it off.
+That is how to see whether a phone checks for and downloads a release when the
+reports show no `staged` (the shell retries failed checks and downloads without
+reporting them; the web app logs them as `update check failed: …` since PAR-420).
+
 One request per connection: the server closes the socket after each response.
 A client may half-close after sending its request and still get the reply.
 Request bodies must use `Content-Length` (`Transfer-Encoding` → 411).

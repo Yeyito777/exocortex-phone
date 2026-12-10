@@ -37,6 +37,8 @@ export type ServeOptions = {
   /** Seconds a client has to send a complete request. */
   requestTimeout?: number;
   maxConnections?: number;
+  /** One journal line per request (method, target, status, bytes, time). */
+  accessLog?: boolean;
 };
 
 const REASONS: Record<number, string> = {
@@ -171,12 +173,18 @@ export function serve(opts: ServeOptions): TCPSocketListener<Conn> & { connectio
       body,
       closed: c.closedPromise,
     };
+    const startedAt = performance.now();
     let res: Response;
     try {
       res = await opts.handler(req);
     } catch (err) {
       console.error(`handler error ${c.method} ${c.target}:`, err);
       res = jsonResponse(500, { error: "internal" });
+    }
+    // Access log (journal): how a publisher sees whether the phone checks for and downloads releases.
+    if (opts.accessLog) {
+      const size = res.body instanceof Uint8Array ? res.body.length : typeof res.body === "string" ? res.body.length : 0;
+      console.log(`${c.method} ${c.target} ${res.status} ${size}B ${Math.round(performance.now() - startedAt)}ms${c.closed ? " (client gone)" : ""}`);
     }
     respond(s, res, headOnly);
   }
