@@ -104,6 +104,9 @@ if (live && sock) {
   await p.waitForTimeout(250);
   const picker = await p.locator(".action-item", { hasText: "Message end" }).count();
   check(picker === 0, "chat send mid-turn: no delivery picker");
+  const dim = await p.evaluate(() => [...document.querySelectorAll(".vrows > .row-user")].filter((r) => (r as HTMLElement).innerText.includes("also book the Copa flight"))
+    .map((r) => { let o = 1; for (let e: Element | null = r; e; e = e.parentElement) o *= Number(getComputedStyle(e).opacity); return o; }));
+  check(dim.length > 0 && dim.every((o) => o === 1), "chat send mid-turn: full colour, never dimmed");
   await shot("live-3-sent-while-working");
   const after = await rows(p);
   check(after.some((r) => r.includes("also book the Copa flight")), "chat send mid-turn: bubble shows at once");
@@ -115,6 +118,15 @@ if (live && sock) {
   check(toEnd.every((f) => workingRows(f) <= 1), "never two Working rows");
   check(toEnd.some((f) => workingRows(f) === 1) && workingRows(toEnd[toEnd.length - 1]!) === 0, "the Working row stays until the reply, then goes");
   check(toEnd.every((f) => !f.some((r) => /tok\/s/.test(r))), "chat: no tokens/s at any frame");
+  // TUI rule (c0e6dbec): his mid-turn message sits right after his previous bubble, above Working, and stays put when delivered.
+  // Earlier runs leave the same words above, so look from this run's first bubble down.
+  const thisTurn = (f: string[]) => f.slice(f.findLastIndex((r) => r === "row-user: what time is the tutorial?"));
+  const placed = (f: string[]) => {
+    const t = thisTurn(f), at = t.findIndex((r) => r.includes("also book the Copa flight")), working = t.findIndex((r) => /^row-assistant: Working/.test(r));
+    return t.filter((r) => r.includes("also book the Copa flight")).length === 1 && at === 1 && t[at] === "row-user: also book the Copa flight" && (working < 0 || working > at);
+  };
+  dumpBad("mid-turn bubble", toEnd, (f) => !!placed(f));
+  check(toEnd.every((f) => placed(f)), "mid-turn bubble: once, right after his previous bubble, in every frame through delivery");
   // 3. A quiet turn (an exo delegation): nothing shows while it runs or after.
   const before = (await rows(p)).length;
   await ipc({ type: "send_message", reqId: `q-${Date.now()}`, convId, text: "[mail sweep] 2 new messages in the inbox", startedAt: Date.now(), acceptAck: true, delegation: true });
