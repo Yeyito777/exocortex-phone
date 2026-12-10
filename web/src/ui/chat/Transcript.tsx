@@ -36,9 +36,9 @@ import { onTranscriptClick, onTranscriptCopy } from "./interactions";
 import { registerTranscriptControl } from "./control";
 import { openFileLink } from "./filelinks";
 import { closeFoldsOnShowAll, disclosureSet, loadDisclosures } from "./expansion";
-import { isSentMessage, notificationLabel, ownSubagentIds, planFold, sameFold, sameGutter, sameRun, type GutterEntry, type AssistantFold, type LiveFold, type MergedFold, type OwnSubagent, type RunFold } from "./fold";
+import { isSentMessage, liveTurnAwaitsOwner, notificationLabel, ownSubagentIds, planFold, sameFold, sameGutter, sameRun, type GutterEntry, type AssistantFold, type LiveFold, type MergedFold, type OwnSubagent, type RunFold } from "./fold";
 import { isFoldedView } from "../../state/view";
-import { FailedSendRow } from "./sent";
+import { ChatSleepRow, chatSleep, FailedSendRow } from "./sent";
 import { textScale } from "../a11y/textsize";
 import "./transcript.css";
 
@@ -340,6 +340,13 @@ export function Transcript({ store }: { store: TranscriptStore }) {
   const pending = streamed ?? cachedLive;
   const queued: QueuedMessageInfo[] = app.sidebar.queueByConv.value.get(store.convId) ?? [];
   const loadingOlder = store.loadingOlder.value;
+  // Chat: older pages paging in by themselves usually land in a round trip or two; the spinner waits 500 ms (F31).
+  const [olderSpinner, setOlderSpinner] = useState(false);
+  useEffect(() => {
+    if (!loadingOlder) { setOlderSpinner(false); return; }
+    const t = setTimeout(() => setOlderSpinner(true), 500);
+    return () => clearTimeout(t);
+  }, [loadingOlder]);
   const olderError = store.olderError.value;
   const scale = textScale(app.settings.value.value.textSize);
 
@@ -524,11 +531,37 @@ export function Transcript({ store }: { store: TranscriptStore }) {
 
   const keyEl = (key: string) => vrows.current?.querySelector<HTMLElement>(`:scope > [data-key="${cssEscape(key)}"]`) ?? null;
 
+  /** The newest reply shown (by its turn's start, which a canonical copy keeps): F29 knows one just landed. */
+  const latestReply = useRef<string | null | undefined>(undefined);
+  /**
+   * Chat: a reply taller than the pane lands at its first row when he was at
+   * the bottom (F29, TUI 771bc25b). Runs from the render's layout effect, with
+   * that render's rows (the resize observer's `correct` is an older closure).
+   */
+  const placeLandedReply = (): boolean => {
+    const sc = scroller.current;
+    if (!chat || !sc) return false;
+    const reply = latestChatReply(rows);
+    const id = reply ? ownerIdent(reply.msg) : null;
+    const landed = latestReply.current !== undefined && id !== null && id !== latestReply.current;
+    latestReply.current = id;
+    if (!landed || !positioned.current || !follow.current) return false;
+    const start = replyStart(rows);
+    const el = start ? keyEl(start) : null;
+    if (!el || sc.scrollHeight - el.offsetTop <= sc.clientHeight) return false;
+    follow.current = false;
+    drift.current = 0;
+    applyPad();
+    setScrollTop(el.offsetTop - 8);
+    anchor.current = { key: start!, offset: 8 };
+    return true;
+  };
   const correct = () => {
     const sc = scroller.current;
     const ct = content.current;
     if (!sc || !ct || !sc.clientHeight) return;
     applyPad();
+
     if (!positioned.current) {
       positioned.current = true;
       const saved = app.ui.anchors.get(store.convId);
@@ -654,7 +687,7 @@ export function Transcript({ store }: { store: TranscriptStore }) {
       winRef.current = w;
       setWin(w);
     }
-    correct();
+    if (!placeLandedReply()) correct();
     if (follow.current) markOwnerSeen();
     updateWindow();
     observeToolOutputs();
@@ -858,12 +891,15 @@ export function Transcript({ store }: { store: TranscriptStore }) {
   const loading = store.loading.value;
   const visibleRows = rows.slice(lo, hi);
   const failedHere = chat ? app.failedSends.value.filter((f) => f.convId === store.convId) : [];
+  // His turn suspended in a long Chrono call: one row where Working would be (F10).
+  const suspended = chat && atEnd && !pending && state.loaded && liveTurnAwaitsOwner(messages, startsTranscript)
+    ? chatSleep(app.sidebar.conversations.value.get(store.convId), null, messages) : null;
   // Scrolled up with messages to him below: `↓ 1 new message` at the bottom edge (F2), else the plain jump button.
   const newCue = chat && jump && unseenOwner > 0 ? `↓ ${unseenOwner} new message${unseenOwner === 1 ? "" : "s"}` : null;
   return (
     <div class="transcript-wrap">
       <div
-        class={`transcript${placed ? " placed" : ""}${chat ? " chat" : ""}`}
+        class={`transcript${placed ? " placed" : ""}${chat ? " chat" : ""}${chat || state.window.hasOlder ? " bottom" : ""}`}
         ref={scroller}
         onScroll={onScroll}
         onClick={(e) => onTranscriptClick(e, app, store)}
@@ -875,7 +911,7 @@ export function Transcript({ store }: { store: TranscriptStore }) {
       >
         <div class="transcript-content" ref={content}>
           <div class="history-edge" data-key="__edge">
-            {lo > 0 ? null : loadingOlder ? (
+            {lo > 0 ? null : loadingOlder && (!chat || olderSpinner) ? (
               <span class="edge-loading meta"><span class="spinner" /> Loading earlier…</span>
             ) : olderError ? (
               <button class="btn secondary" onClick={() => app.loadOlder(store.convId)}>Earlier history timed out. Retry loading.</button>
@@ -888,6 +924,7 @@ export function Transcript({ store }: { store: TranscriptStore }) {
               // His messages sent today after a day that ended the chat get today's day row (F3).
               .concat(atEnd && chat && days.lastDay !== today && (queued.some(ownerWords) || failedHere.length) ? [<div key="__today" data-key="__today" class="chat-day" role="separator">Today</div>] : [])
               .concat(atEnd && chat ? orderQueued(queued.filter(ownerWords)).map((q) => <QueuedRow key={`q:${q.id}`} q={q} delivered />) : [])
+              .concat(suspended ? [<ChatSleepRow key="__sleep" rowKey="__sleep" sleep={suspended} />] : [])
               .concat(atEnd && showPending ? [<MessageRow key={pending!.key} msg={pendingAsMsg(pending!)} store={store} meta={pendingMeta} live fold={folds.live} chat={chat} />] : [])}
             {atEnd && !chat && orderQueued(collapse ? queued.filter((q) => ownQueued(q, ownSubagent)) : queued).map((q) => <QueuedRow key={`q:${q.id}`} q={q} />)}
             {atEnd && chat && failedHere.map((f) => <FailedSendRow key={`f:${f.id}`} failed={f} />)}
@@ -902,6 +939,23 @@ export function Transcript({ store }: { store: TranscriptStore }) {
       {newCue && <button class="new-messages" onClick={() => jumpToLatest()} aria-label={`${newCue.slice(2)}, jump to it`}>{newCue}</button>}
     </div>
   );
+}
+
+/** The chat's newest reply: the last shown assistant row carrying its metadata row. */
+function latestChatReply(rows: readonly Row[]): Row | null {
+  for (let i = rows.length - 1; i >= 0; i--) {
+    const r = rows[i]!;
+    if (r.msg.kind === "assistant" && r.meta && rowShows(r)) return r;
+  }
+  return null;
+}
+
+/** Key of the chat's newest reply's first shown row (after his last message). */
+function replyStart(rows: readonly Row[]): string | null {
+  let i = rows.length - 1;
+  while (i >= 0 && !(rows[i]!.msg.kind === "user" && rowShows(rows[i]!))) i -= 1;
+  for (let j = i + 1; j < rows.length; j++) if (rows[j]!.msg.kind === "assistant" && rowShows(rows[j]!)) return rows[j]!.msg.key;
+  return null;
 }
 
 /** Key of the first row of the latest final response (the assistant run after the last user message). */

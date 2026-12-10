@@ -24,7 +24,7 @@ import { useLocalDay, useSecondTick } from "../time";
 import { AUTOMATION_LABELS, notificationBubble, notificationLabel, notificationPreview, ownerRelay, userBubble, type AssistantFold, type GutterEntry, type MergedFold, type LiveFold, type RunFold, type UserBubble } from "./fold";
 import { userMessageActions } from "../turns/RewindSheet";
 import { isSentMessage } from "./fold";
-import { ChatMetaLine, ChatNoticeRow, ChatWorkingRow, SentRow } from "./sent";
+import { ChatMetaLine, ChatNoticeRow, ChatSleepRow, ChatWorkingRow, chatSleep, SentRow } from "./sent";
 import { isTerminalNotice } from "./metadata";
 
 /** Assistant messages show at most this many blocks before "Open all N blocks" (PAR-134). */
@@ -410,6 +410,9 @@ function AssistantRow({ msg, store, meta, fold, live = false, chat = false }: { 
   }, [msg.blocks, hidden, from]);
   // The chat view's reply on its way: one working row (this turn's time), no streamed text, no tools.
   if (live && fold && "chat" in fold && fold.chat === "owner") {
+    // Asleep in a long Chrono call inside the turn: what it waits for instead of Working (F10).
+    const sleep = chatSleep(app.sidebar.conversations.value.get(store.convId), msg.blocks, store.current.messages);
+    if (sleep) return <div class="row-assistant live chat-live" data-key={msg.key}><ChatSleepRow sleep={sleep} /></div>;
     return (
       <div class="row-assistant live chat-live" data-key={msg.key}>
         {(!status || s?.retry) && <ChatWorkingRow startedAt={msg.metadata?.startedAt ?? Date.now()} retrying={!!s?.retry} />}

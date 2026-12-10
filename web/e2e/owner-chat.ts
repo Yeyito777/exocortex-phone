@@ -167,7 +167,11 @@ if (finish && sock) {
   const pos = () => p.evaluate(() => { const e = document.querySelector(".transcript") as HTMLElement; return e.scrollHeight - e.clientHeight - e.scrollTop; });
   const scrollUp = async (px = 1600) => { await p.evaluate((d) => { const e = document.querySelector(".transcript") as HTMLElement; e.scrollTop = Math.max(0, e.scrollHeight - e.clientHeight - d); }, px); await p.waitForTimeout(400); };
   const cue = () => p.evaluate(() => (document.querySelector(".new-messages") as HTMLElement | null)?.innerText ?? null);
+  // One mounted transcript (the live pass leaves its new conversation's page mounted too).
+  await p.reload();
+  await p.waitForFunction(() => (window as any).__exoApp?.client.status.value === "ready" && (window as any).__exoApp.sidebar.loaded.value, null, { timeout: 40000 });
   await app(`app.openConversation(${JSON.stringify(convId)});`);
+  await p.waitForFunction((id) => (window as any).__exoApp.transcripts.peek(id)?.current.loaded, convId, { timeout: 20000 });
   await p.waitForTimeout(800);
   await setView("chat");
   await p.locator(".jump-latest").evaluate((b) => (b as HTMLElement).click()).catch(() => {});
@@ -178,9 +182,10 @@ if (finish && sock) {
     // Up through the history (older pages page in), collecting every row seen on the way.
     const all: string[] = [];
     const snaps: string[][] = [];
-    for (let i = 0; i < 14; i++) {
+    for (let i = 0; i < 80; i++) {
       await p.evaluate(() => { const e = document.querySelector(".transcript") as HTMLElement; e.scrollTop = Math.max(0, e.scrollTop - e.clientHeight * 2); });
-      await p.waitForTimeout(450);
+      await p.waitForTimeout(350);
+      if (await p.evaluate(() => !!document.querySelector(".edge-label"))) i = Math.max(i, 78); // the beginning: one more look
       const snap = await rows(p);
       snaps.push(snap);
       for (const r of snap) if (!all.includes(r)) all.push(r);
@@ -190,6 +195,7 @@ if (finish && sock) {
     await p.waitForTimeout(600);
     const days = [...new Set(all.filter((r) => r.startsWith("chat-day: ")).map((r) => r.slice(10)))];
     console.log(`  day rows: ${days.join(" / ")}`);
+    if (!days.length) console.log(`  first window:\n    ${(snaps[0] ?? []).slice(0, 6).join("\n    ")}\n  view: ${await app<string>("return app.viewOf(app.ui.openConvId.value);")}`);
     const label = /^(Today|Yesterday|Monday|Tuesday|Wednesday|Thursday|Friday|Saturday|Sunday|[A-Z][a-z]{2} \d{1,2}( \d{4})?)$/;
     check(days.length >= 2 && days.every((d) => label.test(d)), "F3: day rows Today/Yesterday/weekday/Dec 8 for each day shown");
     // In each mounted window, a day row is followed by a shown row (hidden quiet work has no height and isn't listed).
@@ -271,7 +277,12 @@ if (finish && sock) {
     check(seen[0] === "↓ 1 new message" && seen.includes("↓ 2 new messages"), "F2: `↓ 1 new message`, then `↓ 2 new messages`, while scrolled up");
     await p.locator(".new-messages").tap();
     await p.waitForTimeout(700);
-    check((await pos()) < 30 && (await cue()) === null, "F2: tapping it goes to the bottom and clears it");
+    const afterTap = { pos: Math.round(await pos()), cue: await cue() };
+    if (afterTap.pos >= 30 || afterTap.cue !== null) {
+      await p.waitForTimeout(1500);
+      console.log(`  after the tap: ${JSON.stringify(afterTap)}, 1.5 s later: ${JSON.stringify({ pos: Math.round(await pos()), cue: await cue() })}`);
+    }
+    check(afterTap.pos < 30 && afterTap.cue === null, "F2: tapping it goes to the bottom and clears it");
   }
 
   // F14: an error ending his turn: a centred dim row with its clock, red only on the ✗.
@@ -289,6 +300,74 @@ if (finish && sock) {
     console.log(`  error row ${JSON.stringify(notice)}`);
     await shot("finish-error");
     check(!!notice && /^✗ .+ \| \d{1,2}:\d\d(am|pm)$/.test(notice.text) && notice.align === "center" && notice.mark !== notice.color, "F14: error row `✗ … | 6:52am`, centred, dim, red ✗");
+  }
+
+  // F29: a reply taller than the pane lands at its first row when he was at the bottom.
+  {
+    await send("[S-LONG] the full plan please");
+    let top: number | null = null;
+    for (let i = 0; i < 60 && top === null; i++) {
+      await p.waitForTimeout(500);
+      top = await p.evaluate(() => {
+        const row = [...document.querySelectorAll(".vrows > .row-assistant, .vrows > .gutter-host")].find((r) => (r as HTMLElement).innerText.includes("Here is the full plan for the week")) as HTMLElement | undefined;
+        const sc = document.querySelector(".transcript") as HTMLElement;
+        return row ? row.getBoundingClientRect().top - sc.getBoundingClientRect().top : null;
+      });
+    }
+    await p.waitForTimeout(800);
+    const settled = await p.evaluate(() => {
+      const row = [...document.querySelectorAll(".vrows > .row-assistant, .vrows > .gutter-host")].find((r) => (r as HTMLElement).innerText.includes("Here is the full plan for the week")) as HTMLElement | undefined;
+      const sc = document.querySelector(".transcript") as HTMLElement;
+      return row ? row.getBoundingClientRect().top - sc.getBoundingClientRect().top : null;
+    });
+    console.log(`  long reply top: ${top} -> ${settled}`);
+    await shot("finish-long-reply");
+    check(settled !== null && settled >= 0 && settled < 40, "F29: a reply taller than the pane lands at its first row");
+    await p.locator(".jump-latest").evaluate((b) => (b as HTMLElement).click()).catch(() => {});
+    await p.waitForTimeout(600);
+  }
+
+  // F10: his turn asleep in a long Chrono call: one row with what it waits for and its time.
+  {
+    await send("[S-CHRONOLONG] ping me when the TA answers");
+    let sleepRow: string | null = null;
+    for (let i = 0; i < 60 && !sleepRow; i++) {
+      await p.waitForTimeout(500);
+      sleepRow = await p.evaluate(() => (document.querySelector(".chat-sleep") as HTMLElement | null)?.innerText ?? null);
+    }
+    console.log(`  sleep row: ${sleepRow}`);
+    await shot("finish-chrono-sleep");
+    check(!!sleepRow && /^◉ Waiting for the TA's reply · \d+m of 6m$/.test(sleepRow.trim()), "F10: a long Chrono sleep shows `◉ Waiting for the TA's reply · 0m of 6m`");
+    check((await rows(p)).filter((r) => /Working/.test(r)).length === 0, "F10: no Working row beside it");
+    // His next message wakes it.
+    await send("thanks");
+    await p.waitForTimeout(16000);
+  }
+
+  // F31: a cold open places the chat once: the newest rows where they stay, no early spinner.
+  {
+    await p.reload();
+    await p.waitForFunction(() => (window as any).__exoApp?.client.status.value === "ready", null, { timeout: 40000 });
+    await app(`app.openConversation(${JSON.stringify(convId)});`);
+    const placements: { last: string; bottom: number; spinner: boolean; at: number }[] = [];
+    const t0 = Date.now();
+    while (Date.now() - t0 < 3500) {
+      const f = await p.evaluate(() => {
+        const sc = document.querySelector(".transcript.placed") as HTMLElement | null;
+        if (!sc) return null;
+        const kids = [...sc.querySelectorAll(".vrows > *")].filter((r) => (r as HTMLElement).offsetHeight > 0) as HTMLElement[];
+        const last = kids.at(-1);
+        if (!last) return null;
+        return { last: last.innerText.slice(0, 40), bottom: Math.round(sc.getBoundingClientRect().bottom - last.getBoundingClientRect().bottom), spinner: !!sc.querySelector(".edge-loading") };
+      });
+      if (f) placements.push({ ...f, at: Date.now() - t0 });
+      await p.waitForTimeout(40);
+    }
+    const final = placements.at(-1);
+    const moved = placements.filter((f) => f.last !== final?.last || Math.abs(f.bottom - final!.bottom) > 2);
+    console.log(`  open frames: ${placements.length}, placed differently from the final one: ${moved.length}${moved[0] ? ` (first at ${moved[0].at}ms: ${JSON.stringify(moved[0])})` : ""}`);
+    check(placements.length > 5 && moved.length === 0, "F31: from its first frame the chat is placed where it stays");
+    check(!placements.some((f) => f.spinner && f.at < 500), "F31: no older-history spinner in the first 500 ms");
   }
 }
 
