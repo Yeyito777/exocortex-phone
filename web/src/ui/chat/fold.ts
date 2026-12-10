@@ -29,8 +29,32 @@ export const AUTOMATION_LABELS: Record<UserMessageAutomation["kind"], string> = 
 export interface OwnerRelay {
   /** The owner's own words, shown in their bubble. */
   text: string;
-  /** Where it came from, e.g. `Discord/paramount · DM`. */
+  /** Where it came from, e.g. `Discord/paramount · DM`, `WhatsApp · Mom`. */
   source: string;
+  /** His message answers a quoted one in that chat (`↳ [reply-to:…]`). */
+  replyTo: boolean;
+}
+
+/**
+ * His relayed words as he means them (F20): a WhatsApp `/ai` command without
+ * its `/ai`, from the chat it was sent in (`Mom [chat:…]` above the trigger
+ * line): `via WhatsApp · Mom`. Other relays keep their header as the source.
+ */
+function relayParts(full: string, words: string): OwnerRelay {
+  const lines = full.split("\n");
+  const trigger = lines.findIndex((l) => l.startsWith("→ "));
+  let chat: string | null = null;
+  for (let i = trigger - 1; i >= 0; i--) {
+    const match = /^(.+?) \[chat:[^\]]*\]$/.exec(lines[i]!.trim());
+    if (match) { chat = match[1]!; break; }
+  }
+  const tool = /^\[notification\][ \t]+([^/\s·]+)/.exec(lines[0] ?? "")?.[1];
+  const command = /^\/ai\b[ \t]*/i;
+  return {
+    text: command.test(words) ? words.replace(command, "") : words,
+    source: chat && tool ? `${tool} · ${chat}` : notificationPreview(lines[0] ?? ""),
+    replyTo: trigger >= 0 && /↳ \[reply-to:/.test(lines[trigger]!),
+  };
 }
 
 const relays = new WeakMap<object, OwnerRelay | null>();
@@ -44,7 +68,7 @@ export function ownerRelay(m: UserMsg): OwnerRelay | null {
   if (relays.has(m)) return relays.get(m)!;
   const automation = m.automation ?? m.metadata?.automation;
   const text = ownerRelayedText(m.text, automation ? { automation } : null);
-  const relay = text === null ? null : { text, source: notificationPreview(m.text.split("\n", 1)[0] ?? "") };
+  const relay = text === null ? null : relayParts(m.text, text);
   relays.set(m, relay);
   return relay;
 }

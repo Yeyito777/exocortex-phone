@@ -28,14 +28,15 @@ import type { TranscriptStore } from "../../state/transcripts";
 import { useApp } from "../context";
 import { IconArrowDown } from "../icons";
 import { estimateRowHeight } from "./estimate";
-import { footerMetadata, segmentMetadata } from "./metadata";
-import { MessageRow, pendingAsMsg } from "./messages";
+import { chatDayLabel, footerMetadata, isTerminalNotice, localDayKey, segmentMetadata } from "./metadata";
+import { isHiddenMsg, MessageRow, pendingAsMsg } from "./messages";
+import { useLocalDay } from "../time";
 import { orderQueued, QueuedRow } from "../turns/QueuedRow";
 import { onTranscriptClick, onTranscriptCopy } from "./interactions";
 import { registerTranscriptControl } from "./control";
 import { openFileLink } from "./filelinks";
 import { closeFoldsOnShowAll, disclosureSet, loadDisclosures } from "./expansion";
-import { notificationLabel, ownSubagentIds, planFold, sameFold, sameGutter, sameRun, type GutterEntry, type AssistantFold, type LiveFold, type MergedFold, type OwnSubagent, type RunFold } from "./fold";
+import { isSentMessage, notificationLabel, ownSubagentIds, planFold, sameFold, sameGutter, sameRun, type GutterEntry, type AssistantFold, type LiveFold, type MergedFold, type OwnSubagent, type RunFold } from "./fold";
 import { isFoldedView } from "../../state/view";
 import { FailedSendRow } from "./sent";
 import { textScale } from "../a11y/textsize";
@@ -181,6 +182,60 @@ function runHidden(run: RunFold | null): boolean {
   return !!run && !run.open && run.header === null;
 }
 
+/** Whether a row draws anything in the chat view (hidden quiet work, closed folds and wholly folded work don't). */
+function rowShows(r: Row): boolean {
+  if (r.chatHidden || runHidden(r.run) || (r.merged && !r.merged.open) || (r.gutter && !r.gutter.open && r.gutter.role !== "host")) return false;
+  const m = r.msg;
+  if (isHiddenMsg(m)) return false;
+  if (m.kind === "assistant" && r.fold?.hidden) {
+    const hidden = r.fold.hidden;
+    return !!r.fold.summary || (!!r.meta && !r.fold.metaHidden) || m.blocks.some((b, i) => !hidden.has(i) && ((b.type !== "text" && b.type !== "thinking") || !!b.text.trim()));
+  }
+  return true;
+}
+
+/** When a row's message happened, for its day row: a reply's finish, a message's start, a live notice's arrival. */
+function rowTime(m: Msg): number | null {
+  if (m.kind === "assistant") return m.metadata?.endedAt ?? m.metadata?.startedAt ?? null;
+  if (m.kind === "user") return m.metadata?.startedAt ?? null;
+  if (m.kind === "system") return m.metadata?.startedAt ?? m.at ?? null;
+  return null;
+}
+
+/**
+ * The chat view's day rows (F3): one before the first shown message of each
+ * local day (a day of only quiet work gets none), `Today`/`Yesterday`/weekday/
+ * `Dec 8`. Returns the rows with them in, and the day of the last shown one.
+ */
+function withDayRows(rows: readonly Row[], now: number): { rows: Row[]; lastDay: string | null } {
+  const out: Row[] = [];
+  let day: string | null = null;
+  for (const r of rows) {
+    const t = rowShows(r) ? rowTime(r.msg) : null;
+    if (t !== null) {
+      const key = localDayKey(t);
+      if (key !== day) {
+        day = key;
+        out.push({ msg: { kind: "system", key: `day:${key}`, text: chatDayLabel(t, now), day: true }, meta: null, fold: null, folded: false, run: null, merged: null, gutter: null, note: null, chatHidden: false });
+      }
+    }
+    out.push(r);
+  }
+  return { rows: out, lastDay: day };
+}
+
+/** A message to him (a reply, a sent message, an error), for the new-message cue (F2). */
+function toOwner(r: Row): boolean {
+  if (!rowShows(r)) return false;
+  return (r.msg.kind === "assistant" && !!r.meta) || isSentMessage(r.msg) || isTerminalNotice(r.msg);
+}
+
+/** A message's identity across re-keying (history keys renumber as pages arrive). */
+function ownerIdent(m: Msg): string {
+  if (m.kind === "system") return `s:${m.metadata?.startedAt ?? ""}:${m.text.slice(0, 80)}`;
+  return `${m.kind}:${m.kind === "instructions" ? m.key : m.metadata?.startedAt ?? m.key}`;
+}
+
 /** Run plans keep their object while unchanged (memoised rows); `onChange` gets keys whose run changed. */
 function useStableRuns(next: ReadonlyMap<string, RunFold> | null, onChange: (keys: string[]) => void): ReadonlyMap<string, RunFold> {
   const prev = useRef<{ next: ReadonlyMap<string, RunFold> | null; out: Map<string, RunFold> }>({ next: null, out: new Map() });
@@ -322,13 +377,40 @@ export function Transcript({ store }: { store: TranscriptStore }) {
   const merged = useStableMerged(plan?.merged ?? null);
   const gutter = useStableGutter(plan?.gutter ?? null, (keys) => { for (const key of keys) heights.current.delete(key); });
   const chatHidden = plan?.chatHidden ?? NO_HIDDEN;
-  const rows = useMemo(() => buildRows(messages, state.tail, !!pending, folds.byKey, runs, merged, gutter, isOpen, ownSubagent, chatHidden), [messages, state.tail, !!pending, folds.byKey, runs, merged, gutter, toggled, ownSubagent, chatHidden]);
+  const today = useLocalDay();
+  const days = useMemo(() => {
+    const built = buildRows(messages, state.tail, !!pending, folds.byKey, runs, merged, gutter, isOpen, ownSubagent, chatHidden);
+    return chat ? withDayRows(built, Date.now()) : { rows: built, lastDay: null };
+  }, [messages, state.tail, !!pending, folds.byKey, runs, merged, gutter, toggled, ownSubagent, chatHidden, chat, today]);
+  const rows = days.rows;
   // A cached chat whose turn started after it was saved: no start to time the footer from.
   // The chat's working row has no metadata line (no tokens/s while a reply is on its way).
   const pendingMeta = useMemo(() => (pending && !chat && (pending !== cachedLive || state.cachedRun) ? segmentMetadata(messages, messages.length - 1, pending.metadata) : null), [pending, messages, chat]);
   // The chat shows nothing of a quiet live turn; the sidebar's busy marker and the header cover it.
   const showPending = !!pending && folds.live?.chat !== "quiet";
   const indexByKey = useMemo(() => new Map(rows.map((r, i) => [r.msg.key, i])), [rows]);
+  // Messages to him he hasn't been at the bottom for (F2): what was there when it opened counts as seen.
+  const seenOwner = useRef<Set<string> | null>(null);
+  seenOwner.current ??= new Set(rows.filter(toOwner).map((r) => ownerIdent(r.msg)));
+  const markOwnerSeen = () => {
+    const seen = seenOwner.current!;
+    for (let i = rows.length - 1; i >= 0; i--) {
+      const r = rows[i]!;
+      if (!toOwner(r)) continue;
+      const id = ownerIdent(r.msg);
+      if (seen.has(id)) break;
+      seen.add(id);
+    }
+  };
+  let unseenOwner = 0;
+  if (chat) {
+    for (let i = rows.length - 1; i >= 0; i--) {
+      const r = rows[i]!;
+      if (!toOwner(r)) continue;
+      if (seenOwner.current.has(ownerIdent(r.msg))) break;
+      unseenOwner += 1;
+    }
+  }
 
   // ── window ────────────────────────────────────────────────────────
   const width = () => Math.max(200, (scroller.current?.clientWidth ?? 390) - 28);
@@ -401,7 +483,7 @@ export function Transcript({ store }: { store: TranscriptStore }) {
     let el: HTMLElement | null = null;
     for (let i = Math.max(0, found); found >= 0 && i < kids.length; i++) {
       const k = kids[i]!.dataset.key;
-      if (k && !k.startsWith("__") && k !== "instructions") { el = kids[i]!; break; }
+      if (k && !k.startsWith("__") && !k.startsWith("day:") && k !== "instructions") { el = kids[i]!; break; }
     }
     const key = el?.dataset.key;
     anchor.current = key ? { key, offset: el!.getBoundingClientRect().top - top } : null;
@@ -573,6 +655,7 @@ export function Transcript({ store }: { store: TranscriptStore }) {
       setWin(w);
     }
     correct();
+    if (follow.current) markOwnerSeen();
     updateWindow();
     observeToolOutputs();
     // A page of only quiet work shows nothing in the chat: page older history in while the top is near.
@@ -637,7 +720,7 @@ export function Transcript({ store }: { store: TranscriptStore }) {
     if (!ours) lastSetTop.current = null;
     if (!ours) {
       lastScrollAt.current = Date.now();
-      if (dist <= FOLLOW_SLACK) follow.current = true;
+      if (dist <= FOLLOW_SLACK) { follow.current = true; markOwnerSeen(); }
       else if (top < lastTop.current - 1 || app.ui.touching.peek()) follow.current = false;
       captureAnchor();
       if (saveTimer.current) clearTimeout(saveTimer.current);
@@ -651,10 +734,10 @@ export function Transcript({ store }: { store: TranscriptStore }) {
     maybeLoadOlder();
   };
 
-  const jumpToLatest = () => {
+  const jumpToLatest = (haptic = true) => {
     const sc = scroller.current;
     if (!sc) return;
-    app.haptic("light");
+    if (haptic) app.haptic("light");
     // Stop momentum: WebKit drops it when overflow is toggled.
     sc.style.overflowY = "hidden";
     follow.current = true;
@@ -703,8 +786,11 @@ export function Transcript({ store }: { store: TranscriptStore }) {
   const foldMembers = (fold: string): Msg[] => rowsRef.current
     .filter((r) => r.gutter?.group === fold || r.fold?.turn === fold || r.run?.run === fold || r.merged?.turn === fold)
     .map((r) => r.msg);
+  const jumpRef = useRef(jumpToLatest);
+  jumpRef.current = jumpToLatest;
   useEffect(() => registerTranscriptControl(store.convId, {
     reveal: (k) => revealRef.current(k),
+    toLatest: () => { if (!follow.current) jumpRef.current(false); },
     pinFold: (fold, top) => { foldPin.current = { fold, top }; },
     foldMembers,
   }), [store.convId]);
@@ -771,10 +857,13 @@ export function Transcript({ store }: { store: TranscriptStore }) {
   const hasOlder = state.window.hasOlder && state.loaded;
   const loading = store.loading.value;
   const visibleRows = rows.slice(lo, hi);
+  const failedHere = chat ? app.failedSends.value.filter((f) => f.convId === store.convId) : [];
+  // Scrolled up with messages to him below: `↓ 1 new message` at the bottom edge (F2), else the plain jump button.
+  const newCue = chat && jump && unseenOwner > 0 ? `↓ ${unseenOwner} new message${unseenOwner === 1 ? "" : "s"}` : null;
   return (
     <div class="transcript-wrap">
       <div
-        class={`transcript${placed ? " placed" : ""}`}
+        class={`transcript${placed ? " placed" : ""}${chat ? " chat" : ""}`}
         ref={scroller}
         onScroll={onScroll}
         onClick={(e) => onTranscriptClick(e, app, store)}
@@ -796,18 +885,21 @@ export function Transcript({ store }: { store: TranscriptStore }) {
             {/* One keyed list: the live tail keeps its element when it completes into a history row. */}
             {visibleRows.map((r) => <MessageRow key={r.msg.key} msg={r.msg} store={store} meta={r.meta} fold={r.fold} run={r.run} merged={r.merged} gutter={r.gutter} note={r.note} chat={chat} hidden={r.chatHidden} />)
               // The chat shows his messages sent while a turn runs as delivered, above the turn's working row.
+              // His messages sent today after a day that ended the chat get today's day row (F3).
+              .concat(atEnd && chat && days.lastDay !== today && (queued.some(ownerWords) || failedHere.length) ? [<div key="__today" data-key="__today" class="chat-day" role="separator">Today</div>] : [])
               .concat(atEnd && chat ? orderQueued(queued.filter(ownerWords)).map((q) => <QueuedRow key={`q:${q.id}`} q={q} delivered />) : [])
               .concat(atEnd && showPending ? [<MessageRow key={pending!.key} msg={pendingAsMsg(pending!)} store={store} meta={pendingMeta} live fold={folds.live} chat={chat} />] : [])}
             {atEnd && !chat && orderQueued(collapse ? queued.filter((q) => ownQueued(q, ownSubagent)) : queued).map((q) => <QueuedRow key={`q:${q.id}`} q={q} />)}
-            {atEnd && chat && app.failedSends.value.filter((f) => f.convId === store.convId).map((f) => <FailedSendRow key={`f:${f.id}`} failed={f} />)}
+            {atEnd && chat && failedHere.map((f) => <FailedSendRow key={`f:${f.id}`} failed={f} />)}
           </div>
           {!atEnd && <div class="vspacer" data-key="__below" style={{ height: `${Math.round(estBelow)}px` }} />}
           <TranscriptStatus store={store} empty={!rows.length && !pending} />
         </div>
       </div>
-      <button class={`jump-latest${jump && !(loading && !state.loaded) && !loadingOlder ? " shown" : ""}`} aria-label="Jump to latest message" aria-hidden={!jump} onClick={jumpToLatest} tabIndex={jump ? 0 : -1}>
+      <button class={`jump-latest${jump && !newCue && !(loading && !state.loaded) && !loadingOlder ? " shown" : ""}`} aria-label="Jump to latest message" aria-hidden={!jump || !!newCue} onClick={() => jumpToLatest()} tabIndex={jump && !newCue ? 0 : -1}>
         <IconArrowDown />
       </button>
+      {newCue && <button class="new-messages" onClick={() => jumpToLatest()} aria-label={`${newCue.slice(2)}, jump to it`}>{newCue}</button>}
     </div>
   );
 }

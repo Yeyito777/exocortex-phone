@@ -7,6 +7,7 @@
  * idle-trailing mic, tray, above-island bars, row replacement while
  * recording) instead of editing this file. The editor is never unmounted.
  */
+import { transcriptControl } from "./control";
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "preact/hooks";
 import { slashEnvSignal } from "../../commands/env";
 import { INLINE_COMMANDS } from "../../commands/inline";
@@ -193,6 +194,8 @@ export function Composer({ draftId, convId }: { draftId: string; convId: string 
       });
       return;
     }
+    // A send in the chat view goes to the bottom, where his bubble lands (F1).
+    if (!isCommand && convId && app.viewOf(convId) === "chat") transcriptControl(convId)?.toLatest();
     inFlight.current = true;
     app.composer.setSubmitting(draftId, true);
     try {

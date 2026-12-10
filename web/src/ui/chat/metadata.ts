@@ -128,6 +128,31 @@ export function formatFinishTime(endedAt: number | null | undefined, now: number
   return `${MONTHS[then.month - 1]} ${then.day}${year} ${time}`;
 }
 
+/** A 12-hour clock with no day (`9:12pm`): the chat view's day rows carry the day (F3). */
+export function formatClock(ms: number | null | undefined, timeZone?: string): string | null {
+  if (typeof ms !== "number" || !Number.isFinite(ms)) return null;
+  const then = clockParts(ms, timeZone);
+  return `${then.hour % 12 || 12}:${String(then.minute).padStart(2, "0")}${then.hour < 12 ? "am" : "pm"}`;
+}
+
+const WEEKDAYS = ["Sunday", "Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday"];
+
+/**
+ * The chat view's day row (messaging apps' date header): `Today`, `Yesterday`,
+ * the weekday within the week (`Tuesday`), else `Dec 8`, `Dec 8 2025` in
+ * another year.
+ */
+export function chatDayLabel(ms: number, now: number, timeZone?: string): string {
+  const then = clockParts(ms, timeZone);
+  const current = clockParts(now, timeZone);
+  const dayDiff = Math.round((Date.UTC(current.year, current.month - 1, current.day)
+    - Date.UTC(then.year, then.month - 1, then.day)) / 86_400_000);
+  if (dayDiff === 0) return "Today";
+  if (dayDiff === 1) return "Yesterday";
+  if (dayDiff > 1 && dayDiff < 7) return WEEKDAYS[new Date(Date.UTC(then.year, then.month - 1, then.day)).getUTCDay()]!;
+  return `${MONTHS[then.month - 1]} ${then.day}${then.year === current.year ? "" : ` ${then.year}`}`;
+}
+
 export interface MetadataParts {
   model: string;
   rate: string;
@@ -193,7 +218,9 @@ export function chatModelName(model: string): string {
  * working is its turn's own (not the run's work timer) and the clock its
  * finish; a sent message reads `↗ Opus-5.5 | 2m 5s | 8:29am | phone`, its time
  * working from its turn's start (`workStartedAt`, left out when unknown) to the
- * send. No throughput or token counts.
+ * send. A sent message that reached only the chat while he was away (no push
+ * route, or the push failed) ends `| not pushed` (F21). No throughput or token
+ * counts; the clock has no day, the day rows above carry it (F3).
  */
 export function chatMetadataText(meta: MessageMetadata, opts: { now: number; active?: boolean; timeZone?: string; sent?: { route?: string; workStartedAt: number | null } }): string {
   const parts = [chatModelName(meta.model)];
@@ -201,14 +228,15 @@ export function chatMetadataText(meta: MessageMetadata, opts: { now: number; act
     const sentAt = meta.startedAt;
     const from = opts.sent.workStartedAt;
     if (from != null && from <= sentAt) parts.push(formatDuration(sentAt - from));
-    const time = formatFinishTime(sentAt, opts.now, opts.timeZone);
+    const time = formatClock(sentAt, opts.timeZone);
     if (time) parts.push(time);
     if (opts.sent.route === "phone") parts.push("phone");
+    else if (opts.sent.route === "chat") parts.push("not pushed");
     return `↗ ${parts.join(" | ")}`;
   }
   const end = opts.active ? opts.now : meta.endedAt ?? opts.now;
   parts.push(formatDuration(Math.max(0, end - meta.startedAt)));
-  const time = opts.active ? null : formatFinishTime(meta.endedAt, opts.now, opts.timeZone);
+  const time = opts.active ? null : formatClock(meta.endedAt, opts.timeZone);
   if (time) parts.push(time);
   return parts.join(" | ");
 }

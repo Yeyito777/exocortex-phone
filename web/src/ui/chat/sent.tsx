@@ -13,7 +13,7 @@ import { useLocalDay, useSecondTick } from "../time";
 import { ImageStrip } from "./blocks";
 import { Markdown } from "./Markdown";
 import { openMessageActions } from "./message-actions";
-import { chatMetadataText, sentMessageLine, sentWorkStartedAt } from "./metadata";
+import { chatMetadataText, formatClock, sentMessageLine, sentWorkStartedAt } from "./metadata";
 
 /**
  * A message the agent sent the owner: its text as the agent's, the files sent
@@ -33,7 +33,7 @@ export function SentRow({ msg, store, chat }: { msg: SystemMsg; store: Transcrip
     <div class="row-assistant row-sent" data-key={msg.key}>
       <div class="blk-text selectable"><Markdown text={msg.text} /></div>
       {images.length > 0 && <ImageStrip images={images} convId={store.convId} />}
-      <button class="meta-line sent-line" aria-label={`Sent to you${meta?.sent?.route === "phone" ? ", also to your phone" : ""}. ${line.replace(/^↗ /, "")}`} aria-description="Double tap for message actions" onClick={() => openMessageActions(msg, ctx)}>
+      <button class="meta-line sent-line" aria-label={`Sent to you${meta?.sent?.route === "phone" ? ", also to your phone" : meta?.sent?.route === "chat" ? ", not pushed to your phone" : ""}. ${line.replace(/^↗ /, "")}`} aria-description="Double tap for message actions" onClick={() => openMessageActions(msg, ctx)}>
         <span class="meta-rest">{line}</span>
       </button>
     </div>
@@ -61,14 +61,38 @@ export function ChatMetaLine({ meta, onTap }: { meta: MessageMetadata; onTap?: (
   );
 }
 
-/** The chat view's live row for a reply on its way: `⠋ Working · 16s` (this turn's time), nothing else. */
-export function ChatWorkingRow({ startedAt }: { startedAt: number }) {
+/**
+ * The chat view's live row for a reply on its way: `⠋ Working · 16s` (this
+ * turn's time), nothing else; `Working · retrying · 16s` while the provider
+ * call is being retried (F14).
+ */
+export function ChatWorkingRow({ startedAt, retrying = false }: { startedAt: number; retrying?: boolean }) {
   const now = useSecondTick(true);
+  const time = formatDuration(Math.max(0, now - startedAt));
   return (
-    <div class="turn-fold working-row chat-working" role="status" aria-label={`Working, ${formatDuration(Math.max(0, now - startedAt))}`}>
+    <div class="turn-fold working-row chat-working" role="status" aria-label={`Working${retrying ? ", retrying" : ""}, ${time}`}>
       <span class="spinner mini" />
       <span class="eyebrow shimmer">Working</span>
-      <span class="eyebrow turn-fold-label">· {formatDuration(Math.max(0, now - startedAt))}</span>
+      <span class="eyebrow turn-fold-label">{retrying ? `· retrying · ${time}` : `· ${time}`}</span>
+    </div>
+  );
+}
+
+/**
+ * An error or stop ending a turn, in the chat view (F14): a centred dim system
+ * row with its clock, `✗ DeepSeek API error (500): … | 6:52am`, red only on
+ * the ✗. A stop he asked for (`✗ Interrupted`) is all dim: `Interrupted | 6:52am`.
+ */
+export function ChatNoticeRow({ msg, at }: { msg: SystemMsg; at: number | null }) {
+  useLocalDay();
+  const body = msg.text.replace(/^✗\s*/, "");
+  const interrupted = body === "Interrupted";
+  const clock = formatClock(at);
+  const text = `${body}${clock ? ` | ${clock}` : ""}`;
+  return (
+    <div class={`chat-notice${interrupted ? " interrupted" : ""}`} data-key={msg.key} role="note" aria-label={interrupted ? `Interrupted${clock ? `, ${clock}` : ""}` : `Couldn't reply: ${text.replace(/ \| /g, ", ")}`}>
+      {!interrupted && <span class="chat-notice-mark">✗ </span>}
+      <span class="selectable">{text}</span>
     </div>
   );
 }

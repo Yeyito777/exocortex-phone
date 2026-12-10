@@ -52,13 +52,17 @@ export function isCompletion({ prev, next, streamStopReason, queued, ownerTurnFi
   return ownerTurnFinished === true && streamStopReason === undefined && !!prev?.streaming && !next.streaming && !inProgress(next) && queued === 0;
 }
 
-/** What an update pings for (null: nothing): a sent message, his reply (chat view), or a settled chain he waits on. */
-export type PingKind = "sent" | "reply" | "finished";
+/**
+ * What an update pings for (null: nothing): a sent message, his reply (chat
+ * view), an error ending his turn (chat view, F14: posted only when the turn
+ * really ended on one), or a settled chain he waits on.
+ */
+export type PingKind = "sent" | "reply" | "error" | "finished";
 
 export function pingFor(e: Pick<ConversationUpdatedEvent, "summary" | "streamStopReason" | "ownerTurnFinished" | "ownerMessage" | "ownerReply">, prev: ConversationSummary | undefined, queued: number, chatView: boolean): PingKind | null {
   if (e.ownerMessage === true) return "sent";
   const chatPings = e.summary.ownerChat === true && chatView;
-  if (chatPings) return e.ownerReply === true ? "reply" : null;
+  if (chatPings) return e.ownerReply === true ? "reply" : e.ownerTurnFinished === true ? "error" : null;
   return isCompletion({ prev, next: e.summary, streamStopReason: e.streamStopReason, queued, ownerTurnFinished: e.ownerTurnFinished === true }) ? "finished" : null;
 }
 
@@ -67,6 +71,17 @@ export function lastSentText(entries: readonly DisplayEntry[]): string | null {
   for (let i = entries.length - 1; i >= 0; i--) {
     const e = entries[i]!;
     if (e.type === "system" && e.metadata?.kind === SENT_MESSAGE_KIND) return e.text;
+  }
+  return null;
+}
+
+/** The error that ended the latest turn (`✗ …` after the last message of his), in display entries. */
+export function lastErrorText(entries: readonly DisplayEntry[]): string | null {
+  for (let i = entries.length - 1; i >= 0; i--) {
+    const e = entries[i]!;
+    if (e.type === "user" || (e.type === "system" && e.metadata?.kind === SENT_MESSAGE_KIND)) return null;
+    if (e.type === "ai" && e.metadata?.ownerReply !== undefined) return null;
+    if (e.type === "system" && e.text.startsWith("✗") && e.text !== "✗ Interrupted") return e.text;
   }
   return null;
 }
@@ -278,7 +293,10 @@ export class CompletionNotifier {
   }
 
   private async post(summary: ConversationSummary, at: number, kind: PingKind): Promise<void> {
-    const body = (await this.snippet(summary.id, kind)) ?? (kind === "sent" ? "New message" : "Response finished");
+    const found = await this.snippet(summary.id, kind);
+    // An owner turn that ended with no reply pings only when an error ended it.
+    if (kind === "error" && !found) return;
+    const body = found ?? (kind === "sent" ? "New message" : "Response finished");
     this.app.bridge.send("notifications.post", {
       id: `done-${summary.id}-${at}`,
       title: notificationTitle(summary.title),
@@ -297,6 +315,15 @@ export class CompletionNotifier {
     const { app } = this;
     const store = app.transcripts.peek(convId);
     const s = store?.current;
+    if (kind === "error" && s?.loaded) {
+      for (let i = s.messages.length - 1; i >= 0; i--) {
+        const m = s.messages[i]!;
+        if (m.kind === "user" || (m.kind === "system" && m.metadata?.kind === SENT_MESSAGE_KIND)) return null;
+        if (m.kind === "assistant" && m.metadata?.ownerReply !== undefined) return null;
+        if (m.kind === "system" && m.text.startsWith("✗") && m.text !== "✗ Interrupted") return snippetFromText(m.text);
+      }
+      return null;
+    }
     if (kind !== "finished") {
       // A subscribed chat already has it (the system_message / message_complete come first).
       const all = s?.loaded ? [...s.messages, ...s.tail] : [];
@@ -326,11 +353,12 @@ export class CompletionNotifier {
     const reqId = `${SNIPPET_REQ_PREFIX}${app.client.newReqId("load")}`;
     try {
       const e = await app.client.request<ConversationLoadedEvent>(
-        { type: "load_conversation", reqId, convId, requestedAt: Date.now(), turns: kind === "finished" ? 1 : 3 },
+        { type: "load_conversation", reqId, convId, requestedAt: Date.now(), turns: kind === "finished" ? 1 : 3, ...(kind === "error" ? { peek: true as const } : {}) },
         { timeoutMs: SNIPPET_TIMEOUT_MS, accept: (ev) => ev.type === "conversation_loaded" },
       );
       if (kind === "sent") return snippetFromText(lastSentText(e.entries));
       if (kind === "reply") return snippetFromText(lastReplyText(e.entries));
+      if (kind === "error") return snippetFromText(lastErrorText(e.entries));
       return snippetFromText(lastAssistantText(e.entries, e.pendingAI));
     } catch {
       return null;

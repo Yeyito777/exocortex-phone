@@ -55,6 +55,10 @@ export interface SystemMsg extends MsgBase {
   local?: boolean;
   /** A sent message waiting (in the live tail) for the result of the call that sent it. */
   afterCall?: string;
+  /** When this client got a live notice (history stores errors with no time): the chat view's error clock. */
+  at?: number;
+  /** The chat view's day row (F3), made by the transcript: `text` is its label. */
+  day?: true;
 }
 
 export interface InstructionsMsg extends MsgBase {

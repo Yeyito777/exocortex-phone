@@ -24,6 +24,8 @@ const convId = opt("conv")!;
 const prefix = opt("prefix", "after")!;
 const out = opt("out", join(import.meta.dir, "../.artifacts/owner-chat"))!;
 const live = argv.includes("--live");
+/** The Chat-view finish (FINISH.md F1-F4, F12-F14): needs the scripted fake model (e2e/chat-fake-model.ts). */
+const finish = argv.includes("--finish");
 const sock = opt("socket");
 mkdirSync(out, { recursive: true });
 
@@ -63,7 +65,8 @@ await setView("chat");
 {
   // Footer rows read like the TUI's: "Opus-5.5 | 11s | 10:32am", "↗ Opus-5.5 | 1m 26s | yesterday 8:01pm | phone".
   const lines = await p.evaluate(() => [...document.querySelectorAll(".chat-meta, .sent-line")].map((e) => (e as HTMLElement).innerText.trim()));
-  const tui = /^(↗ )?[A-Z][\w .-]* \| (\d+[wdhms] ?)+ \| ((yesterday|[A-Z][a-z]{2} \d+( \d{4})?) )?\d{1,2}:\d\d(am|pm)( \| phone)?$/;
+  // The clock has no day: the day rows carry it (F3).
+  const tui = /^(↗ )?[A-Z][\w .-]* \| (\d+[wdhms] ?)+ \| \d{1,2}:\d\d(am|pm)( \| (phone|not pushed))?$/;
   console.log(`--- chat footers\n${lines.join("\n")}`);
   check(lines.length > 0 && lines.every((l) => tui.test(l)), "chat footers: the TUI's text exactly (case, separators, am/pm)");
   // Names as the messages view writes them (Opus-5.5, GPT-6-Astra), never with the hyphen turned into a space.
@@ -128,7 +131,7 @@ if (live && sock) {
   dumpBad("mid-turn bubble", toEnd, (f) => !!placed(f));
   check(toEnd.every((f) => placed(f)), "mid-turn bubble: once, right after his previous bubble, in every frame through delivery");
   // 3. A quiet turn (an exo delegation): nothing shows while it runs or after.
-  const before = (await rows(p)).length;
+  const beforeRows = await rows(p);
   await ipc({ type: "send_message", reqId: `q-${Date.now()}`, convId, text: "[mail sweep] 2 new messages in the inbox", startedAt: Date.now(), acceptAck: true, delegation: true });
   await sample(6000, 250);
   await shot("live-5-quiet-running");
@@ -138,7 +141,11 @@ if (live && sock) {
   await sample(12000, 400);
   frames.splice(0);
   await shot("live-6-quiet-done");
-  check((await rows(p)).length === before, "quiet turn: leaves no row");
+  // The bottom of the chat is unchanged (the virtual window may mount or drop rows far above).
+  const afterRows = await rows(p);
+  const tail = (r: string[]) => r.slice(-10).join("\n");
+  if (tail(afterRows) !== tail(beforeRows)) console.log(`  rows before:\n    ${beforeRows.slice(-4).join("\n    ")}\n  after:\n    ${afterRows.slice(-4).join("\n    ")}`);
+  check(tail(afterRows) === tail(beforeRows), "quiet turn: leaves no row");
   // 4. A new conversation: Chat from its first frame.
   await app(`app.openConversation(null);`);
   await p.waitForTimeout(600);
@@ -151,6 +158,132 @@ if (live && sock) {
   await sample(3000);
   await shot("live-8-new-working");
   check(frames.splice(0).every((f) => workingRows(f) <= 1 && !f.some((r) => /tok\/s/.test(r))), "new conversation: chat working row only");
+}
+
+if (finish && sock) {
+  const frames: string[][] = [];
+  const sample = async (ms: number, every = 150) => { const end = Date.now() + ms; while (Date.now() < end) { frames.push(await rows(p)); await p.waitForTimeout(every); } };
+  const send = async (text: string) => { await p.locator(".composer textarea").fill(text); await p.locator(".cbtn.send").tap(); };
+  const pos = () => p.evaluate(() => { const e = document.querySelector(".transcript") as HTMLElement; return e.scrollHeight - e.clientHeight - e.scrollTop; });
+  const scrollUp = async (px = 1600) => { await p.evaluate((d) => { const e = document.querySelector(".transcript") as HTMLElement; e.scrollTop = Math.max(0, e.scrollHeight - e.clientHeight - d); }, px); await p.waitForTimeout(400); };
+  const cue = () => p.evaluate(() => (document.querySelector(".new-messages") as HTMLElement | null)?.innerText ?? null);
+  await app(`app.openConversation(${JSON.stringify(convId)});`);
+  await p.waitForTimeout(800);
+  await setView("chat");
+  await p.locator(".jump-latest").evaluate((b) => (b as HTMLElement).click()).catch(() => {});
+  await p.waitForTimeout(600);
+
+  // F3: a centred dim day row before each day's first message; no day in the clocks.
+  {
+    // Up through the history (older pages page in), collecting every row seen on the way.
+    const all: string[] = [];
+    for (let i = 0; i < 14; i++) {
+      await p.evaluate(() => { const e = document.querySelector(".transcript") as HTMLElement; e.scrollTop = Math.max(0, e.scrollTop - e.clientHeight * 2); });
+      await p.waitForTimeout(450);
+      for (const r of await rows(p)) if (!all.includes(r)) all.push(r);
+    }
+    await shot("finish-days");
+    await p.evaluate(() => { const e = document.querySelector(".transcript") as HTMLElement; e.scrollTop = e.scrollHeight; });
+    await p.waitForTimeout(600);
+    const days = [...new Set(all.filter((r) => r.startsWith("chat-day: ")).map((r) => r.slice(10)))];
+    console.log(`  day rows: ${days.join(" / ")}`);
+    const label = /^(Today|Yesterday|Monday|Tuesday|Wednesday|Thursday|Friday|Saturday|Sunday|[A-Z][a-z]{2} \d{1,2}( \d{4})?)$/;
+    check(days.length >= 2 && days.every((d) => label.test(d)), "F3: day rows Today/Yesterday/weekday/Dec 8 for each day shown");
+    check(all.every((r, i) => !(r.startsWith("chat-day") && all[i + 1]?.startsWith("chat-day"))), "F3: no day row without a message under it");
+    const clocks = await p.evaluate(() => [...document.querySelectorAll(".chat-meta, .sent-line")].map((e) => (e as HTMLElement).innerText));
+    check(clocks.length > 0 && !clocks.some((l) => /yesterday|[A-Z][a-z]{2} \d+ \d/.test(l)), "F3: metadata clocks drop the day");
+  }
+
+  // F1 + F12: scrolled up, a send goes to the bottom; his long message is a capped bubble, text left-aligned.
+  {
+    await scrollUp();
+    const before = await pos();
+    const long = "Can you check whether the Copa flight on the 19th still has seats in economy, and if it does hold one near the front, then tell Mom the time I land so she can plan the pickup, and also remind me about the MAT137 problem set again tonight.";
+    await send(long);
+    await p.waitForTimeout(700);
+    const after = await pos();
+    console.log(`  scrolled ${Math.round(before)}px up -> ${Math.round(after)}px after the send`);
+    check(before > 300 && after < 30, "F1: sending while scrolled up goes to the bottom");
+    const bubble = await p.evaluate((t) => {
+      const row = [...document.querySelectorAll(".vrows > .row-user")].find((r) => (r as HTMLElement).innerText.includes(t.slice(0, 40))) as HTMLElement | undefined;
+      const b = row?.querySelector(".bubble") as HTMLElement | null;
+      if (!row || !b) return null;
+      const rr = row.getBoundingClientRect(), br = b.getBoundingClientRect();
+      return { ratio: br.width / (rr.width + 24), right: Math.abs(rr.right - br.right), align: getComputedStyle(b.querySelector(".bubble-text")!).textAlign };
+    }, long);
+    console.log(`  long bubble ${JSON.stringify(bubble)}`);
+    await shot("finish-long-bubble");
+    check(!!bubble && bubble.ratio <= 0.76 && bubble.right < 2 && bubble.align !== "right", "F12: long message: right-anchored bubble capped ~70%, text left-aligned");
+    await p.waitForTimeout(14000);
+  }
+
+  // F4: the agent's messages sent during his turn sit above Working, in time order.
+  {
+    await send("[S-TWO] book the Copa flight");
+    await sample(15000, 200);
+    await shot("finish-sent-live");
+    const live = frames.splice(0);
+    // Earlier runs leave the same words above: read from this run's bubble down.
+    const ordered = (f: string[]) => {
+      const t = f.slice(Math.max(0, f.findLastIndex((r) => r.includes("[S-TWO] book the Copa flight"))));
+      const w = t.findIndex((r) => /^row-assistant: Working/.test(r));
+      const a = t.findIndex((r) => r.includes("First update: Copa")), b = t.findIndex((r) => r.includes("Second update: holding"));
+      return (w < 0 || ((a < 0 || a < w) && (b < 0 || b < w))) && (a < 0 || b < 0 || a < b) && (b < 0 || a >= 0);
+    };
+    const bad = live.find((f) => !ordered(f));
+    if (bad) console.log(`  first bad frame:\n    ${bad.slice(-6).join("\n    ")}`);
+    check(live.some((f) => f.some((r) => r.includes("First update: Copa")) && f.some((r) => /^row-assistant: Working/.test(r))), "F4: a sent message shows while the turn still works");
+    check(live.every(ordered), "F4: sent messages above Working, in time order, in every frame");
+  }
+
+  // F13: a sent message's row reads apart from what follows it.
+  {
+    const gap = await p.evaluate(() => {
+      const sentRows = [...document.querySelectorAll(".vrows > .row-sent")] as HTMLElement[];
+      const gaps: number[] = [];
+      for (const r of sentRows) {
+        let next = r.nextElementSibling as HTMLElement | null;
+        while (next && next.offsetHeight === 0) next = next.nextElementSibling as HTMLElement | null;
+        const line = r.querySelector(".sent-line .meta-rest") as HTMLElement | null;
+        if (next && line) gaps.push(next.getBoundingClientRect().top - line.getBoundingClientRect().bottom);
+      }
+      return gaps;
+    });
+    console.log(`  gaps after sent rows: ${gap.map((g) => Math.round(g)).join(", ")}`);
+    check(gap.length > 0 && gap.every((g) => g >= 20), "F13: a blank gap after a sent message's row");
+  }
+
+  // F2: scrolled up while messages to him arrive: `↓ N new message(s)`, gone at the bottom.
+  {
+    await send("[S-TWO] and the return flight");
+    await p.waitForTimeout(1200);
+    await scrollUp();
+    const seen: string[] = [];
+    for (let i = 0; i < 60; i++) { const c = await cue(); if (c && seen.at(-1) !== c) seen.push(c); await p.waitForTimeout(250); }
+    console.log(`  cue: ${seen.join(" -> ") || "(none)"}`);
+    await shot("finish-new-cue");
+    check(seen[0] === "↓ 1 new message" && seen.includes("↓ 2 new messages"), "F2: `↓ 1 new message`, then `↓ 2 new messages`, while scrolled up");
+    await p.locator(".new-messages").tap();
+    await p.waitForTimeout(700);
+    check((await pos()) < 30 && (await cue()) === null, "F2: tapping it goes to the bottom and clears it");
+  }
+
+  // F14: an error ending his turn: a centred dim row with its clock, red only on the ✗.
+  {
+    await send("[S-ERR400] check the booking");
+    let notice: { text: string; mark: string; color: string; align: string } | null = null;
+    for (let i = 0; i < 80 && !notice; i++) {
+      await p.waitForTimeout(500);
+      notice = await p.evaluate(() => {
+        const n = [...document.querySelectorAll(".vrows > .chat-notice")].at(-1) as HTMLElement | undefined;
+        const mark = n?.querySelector(".chat-notice-mark") as HTMLElement | null;
+        return n ? { text: n.innerText, mark: mark ? getComputedStyle(mark).color : "", color: getComputedStyle(n).color, align: getComputedStyle(n).textAlign } : null;
+      });
+    }
+    console.log(`  error row ${JSON.stringify(notice)}`);
+    await shot("finish-error");
+    check(!!notice && /^✗ .+ \| \d{1,2}:\d\d(am|pm)$/.test(notice.text) && notice.align === "center" && notice.mark !== notice.color, "F14: error row `✗ … | 6:52am`, centred, dim, red ✗");
+  }
 }
 
 console.log(s.logs.filter((l) => l.includes("pageerror")).join("\n"));

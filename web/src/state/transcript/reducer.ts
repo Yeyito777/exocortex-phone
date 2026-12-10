@@ -250,7 +250,7 @@ export function reduceTranscript(state: TranscriptState, input: TranscriptInput)
       if (input.hidden) return state;
       if (input.metadata?.kind === SENT_MESSAGE_KIND) return onSentMessage(state, input.text, input.metadata, input.color);
       const terminal = input.color === "error" || input.text.startsWith("✗");
-      const notice: SystemMsg = { kind: "system", key: `n:${input.streamSeq ?? ""}:${hash(input.text)}`, text: input.text, local: true };
+      const notice: SystemMsg = { kind: "system", key: `n:${input.streamSeq ?? ""}:${hash(input.text)}`, text: input.text, local: true, at: Date.now() };
       if (input.color) notice.color = input.color;
       if (state.messages.some((m) => m.key === notice.key) || state.tail.some((m) => m.key === notice.key)) return state;
       if (state.pending && hasVisibleBlocks(state.pending.blocks) && !terminal) {

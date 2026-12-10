@@ -24,7 +24,8 @@ import { useLocalDay, useSecondTick } from "../time";
 import { AUTOMATION_LABELS, notificationBubble, notificationLabel, notificationPreview, ownerRelay, userBubble, type AssistantFold, type GutterEntry, type MergedFold, type LiveFold, type RunFold, type UserBubble } from "./fold";
 import { userMessageActions } from "../turns/RewindSheet";
 import { isSentMessage } from "./fold";
-import { ChatMetaLine, ChatWorkingRow, SentRow } from "./sent";
+import { ChatMetaLine, ChatNoticeRow, ChatWorkingRow, SentRow } from "./sent";
+import { isTerminalNotice } from "./metadata";
 
 /** Assistant messages show at most this many blocks before "Open all N blocks" (PAR-134). */
 export const MAX_BLOCKS_PER_MESSAGE = 128;
@@ -63,6 +64,8 @@ registerMessageAction({
 export const MessageRow = memo(function MessageRow({ msg, store, meta, live, fold, run, merged, gutter, note, chat = false, hidden = false }: { msg: Msg; store: TranscriptStore; meta: MessageMetadata | null; live?: boolean; fold?: AssistantFold | LiveFold | null; run?: RunFold | null; merged?: MergedFold | null; gutter?: GutterEntry | null; note?: string | null; chat?: boolean; hidden?: boolean }) {
   // The chat view (owner chat): quiet work leaves no row at all.
   if (hidden) return <div data-key={msg.key} class="row-hidden" />;
+  // The chat view's day row (F3).
+  if (msg.kind === "system" && msg.day) return <div data-key={msg.key} class="chat-day" role="separator">{msg.text}</div>;
   // A message the agent sent the owner shows in every view, folded or not.
   if (isSentMessage(msg)) return <SentRow msg={msg as SystemMsg} store={store} chat={chat} />;
   // Gutter style (PAR-407): folded work and notifications leave no row, only a thin mark at the left edge.
@@ -128,10 +131,28 @@ function messageRow(msg: Msg, store: TranscriptStore, meta: MessageMetadata | nu
     case "assistant":
       return <AssistantRow msg={msg} store={store} meta={meta} fold={fold ?? null} chat={chat} {...(live ? { live } : {})} />;
     case "system":
-      return <SystemRow msg={msg} store={store} />;
+      return chat && isTerminalNotice(msg) ? <ChatNoticeRow msg={msg} at={noticeTime(store, msg)} /> : <SystemRow msg={msg} store={store} />;
     case "instructions":
       return <InstructionsRow msg={msg} store={store} />;
   }
+}
+
+/**
+ * When an error ended its turn: its own time when history has one, else when
+ * this client got it live, else the newest time before it (history stores
+ * errors with no time).
+ */
+function noticeTime(store: TranscriptStore, msg: SystemMsg): number | null {
+  if (msg.metadata?.startedAt) return msg.metadata.startedAt;
+  if (msg.at) return msg.at;
+  const s = store.current;
+  const all = s.tail.length ? [...s.messages, ...s.tail] : s.messages;
+  for (let i = all.indexOf(msg) - 1; i >= 0; i--) {
+    const m = all[i]!;
+    const t = m.kind === "assistant" ? m.metadata?.endedAt ?? m.metadata?.startedAt : m.kind === "user" || m.kind === "system" ? m.metadata?.startedAt : undefined;
+    if (t) return t;
+  }
+  return null;
 }
 
 /** `data-fold`: the folds whose toggle a row carries (space-separated). */
@@ -182,6 +203,7 @@ function BubbleBody({ msg, store, bubble }: { msg: UserMsg; store: TranscriptSto
   const viewable = images.filter((i) => i.base64 || i.imageId);
   return (
     <>
+      {relay?.replyTo && <div class="relay-quote meta">↳ in reply to a message</div>}
       <div class="bubble selectable" onClick={(e) => onMessageTap(e, msg, ctx)} role="article" aria-label={automated ? `Automated message, ${bubble.label?.replace(/^⚙ /, "")}` : "Your message"}>
         {parts.map((p, i) => p.kind === "text"
           ? <div class="bubble-text" key={i}>{p.text}</div>
@@ -390,8 +412,8 @@ function AssistantRow({ msg, store, meta, fold, live = false, chat = false }: { 
   if (live && fold && "chat" in fold && fold.chat === "owner") {
     return (
       <div class="row-assistant live chat-live" data-key={msg.key}>
-        {!status && <ChatWorkingRow startedAt={msg.metadata?.startedAt ?? Date.now()} />}
-        <LiveStatus store={store} />
+        {(!status || s?.retry) && <ChatWorkingRow startedAt={msg.metadata?.startedAt ?? Date.now()} retrying={!!s?.retry} />}
+        {!s?.retry && <LiveStatus store={store} />}
       </div>
     );
   }
