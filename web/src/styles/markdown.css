@@ -21,7 +21,7 @@
 .md blockquote {
   margin: 0;
   padding: 2px 0 2px 12px;
-  border-left: 2px solid color-mix(in srgb, var(--secondary-accent) 60%, transparent);
+  border-left: 2px solid color-mix(in srgb, var(--muted) 70%, transparent); /* a muted bar, like the TUI's ┃ (Exocortex dfbfd044) */
   color: color-mix(in srgb, var(--text) 75%, transparent);
 }
 .md hr { border: 0; height: var(--hair); background: color-mix(in srgb, var(--border) 70%, transparent); margin: 0.4em 0; }

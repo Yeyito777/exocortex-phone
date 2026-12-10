@@ -144,3 +144,39 @@ describe("chat view finish (FINISH.md)", () => {
     expect(lastErrorText([err, user])).toBeNull();
   });
 });
+
+describe("planChat: only his words, not the unanswered part of a run he joined (TUI 6530a953)", () => {
+  const u = (key: string, text: string, startedAt: number, automation?: UserMsg["automation"]): UserMsg => ({ kind: "user", key, text, metadata: { startedAt } as MessageMetadata, ...(automation ? { automation } : {}) });
+  const r = (key: string, startedAt: number, ownerReply?: boolean): AssistantMsg => ({
+    kind: "assistant", key, blocks: [{ type: "text", text: key }],
+    metadata: { startedAt, endedAt: startedAt + 1, model: "m", tokens: 1, ...(ownerReply !== undefined ? { ownerReply } : {}) } as MessageMetadata,
+  });
+  test("his message joining an automated turn shows alone: not its prompt, nor what it wrote before he came in", () => {
+    const msgs: Msg[] = [u("u:hi", "hi", 500), r("a:hello", 600, true), u("u:del", "[mail sweep] 2 new messages", 2_000, { kind: "exo_send", sourceId: "other" }), r("a:checking", 2_000), u("u:copa", "also book the Copa flight", 5_000)];
+    const done = planChat([...msgs, r("a:booked", 2_000, true)], false, true);
+    expect(done.hidden.has("u:del")).toBe(true);
+    expect(done.hidden.has("a:checking")).toBe(true);
+    expect(done.hidden.has("u:copa")).toBe(false);
+    expect(done.hidden.has("a:booked")).toBe(false);
+    // The same while the run still goes.
+    const live = planChat(msgs, true, true, 2_000);
+    expect(live.hidden.has("u:del")).toBe(true);
+    expect(live.hidden.has("a:checking")).toBe(true);
+    expect(live.hidden.has("u:copa")).toBe(false);
+    expect(live.live).toBe("owner");
+  });
+  test("a reply cut by his message mid-stream is not a reply", () => {
+    const plan = planChat([u("u:1", "plan my day", 1_000), r("a:cut", 1_000), u("u:2", "and the gym?", 4_000), r("a:ans", 1_000, true)], false, true);
+    expect(plan.hidden.has("a:cut")).toBe(true);
+    expect(plan.hidden.has("u:1")).toBe(false);
+    expect(plan.hidden.has("a:ans")).toBe(false);
+  });
+  test("a turn a restart cut off shows only the replay's answer; a stopped reply he followed stays", () => {
+    const replayed = planChat([u("u:1", "what's on tomorrow?", 1_000), r("a:cut", 1_000), u("u:rs", "[daemon restarted]", 9_000, { kind: "daemon_restart" }), r("a:ans", 9_000, true)], false, true);
+    expect(replayed.hidden.has("a:cut")).toBe(true);
+    expect(replayed.hidden.has("u:rs")).toBe(true);
+    expect(replayed.hidden.has("a:ans")).toBe(false);
+    const stopped = planChat([u("u:1", "long answer please", 1_000), r("a:first", 1_000), u("u:2", "never mind, short", 9_000), r("a:short", 9_000, true)], false, true);
+    expect(stopped.hidden.has("a:first")).toBe(false);
+  });
+});

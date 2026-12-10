@@ -177,10 +177,13 @@ if (finish && sock) {
   {
     // Up through the history (older pages page in), collecting every row seen on the way.
     const all: string[] = [];
+    const snaps: string[][] = [];
     for (let i = 0; i < 14; i++) {
       await p.evaluate(() => { const e = document.querySelector(".transcript") as HTMLElement; e.scrollTop = Math.max(0, e.scrollTop - e.clientHeight * 2); });
       await p.waitForTimeout(450);
-      for (const r of await rows(p)) if (!all.includes(r)) all.push(r);
+      const snap = await rows(p);
+      snaps.push(snap);
+      for (const r of snap) if (!all.includes(r)) all.push(r);
     }
     await shot("finish-days");
     await p.evaluate(() => { const e = document.querySelector(".transcript") as HTMLElement; e.scrollTop = e.scrollHeight; });
@@ -189,7 +192,10 @@ if (finish && sock) {
     console.log(`  day rows: ${days.join(" / ")}`);
     const label = /^(Today|Yesterday|Monday|Tuesday|Wednesday|Thursday|Friday|Saturday|Sunday|[A-Z][a-z]{2} \d{1,2}( \d{4})?)$/;
     check(days.length >= 2 && days.every((d) => label.test(d)), "F3: day rows Today/Yesterday/weekday/Dec 8 for each day shown");
-    check(all.every((r, i) => !(r.startsWith("chat-day") && all[i + 1]?.startsWith("chat-day"))), "F3: no day row without a message under it");
+    // In each mounted window, a day row is followed by a shown row (hidden quiet work has no height and isn't listed).
+    const lone = snaps.find((f) => f.some((r, i) => r.startsWith("chat-day") && (f[i + 1] === undefined || f[i + 1]!.startsWith("chat-day"))));
+    if (lone) console.log(`  lone day row in:\n    ${lone.slice(0, 8).join("\n    ")}`);
+    check(!lone, "F3: no day row without a message under it");
     const clocks = await p.evaluate(() => [...document.querySelectorAll(".chat-meta, .sent-line")].map((e) => (e as HTMLElement).innerText));
     check(clocks.length > 0 && !clocks.some((l) => /yesterday|[A-Z][a-z]{2} \d+ \d/.test(l)), "F3: metadata clocks drop the day");
   }

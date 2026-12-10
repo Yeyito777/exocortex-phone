@@ -301,7 +301,7 @@ export function isNotice(m: Msg): boolean {
 export function planFold(msgs: readonly Msg[], liveBlocks: readonly Block[] | null, isOpen: (turn: string) => boolean, style: FoldStyle = "gutter", marks = true, runStartedAt?: number, ownSubagent?: OwnSubagent, chat?: ChatPlan): FoldPlan {
   const plan = planFolded(msgs, liveBlocks, isOpen, style, marks, runStartedAt, ownSubagent);
   if (!chat) return plan;
-  const { hidden, live } = planChat(msgs, liveBlocks !== null, chat.startsTranscript);
+  const { hidden, live } = planChat(msgs, liveBlocks !== null, chat.startsTranscript, runStartedAt);
   // Like a messaging app's typing row: the live turn's work and streaming text stay out until the reply is in.
   return { ...plan, chatHidden: hidden, live: plan.live && live ? { ...plan.live, chat: live, hidden: new Set(liveBlocks!.map((_, i) => i)), revealed: null, open: false } : plan.live };
 }
@@ -479,12 +479,16 @@ function chatKeeps(m: Msg): boolean {
  * run), and the live turn when it answers nothing of his. Sent messages and
  * errors stay. Clients follow the stamp; unstamped history shows as before.
  */
-export function planChat(msgs: readonly Msg[], live: boolean, startsTranscript: boolean): { hidden: Set<string>; live: "owner" | "quiet" | null } {
+export function planChat(msgs: readonly Msg[], live: boolean, startsTranscript: boolean, runStartedAt?: number): { hidden: Set<string>; live: "owner" | "quiet" | null } {
   const hidden = new Set<string>();
   const hide = (from: number, to: number) => {
     for (let i = from; i < to; i++) if (!chatKeeps(msgs[i]!)) hidden.add(msgs[i]!.key);
   };
   const count = msgs.length;
+  // Only his own words are his bubbles: an automated prompt (a wake, another
+  // conversation's message, a restart's replay note) never shows, even when
+  // the turn it starts ends as his reply (TUI 6530a953).
+  for (const m of msgs) if (m.kind === "user" && ownerReplyMark(m) !== "owner") hidden.add(m.key);
   const liveFrom = live ? liveTurnStart(msgs) : count;
   let liveChat: "owner" | "quiet" | null = null;
   if (live) {
@@ -495,6 +499,9 @@ export function planChat(msgs: readonly Msg[], live: boolean, startsTranscript: 
   // Turns, newest first: [from, to) from a user message to the next.
   let to = liveFrom;
   let quiet = false;
+  // The newer turn carries this one's run on (his message joined it mid-run, or
+  // a restart's replay resumed it): unanswered, its text was work, not a reply.
+  let carriedOn = live ? continuesRun(msgs, liveFrom, count, runStartedAt) : false;
   while (to > 0) {
     let from = to - 1;
     while (from > 0 && msgs[from]!.kind !== "user") from--;
@@ -507,10 +514,32 @@ export function planChat(msgs: readonly Msg[], live: boolean, startsTranscript: 
     // A quiet turn's unstamped predecessors without an owner's prompt belong to its run.
     quiet = stamp === false || (quiet && stamp === undefined && !ownerHead);
     if (quiet) hide(from, to);
+    else if (carriedOn && stamp === undefined) hide(ownerHead ? from + 1 : from, to);
     if (ownerHead) quiet = false;
+    carriedOn = continuesRun(msgs, from, to, undefined);
     to = from;
   }
   return { hidden, live: liveChat };
+}
+
+/**
+ * Whether the turn [from, to) carries an earlier one's run on rather than
+ * starting its own: its prompt was delivered into a run already going (the
+ * run's work is stamped with a start before the prompt), or it is a restart's
+ * replay. `runStartedAt`: the live run's start, when the turn is still going.
+ */
+function continuesRun(msgs: readonly Msg[], from: number, to: number, runStartedAt: number | undefined): boolean {
+  const head = msgs[from];
+  if (head?.kind !== "user") return false;
+  if ((head.automation ?? head.metadata?.automation)?.kind === "daemon_restart") return true;
+  const sentAt = head.metadata?.startedAt;
+  if (sentAt === undefined || sentAt === null) return false;
+  let runStart = runStartedAt;
+  for (let i = from + 1; i < to && runStart === undefined; i++) {
+    const m = msgs[i]!;
+    if (m.kind === "assistant") runStart = m.metadata?.startedAt ?? undefined;
+  }
+  return runStart !== undefined && runStart < sentAt;
 }
 
 /**
