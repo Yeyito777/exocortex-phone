@@ -12,6 +12,16 @@
  * message sent while it works (shown at once as delivered, no queue row, no
  * picker), a quiet turn (nothing shows), and a new conversation's first frame.
  * Every live step checks what each frame shows, not only the end state.
+ *
+ * Safety (the demo daemon once reaped the owner's real cal/Discord/Gmail/Twitter/
+ * WhatsApp tool daemons and ran copies on his real accounts, Dec 10):
+ * - Start daemon.sh with a git WORKTREE as its worktree argument (its
+ *   external-tools/ has no manifests), never the main checkout.
+ * - Never set EXOCORTEX_SUPERVISE_EXTERNAL_DAEMONS=1 for the demo (daemon.sh sets 0).
+ * - Check the demo log before testing: `tools: 0 external tool(s)` (worktree) or
+ *   `secondary instance — leaving N shared daemon(s) to the primary one`; anything
+ *   saying it supervises daemons means stop it at once.
+ * - A worktree daemon keeps its own database in <config>/data/instances/<worktree name>/.
  */
 import { mkdirSync } from "node:fs";
 import { join } from "node:path";
@@ -184,13 +194,24 @@ if (finish && sock) {
     // Up through the history (older pages page in), collecting every row seen on the way.
     const all: string[] = [];
     const snaps: string[][] = [];
-    for (let i = 0; i < 80; i++) {
-      await p.evaluate(() => { const e = document.querySelector(".transcript") as HTMLElement; e.scrollTop = Math.max(0, e.scrollTop - e.clientHeight * 2); });
-      await p.waitForTimeout(350);
-      if (await p.evaluate(() => !!document.querySelector(".edge-label"))) i = Math.max(i, 78); // the beginning: one more look
+    const look = async () => {
       const snap = await rows(p);
       snaps.push(snap);
       for (const r of snap) if (!all.includes(r)) all.push(r);
+    };
+    // The demo conversation grows with every run (one day can hold 800+ messages): page to the
+    // beginning first, then walk down two screens at a time through the oldest days.
+    for (let i = 0; i < 120; i++) {
+      await p.evaluate(() => { (document.querySelector(".transcript") as HTMLElement).scrollTop = 0; });
+      await p.waitForTimeout(600);
+      await look();
+      if (await p.evaluate((id) => (window as any).__exoApp.transcripts.peek(id)?.current.window?.hasOlder === false, convId)) break;
+    }
+    for (let i = 0; i < 60; i++) {
+      await p.evaluate(() => { const e = document.querySelector(".transcript") as HTMLElement; e.scrollTop += e.clientHeight * 2; });
+      await p.waitForTimeout(250);
+      await look();
+      if (all.some((r) => r === "chat-day: Today")) break;
     }
     await shot("finish-days");
     await p.evaluate(() => { const e = document.querySelector(".transcript") as HTMLElement; e.scrollTop = e.scrollHeight; });
