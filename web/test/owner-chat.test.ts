@@ -235,6 +235,14 @@ describe("talking through tools (Exocortex 6716fe81, docs/owner-chat.md)", () =>
     expect(users[0]!.metadata?.messageId).toBe("zz9aa");
     expect(users[0]!.optimistic).toBeUndefined();
   });
+  test("a reaction made mid-turn keeps its metadata (a chip at once), not a raw notice", () => {
+    let st = reduceTranscript(emptyTranscript(C), { type: "user_message", convId: C, text: "thanks", startedAt: 1_000, messageId: "k3f9a" } as Event);
+    st = reduceTranscript(st, { type: "streaming_started", convId: C, model: "m", startedAt: 1_100 } as Event);
+    st = reduceTranscript(st, { type: "system_message", convId: C, text: "reacted 👍 to \"thanks\"", metadata: { startedAt: 1_200, endedAt: 1_200, model: "m", tokens: 0, kind: "reaction", reaction: { emoji: "👍", target: { id: "k3f9a", author: "owner", excerpt: "thanks", at: 1_000 } } } } as unknown as Event);
+    const r = st.messages.find((m) => m.kind === "system") as SystemMsg;
+    expect(r.metadata?.kind).toBe("reaction");
+    expect(st.pending).not.toBeNull();
+  });
   test("outside the chat view a failed push reads `· phone failed`", async () => {
     const { sentMessageLine } = await import("../src/ui/chat/metadata");
     const meta = { startedAt: Date.now(), endedAt: Date.now(), model: "m", tokens: 0, kind: "sent_message", sent: { route: "chat", pushFailed: true } } as unknown as MessageMetadata;

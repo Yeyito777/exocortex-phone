@@ -21,7 +21,7 @@ import type {
   MessageMetadata,
   ImageAttachment,
 } from "../../daemon/types";
-import { CONTEXT_COMPACTION_FINISHED_KIND, SENT_MESSAGE_KIND, SEND_USER_MESSAGE_TOOL } from "../../daemon/types";
+import { CONTEXT_COMPACTION_FINISHED_KIND, REACTION_KIND, SENT_MESSAGE_KIND, SEND_USER_MESSAGE_TOOL } from "../../daemon/types";
 import {
   assignKeys,
   emptyTranscript,
@@ -253,6 +253,7 @@ export function reduceTranscript(state: TranscriptState, input: TranscriptInput)
       // For programs only (route moves the usage block shows); the TUI skips them too.
       if (input.hidden) return state;
       if (input.metadata?.kind === SENT_MESSAGE_KIND) return onSentMessage(state, input.text, input.metadata, input.color);
+      if (input.metadata?.kind === REACTION_KIND) return onReaction(state, input.text, input.metadata);
       const terminal = input.color === "error" || input.text.startsWith("✗");
       const notice: SystemMsg = { kind: "system", key: `n:${input.streamSeq ?? ""}:${hash(input.text)}`, text: input.text, local: true, at: Date.now() };
       if (input.color) notice.color = input.color;
@@ -414,6 +415,19 @@ function onSentMessage(state: TranscriptState, text: string, metadata: MessageMe
   }
   const s = commitPendingSegment(state);
   return { ...s, messages: [...s.messages, msg] };
+}
+
+/**
+ * The agent's reaction, live (Exocortex b7f2078e): a chip under his message at
+ * once, never a row (the transcript hides reaction entries), so it never
+ * splits the running turn either.
+ */
+function onReaction(state: TranscriptState, text: string, metadata: MessageMetadata): TranscriptState {
+  const key = identityBase("system", metadata.startedAt, undefined);
+  if (state.messages.some((m) => m.key === key) || state.tail.some((m) => m.key === key)) return state;
+  const msg: SystemMsg = { kind: "system", key, text, metadata };
+  // Hidden wherever it sits: not in the tail (which would end the running turn's footer early).
+  return { ...state, messages: [...state.messages, msg] };
 }
 
 function finishStream(state: TranscriptState): TranscriptState {
