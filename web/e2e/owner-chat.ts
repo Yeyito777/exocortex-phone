@@ -432,6 +432,74 @@ if (finish && sock) {
     check(again?.chip === "👍", "tools: the chip is there after a reload");
   }
 
+  // His replies (Exocortex aea60a80): swipe right on a message, the reply bar, his bubble's quote.
+  {
+    const tag = Date.now().toString(36).slice(-4);
+    await send(`[S-QUOTE] when is the exam ${tag}`);
+    await idle();
+    const cdp = await p.context().newCDPSession(p);
+    const swipe = async (selector: string, dx: number) => {
+      const box = await p.evaluate((sel) => { const r = (document.querySelector(sel) as HTMLElement).getBoundingClientRect(); return { x: r.left + Math.min(r.width / 2, 120), y: r.top + r.height / 2 }; }, selector);
+      const at = (x: number) => [{ x, y: box.y, id: 1 }];
+      await cdp.send("Input.dispatchTouchEvent", { type: "touchStart", touchPoints: at(box.x) });
+      for (let i = 1; i <= 8; i++) { await cdp.send("Input.dispatchTouchEvent", { type: "touchMove", touchPoints: at(box.x + (dx * i) / 8) }); await p.waitForTimeout(16); }
+      await cdp.send("Input.dispatchTouchEvent", { type: "touchEnd", touchPoints: [] });
+      await p.waitForTimeout(400);
+    };
+    // The newest sent message (this run's): mark it to swipe it.
+    await p.evaluate(() => { const rows = [...document.querySelectorAll(".vrows > .row-sent")]; rows.at(-1)!.setAttribute("data-e2e", "target"); });
+    const pageBefore = await app<string>("return app.ui.page.value;");
+    await swipe(".row-sent[data-e2e=target]", 90);
+    const bar = await p.evaluate(() => (document.querySelector(".reply-bar-text") as HTMLElement | null)?.innerText ?? null);
+    console.log(`  reply bar: ${bar}`);
+    await shot("finish-reply-bar");
+    check(!!bar && /^↩ Replying: .+: Chapters 3 and 4, Friday at 10\.$/.test(bar) && (await app<string>("return app.ui.page.value;")) === pageBefore, "reply: a swipe right on a sent message shows `↩ Replying: <title>: <excerpt>`, and stays on the chat");
+    await send(`[S-QSILENT] and chapter 5 ${tag}`);
+    const quoteOf = () => p.evaluate((t) => {
+      const rows = [...document.querySelectorAll(".vrows > .row-user")] as HTMLElement[];
+      const his = rows.findLast((r) => r.innerText.includes(`and chapter 5 ${t}`));
+      const q = his?.querySelector(".sent-quote") as HTMLElement | null;
+      const b = his?.querySelector(".bubble") as HTMLElement | null;
+      return q && b ? { text: q.innerText.replace(/\s+/g, " "), right: Math.round(b.getBoundingClientRect().right - q.getBoundingClientRect().right), above: q.getBoundingClientRect().bottom <= b.getBoundingClientRect().top + 1, oneRow: q.getBoundingClientRect().height < 30 } : null;
+    }, tag);
+    await p.waitForTimeout(300);
+    const at0 = await quoteOf();
+    const barGone = await p.evaluate(() => !document.querySelector(".reply-bar"));
+    console.log(`  his quote: ${JSON.stringify(at0)}`);
+    check(!!at0 && /^▎ .+ Chapters 3 and 4/.test(at0.text) && Math.abs(at0.right) <= 2 && at0.above && at0.oneRow && barGone, "reply: his bubble shows `▎ <title>  <excerpt…>` at once, ending at its right edge; the bar goes");
+    await idle();
+    const echoed = await quoteOf();
+    const stored = await p.evaluate(({ id, t }) => {
+      const s = (window as any).__exoApp.transcripts.peek(id).current;
+      const m = [...s.messages].reverse().find((m: any) => m.kind === "user" && m.text.includes(`and chapter 5 ${t}`));
+      return m ? { text: m.text, replyTo: m.metadata?.replyTo ?? null, messageId: m.metadata?.messageId ?? null } : null;
+    }, { id: convId, t: tag });
+    console.log(`  stored: ${JSON.stringify(stored)}`);
+    await shot("finish-reply-sent");
+    check(!!echoed && stored?.replyTo?.author === "agent" && !/Replying to/.test(stored?.text ?? ""), "reply: after the echo the quote stays, the model's reply line never shows");
+    // Reply from the menu on his own message, then cancel it (a tap with the keyboard up only dismisses it).
+    await p.evaluate(() => (document.activeElement as HTMLElement | null)?.blur());
+    await p.waitForTimeout(300);
+    await p.evaluate((t) => { const rows = [...document.querySelectorAll(".vrows > .row-user")] as HTMLElement[]; (rows.findLast((r) => r.innerText.includes(`and chapter 5 ${t}`))!.querySelector(".bubble") as HTMLElement).click(); }, tag);
+    await p.waitForTimeout(500);
+    await p.locator(".action-item", { hasText: "Reply" }).first().click();
+    await p.waitForTimeout(400);
+    const mine = await p.evaluate(() => (document.querySelector(".reply-bar-text") as HTMLElement | null)?.innerText ?? null);
+    console.log(`  own reply bar: ${mine}`);
+    check(!!mine && mine.startsWith(`↩ Replying: you: [S-QSILENT] and chapter 5 ${tag}`), "reply: Reply on his own message reads `↩ Replying: you: …`");
+    await p.locator(".reply-bar-close").click();
+    await p.waitForTimeout(300);
+    check(await p.evaluate(() => !document.querySelector(".reply-bar")), "reply: × drops it");
+    // After a reload the quote is still on his bubble.
+    await p.reload();
+    await p.waitForFunction(() => (window as any).__exoApp?.client.status.value === "ready" && (window as any).__exoApp.sidebar.loaded.value, null, { timeout: 40000 });
+    await app(`app.openConversation(${JSON.stringify(convId)});`);
+    await p.waitForFunction((id) => (window as any).__exoApp.transcripts.peek(id)?.current.loaded, convId, { timeout: 20000 });
+    await p.waitForTimeout(1200);
+    const reloaded = await quoteOf();
+    check(!!reloaded && /Chapters 3 and 4/.test(reloaded.text), "reply: the quote is there after a reload");
+  }
+
   // F31: a cold open places the chat once: the newest rows where they stay, no early spinner.
   {
     await p.reload();

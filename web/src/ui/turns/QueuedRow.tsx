@@ -10,6 +10,8 @@ import { queueLabel } from "../../state/queue-ops";
 import { orderQueued, queueLabel as tuiQueueLabel } from "../chat/queue-labels";
 import type { App } from "../../state/app";
 import { ImageStrip } from "../chat/blocks";
+import { QuoteRow } from "../chat/sent";
+import { quoteFor } from "../../state/chat-reply";
 import { useApp } from "../context";
 import { IconArrowDown, IconArrowUp, IconCopy, IconPencil, IconRewind, IconTrash } from "../icons";
 import { openActionSheet } from "../overlay/overlay";
@@ -67,8 +69,12 @@ export function QueuedRow({ q, delivered = false }: { q: QueuedMessageInfo; deli
     ? notificationBubble(q.text, q.automation, AUTOMATION_LABELS[q.automation!.kind] ?? q.automation!.kind, (id) => app.sidebar.conversations.value.get(id)?.title?.split("\n")[0]).label
     : null;
   if (delivered) {
+    // His reply (queue_message.replyTo): the quote he picked, else the message its id names.
+    const quote = q.replyTo ? app.queuedReplies.get(q.id) ?? quoteFor(app.transcripts.peek(q.convId)?.current.messages ?? [], q.replyTo) : null;
+    const agent = app.sidebar.conversations.value.get(q.convId)?.title?.split("\n")[0] || "agent";
     return (
       <div class={`row-user delivered${removing ? " removing" : ""}`} data-key={`q:${q.id}`}>
+        {quote && <QuoteRow quote={quote} agent={agent} mine />}
         <button class="queued-hit" aria-label="Your message" onClick={() => openQueuedActions(app, q)} onContextMenu={onLong}>
           <div class="bubble">
             {text && <div class="bubble-text">{text}</div>}

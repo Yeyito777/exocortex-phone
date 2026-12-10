@@ -9,7 +9,7 @@
  * Errors land in the originating draft's composer error label and keep (or
  * restore) the typed text. Unknown commands are never sent to the model.
  */
-import type { ImageAttachment, QueuedCommandInvocation, QueueTiming, QueueWaitTarget } from "../daemon/types";
+import type { ImageAttachment, QueuedCommandInvocation, QueueTiming, QueueWaitTarget, MessageQuote } from "../daemon/types";
 import type { App, SendOrigin } from "../state/app";
 import { QUEUEABLE } from "./builtin/conversation";
 import { NOT_ON_PHONE } from "./builtin/info";
@@ -40,6 +40,8 @@ export interface Delivery {
   origin: SendOrigin;
   /** `/queue [target]`: the daemon's idle queue instead of a send. */
   idle?: { waitTarget: QueueWaitTarget; command?: QueuedCommandInvocation };
+  /** The chat message it replies to (a held send keeps its own; else the conversation's reply bar). */
+  reply?: MessageQuote;
 }
 
 const INLINE_NAMES = new Set(INLINE_COMMANDS.map((c) => c.name));

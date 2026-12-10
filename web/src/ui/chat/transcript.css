@@ -453,3 +453,18 @@
 .sent-quote.owner .sent-quote-bar { color: var(--accent); }
 .sent-quote-author { flex: none; }
 .sent-quote-excerpt { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+/* His bubble's quote ends at the bubble's right edge. */
+.sent-quote.mine { max-width: 100%; margin-bottom: -2px; }
+.transcript.chat .sent-quote.mine { max-width: 72%; }
+/* Swipe to reply: the row follows the finger, a ↩ mark fades in on its left. */
+.swiping { position: relative; }
+.swiping::before {
+  content: "↩";
+  position: absolute;
+  left: -30px;
+  top: 50%;
+  transform: translateY(-50%) scale(calc(0.7 + 0.3 * var(--swipe, 0)));
+  opacity: var(--swipe, 0);
+  color: var(--muted);
+  font-size: calc(17px * var(--text-scale));
+}

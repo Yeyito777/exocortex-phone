@@ -249,3 +249,35 @@ describe("talking through tools (Exocortex 6716fe81, docs/owner-chat.md)", () =>
     expect(sentMessageLine(meta, Date.now())).toMatch(/^↗ .+ · phone failed$/);
   });
 });
+
+describe("his replies (Exocortex aea60a80, docs/owner-chat.md \"His replies\")", () => {
+  const his = (key: string, text: string, startedAt: number, messageId?: string, optimistic = false): UserMsg => ({ kind: "user", key, text, metadata: { startedAt, ...(messageId ? { messageId } : {}) } as MessageMetadata, ...(optimistic ? { optimistic: true } : {}) });
+  const sentMsg = (key: string, text: string, id?: string): SystemMsg => ({ kind: "system", key, text, metadata: { startedAt: 3_000, endedAt: 3_000, model: "m", tokens: 0, kind: "sent_message", sent: { route: "terminal", ...(id ? { id } : {}) } } as unknown as MessageMetadata });
+  test("his typed message with an id and the agent's sent message take a reply; quiet work, old messages and notices don't", async () => {
+    const { takesReply, chatQuoteOf } = await import("../src/state/chat-reply");
+    expect(chatQuoteOf(his("u:1", "**book** it\nnow", 1_000, "k3f9a"))).toEqual({ id: "k3f9a", author: "owner", excerpt: "book it now", at: 1_000 });
+    expect(chatQuoteOf(sentMsg("s:1", "Chapters 3 and 4.", "s7k2q"))).toEqual({ id: "s7k2q", author: "agent", excerpt: "Chapters 3 and 4.", at: 3_000 });
+    // Pending (no id yet): takes the gesture, answers "isn't sent yet".
+    expect(takesReply(his("u:2", "pending", 2_000, undefined, true))).toBe(true);
+    expect(chatQuoteOf(his("u:2", "pending", 2_000, undefined, true))).toBeNull();
+    expect(takesReply(his("u:3", "from before ids", 500))).toBe(false);
+    expect(takesReply(sentMsg("s:2", "no id"))).toBe(false);
+    expect(takesReply(wake("u:w", "[chrono] wake"))).toBe(false);
+    expect(takesReply(ai("a:1", false))).toBe(false);
+  });
+  test("a queued reply's bubble finds its quote by the id", async () => {
+    const { quoteFor } = await import("../src/state/chat-reply");
+    expect(quoteFor([his("u:1", "hi", 1_000, "k3f9a"), sentMsg("s:1", "Chapters 3 and 4.", "s7k2q")], "s7k2q")?.author).toBe("agent");
+    expect(quoteFor([], "zzzzz")).toBeNull();
+  });
+  test("his reply carries its quote on the optimistic bubble, and keeps it after the echo", () => {
+    const quote = { id: "s7k2q", author: "agent" as const, excerpt: "Chapters 3 and 4.", at: 3_000 };
+    const opt = reduceTranscript(emptyTranscript(C), { type: "local_send", text: "and 5?", startedAt: 4_000, replyTo: quote });
+    expect((opt.messages.at(-1) as UserMsg).metadata?.replyTo).toEqual(quote);
+    const echoed = reduceTranscript(opt, { type: "user_message", convId: C, text: "and 5?", startedAt: 4_000, messageId: "m2x9p", replyTo: quote } as Event);
+    const users = echoed.messages.filter((m) => m.kind === "user") as UserMsg[];
+    expect(users).toHaveLength(1);
+    expect(users[0]!.metadata?.replyTo).toEqual(quote);
+    expect(users[0]!.metadata?.messageId).toBe("m2x9p");
+  });
+});

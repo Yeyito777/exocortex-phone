@@ -37,6 +37,8 @@ import { onTranscriptClick, onTranscriptCopy } from "./interactions";
 import { registerTranscriptControl } from "./control";
 import { openFileLink } from "./filelinks";
 import { closeFoldsOnShowAll, disclosureSet, loadDisclosures } from "./expansion";
+import { useSwipeReply } from "./swipe-reply";
+import { takesReply } from "../../state/chat-reply";
 import { chatReactions, chatTurnMetadata, isReaction, isSentMessage, liveTurnAwaitsOwner, reactionFor, notificationLabel, ownSubagentIds, planFold, sameFold, sameGutter, sameRun, type GutterEntry, type AssistantFold, type LiveFold, type MergedFold, type OwnSubagent, type RunFold } from "./fold";
 import { isFoldedView } from "../../state/view";
 import { ChatSleepRow, chatSleep } from "./sent";
@@ -245,7 +247,7 @@ function withFailedSends(rows: Row[], failed: readonly (FailedSend & { sending?:
       const t = rowTime(out[i]!.msg);
       if (t !== null && t > f.at && !out[i]!.msg.key.startsWith("f:")) { at = i; break; }
     }
-    const msg: UserMsg = { kind: "user", key: `f:${f.id}`, text: f.text, ...(f.images?.length ? { images: f.images } : {}), metadata: { startedAt: f.at } as MessageMetadata, failed: { id: f.id, convId: f.convId, reason: f.reason, restored: f.restored, ...(f.sending ? { sending: true } : {}) } };
+    const msg: UserMsg = { kind: "user", key: `f:${f.id}`, text: f.text, ...(f.images?.length ? { images: f.images } : {}), metadata: { startedAt: f.at, ...(f.replyTo ? { replyTo: f.replyTo } : {}) } as MessageMetadata, failed: { id: f.id, convId: f.convId, reason: f.reason, restored: f.restored, ...(f.sending ? { sending: true } : {}) } };
     out.splice(at, 0, { msg, meta: null, fold: null, folded: false, run: null, merged: null, gutter: null, note: null, chatHidden: false });
   }
   return out;
@@ -416,13 +418,21 @@ export function Transcript({ store }: { store: TranscriptStore }) {
   const allHeld = app.heldSends.value;
   const failedHere = useMemo(() => (chat ? [
     ...allFailed.filter((f) => f.convId === store.convId),
-    ...allHeld.filter((h) => h.convId === store.convId).map((h): FailedSend & { sending: true } => ({ id: h.id, convId: h.convId, at: h.at, text: h.text, ...(h.images ? { images: h.images } : {}), reason: h.waitingFor, restored: false, sending: true })),
+    ...allHeld.filter((h) => h.convId === store.convId).map((h): FailedSend & { sending: true } => ({ id: h.id, convId: h.convId, at: h.at, text: h.text, ...(h.images ? { images: h.images } : {}), ...(h.replyTo ? { replyTo: h.replyTo } : {}), reason: h.waitingFor, restored: false, sending: true })),
   ] : []), [chat, allFailed, allHeld, store.convId]);
   const days = useMemo(() => {
     const built = buildRows(messages, state.tail, !!pending, folds.byKey, runs, merged, gutter, isOpen, ownSubagent, chatHidden, chat);
     return chat ? withDayRows(withFailedSends(built, failedHere), Date.now()) : { rows: built, lastDay: null };
   }, [messages, state.tail, !!pending, folds.byKey, runs, merged, gutter, toggled, ownSubagent, chatHidden, chat, today, failedHere]);
   const rows = days.rows;
+  // Swipe right on a bubble to reply to it (Exocortex docs/owner-chat.md "His replies").
+  const rowsNow = useRef(rows);
+  rowsNow.current = rows;
+  useSwipeReply(scroller, !!app.sidebar.conversations.value.get(store.convId)?.ownerChat, (key) => {
+    if (key.startsWith("q:") || key.startsWith("f:")) { app.ui.toast("That message isn't sent yet.", "warning"); return; }
+    const msg = rowsNow.current.find((r) => r.msg.key === key)?.msg;
+    if (msg && takesReply(msg)) app.replyTo(store.convId, msg);
+  }, () => app.haptic("selection"));
   // A cached chat whose turn started after it was saved: no start to time the footer from.
   // The chat's working row has no metadata line (no tokens/s while a reply is on its way).
   const pendingMeta = useMemo(() => (pending && !chat && (pending !== cachedLive || state.cachedRun) ? segmentMetadata(messages, messages.length - 1, pending.metadata) : null), [pending, messages, chat]);

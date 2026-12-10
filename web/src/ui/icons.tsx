@@ -32,6 +32,8 @@ export const IconJump = (p: P) => <Svg {...p}><circle cx="12" cy="12" r="8.5" />
 export const IconOpen = (p: P) => <Svg {...p}><path d="M14 4.5h5.5V10M19.5 4.5L11 13M17 14v5a1 1 0 0 1-1 1H5.5a1 1 0 0 1-1-1V8.5a1 1 0 0 1 1-1H10" /></Svg>;
 export const IconUndo = (p: P) => <Svg {...p}><path d="M9 7.5L4.5 12 9 16.5" /><path d="M4.5 12h10a5 5 0 0 1 0 10H12" /></Svg>;
 export const IconRedo = (p: P) => <Svg {...p}><path d="M15 7.5l4.5 4.5-4.5 4.5" /><path d="M19.5 12h-10a5 5 0 0 0 0 10H12" /></Svg>;
+/** Reply to a message (the reply bar, the swipe's mark). */
+export const IconReply = (p: P) => <Svg {...p}><path d="M10 7L5 12l5 5" /><path d="M5 12h9a5 5 0 0 1 5 5v1" /></Svg>;
 export const IconRewind = (p: P) => <Svg {...p}><path d="M9 14L4.5 9.5 9 5" /><path d="M4.5 9.5H15a4.5 4.5 0 0 1 0 9h-3" /></Svg>;
 
 // ── actions ──────────────────────────────────────────────────────

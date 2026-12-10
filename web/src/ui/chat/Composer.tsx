@@ -7,6 +7,7 @@
  * idle-trailing mic, tray, above-island bars, row replacement while
  * recording) instead of editing this file. The editor is never unmounted.
  */
+import { plainExcerpt } from "../../state/chat-reply";
 import { transcriptControl } from "./control";
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "preact/hooks";
 import { slashEnvSignal } from "../../commands/env";
@@ -116,6 +117,14 @@ export function Composer({ draftId, convId }: { draftId: string; convId: string 
   useEffect(() => { if (!pickerOpen) setShowMacros(false); }, [pickerOpen]);
   useEffect(() => { editor.current?.repaint(); }, [env]);
 
+  // Picking a message to reply to puts him in the composer.
+  const replyId = convId ? app.chatReplies.value.get(convId)?.id ?? null : null;
+  const lastReply = useRef(replyId);
+  useEffect(() => {
+    if (replyId && replyId !== lastReply.current) editor.current?.focus();
+    lastReply.current = replyId;
+  }, [replyId]);
+
   // New chat: focus the composer.
   const rev = app.ui.newChatRevision.value;
   useEffect(() => {
@@ -217,6 +226,10 @@ export function Composer({ draftId, convId }: { draftId: string; convId: string 
 
   // The chat view takes a plain message with the link down; it waits under his bubble as `sending…` (F9).
   const holds = !isCommand && !!convId && app.viewOf(convId) === "chat";
+  // His reply (Exocortex docs/owner-chat.md "His replies"): one row above the composer, kept with its conversation.
+  const reply = convId ? app.chatReplies.value.get(convId) ?? null : null;
+  const agentName = (convId ? app.sidebar.conversations.value.get(convId)?.title?.split("\n")[0] : null) || "agent";
+  const replyExcerpt = reply ? plainExcerpt(reply.excerpt) || "(earlier message)" : "";
   const canSubmit = hasContent && !submitting && !busy && (ready || holds) && (!isCommand || extCount === 0 || command?.name === "queue");
   const idleTrailing = exts.filter((x) => x.IdleTrailing);
   const showSend = hasContent || submitting || idleTrailing.length === 0;
@@ -241,6 +254,12 @@ export function Composer({ draftId, convId }: { draftId: string; convId: string 
           onSelect={select}
           onDismiss={() => { app.haptic("selection"); setDismissedFor(text); }}
         />
+      )}
+      {reply && convId && (
+        <div class="reply-bar" role="status" aria-label={`Replying to ${reply.author === "owner" ? "your message" : agentName}: ${replyExcerpt}`}>
+          <span class="reply-bar-text">↩ Replying: {reply.author === "owner" ? "you" : agentName}: {replyExcerpt}</span>
+          <button class="reply-bar-close" aria-label="Cancel reply" onPointerDown={(e) => e.preventDefault()} onClick={() => { app.haptic("selection"); app.clearReply(convId); }}><IconClose /></button>
+        </div>
       )}
       {error && (
         <div class="composer-error" role="alert">

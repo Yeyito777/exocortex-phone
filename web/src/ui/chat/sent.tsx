@@ -8,6 +8,7 @@ import { chronoCallLine, formatChronoProgress, inlineLongSleepStartedAt, isTurnC
 import type { FailedSend } from "../../state/app";
 import type { Msg, SystemMsg } from "../../state/transcript/model";
 import type { TranscriptStore } from "../../state/transcripts";
+import { plainExcerpt } from "../../state/chat-reply";
 import { useApp } from "../context";
 import { formatDuration } from "../format";
 import { useLocalDay, useSecondTick } from "../time";
@@ -26,7 +27,7 @@ export function SentRow({ msg, store, chat }: { msg: SystemMsg; store: Transcrip
   const app = useApp();
   useLocalDay();
   const images = msg.metadata?.sent?.images ?? [];
-  const agentName = app.sidebar.conversations.value.get(store.convId)?.title || "agent";
+  const agentName = useAgentName(store.convId);
   const ctx = { app, store, convId: store.convId };
   const meta = msg.metadata;
   const line = chat && meta
@@ -44,32 +45,31 @@ export function SentRow({ msg, store, chat }: { msg: SystemMsg; store: Transcrip
   );
 }
 
-/** One plain line of a quoted message: markdown marks and newlines out (TUI plainExcerpt). */
-export function plainExcerpt(text: string): string {
-  return text
-    .replace(/!?\[([^\]]*)\]\([^)]*\)/g, "$1")
-    .replace(/(\*\*|__|`+|~~)/g, "")
-    .replace(/^\s*(#{1,6}|>|[-*+])\s+/gm, "")
-    .replace(/\s+/g, " ")
-    .trim();
-}
+export { plainExcerpt };
 
 /**
- * The quote row above a reply (reply_to): `▎ you  <excerpt…>`, the bar in the
- * quoted author's colour (the agent's own messages show the conversation's
- * name), always one row.
+ * The quote row above a reply (the agent's reply_to, or his own reply):
+ * `▎ you  <excerpt…>`, the bar in the quoted author's colour (the agent's own
+ * messages show the conversation's name), always one row. Above his bubble it
+ * ends at the bubble's right edge (`mine`).
  */
-function QuoteRow({ quote, agent }: { quote: MessageQuote; agent: string }) {
+export function QuoteRow({ quote, agent, mine = false }: { quote: MessageQuote; agent: string; mine?: boolean }) {
   const owner = quote.author === "owner";
   const author = owner ? "you" : agent;
   const excerpt = plainExcerpt(quote.excerpt ?? "") || "(earlier message)";
   return (
-    <div class={`sent-quote meta${owner ? " owner" : ""}`} aria-label={`In reply to ${owner ? "your message" : author}: ${excerpt}`}>
+    <div class={`sent-quote meta${owner ? " owner" : ""}${mine ? " mine" : ""}`} aria-label={`In reply to ${owner ? "your message" : author}: ${excerpt}`}>
       <span class="sent-quote-bar">▎</span>
       <span class="sent-quote-author">{author}</span>
       <span class="sent-quote-excerpt">{excerpt}</span>
     </div>
   );
+}
+
+/** The agent's name in a quote: its conversation's title (first line). */
+export function useAgentName(convId: string): string {
+  const app = useApp();
+  return app.sidebar.conversations.value.get(convId)?.title?.split("\n")[0] || "agent";
 }
 
 /** When the sent message's turn started: from the loaded history, or the running turn's start. */
@@ -138,8 +138,10 @@ export function ChatNoticeRow({ msg, at }: { msg: SystemMsg; at: number | null }
  * in, `waiting for sign-in` (F19).
  */
 export function FailedSendRow({ failed, sending = false }: { failed: FailedSend; sending?: boolean }) {
+  const agent = useAgentName(failed.convId);
   return (
     <div class={`row-user ${sending ? "held-send" : "failed-send"}`} data-key={`f:${failed.id}`}>
+      {failed.replyTo && <QuoteRow quote={failed.replyTo} agent={agent} mine />}
       <div class="bubble"><div class="bubble-text">{failed.text}</div></div>
       {failed.images?.length ? <ImageStrip images={failed.images} convId={failed.convId} square /> : null}
       {sending

@@ -20,6 +20,7 @@ import type {
   AIMessagePayload,
   MessageMetadata,
   ImageAttachment,
+  MessageQuote,
 } from "../../daemon/types";
 import { CONTEXT_COMPACTION_FINISHED_KIND, REACTION_KIND, SENT_MESSAGE_KIND, SEND_USER_MESSAGE_TOOL } from "../../daemon/types";
 import {
@@ -43,7 +44,7 @@ import { applyDisplayBlocks, keepFetched } from "./elided";
 
 /** Local (client-originated) actions. */
 export type TranscriptAction =
-  | { type: "local_send"; text: string; startedAt: number; model?: string; images?: ImageAttachment[] }
+  | { type: "local_send"; text: string; startedAt: number; model?: string; images?: ImageAttachment[]; replyTo?: MessageQuote }
   | { type: "local_send_failed"; startedAt: number }
   | { type: "local_send_accepted"; startedAt: number }
   /** Replay/compaction started locally: an empty live tail (no user row) until the daemon's stream adopts it. */
@@ -219,13 +220,16 @@ export function reduceTranscript(state: TranscriptState, input: TranscriptInput)
       if (dup >= 0) {
         const existing = state.messages[dup] as UserMsg;
         const newId = !!input.messageId && existing.metadata?.messageId !== input.messageId;
-        if (!existing.optimistic && !input.images?.length && !newId) return state;
+        const newReply = !!input.replyTo && existing.metadata?.replyTo?.id !== input.replyTo.id;
+        if (!existing.optimistic && !input.images?.length && !newId && !newReply) return state;
         const messages = state.messages.slice();
         const confirmed: UserMsg = { ...existing };
         delete confirmed.optimistic;
         if (input.images?.length) confirmed.images = input.images;
         // His chat message's id (reactions and quotes name it).
-        if (newId && existing.metadata) confirmed.metadata = { ...existing.metadata, messageId: input.messageId! };
+        if ((newId || newReply) && existing.metadata) {
+          confirmed.metadata = { ...existing.metadata, ...(input.messageId ? { messageId: input.messageId } : {}), ...(input.replyTo ? { replyTo: input.replyTo } : {}) };
+        }
         messages[dup] = confirmed;
         return { ...state, messages };
       }
@@ -236,6 +240,7 @@ export function reduceTranscript(state: TranscriptState, input: TranscriptInput)
         ...(input.queueId ? { queueEntryId: input.queueId } : {}),
         ...(input.automation ? { automation: input.automation } : {}),
         ...(input.messageId ? { messageId: input.messageId } : {}),
+        ...(input.replyTo ? { replyTo: input.replyTo } : {}),
       };
       const user: UserMsg = { kind: "user", key: nextKey(s.messages, identityBase("user", startedAt, undefined)), text: input.text, metadata };
       if (input.images?.length) user.images = input.images;
@@ -330,7 +335,8 @@ export function reduceTranscript(state: TranscriptState, input: TranscriptInput)
     case "local_send": {
       let s = state;
       if (s.pending) s = commitPendingSegment(s);
-      const metadata: MessageMetadata = { startedAt: input.startedAt, endedAt: input.startedAt, model: input.model ?? s.model ?? "", tokens: 0 };
+      // His reply shows its quote on the optimistic bubble at once.
+      const metadata: MessageMetadata = { startedAt: input.startedAt, endedAt: input.startedAt, model: input.model ?? s.model ?? "", tokens: 0, ...(input.replyTo ? { replyTo: input.replyTo } : {}) };
       const user: UserMsg = { kind: "user", key: nextKey(s.messages, identityBase("user", input.startedAt, undefined)), text: input.text, metadata, optimistic: true };
       if (input.images?.length) user.images = input.images;
       const messages = [...s.messages, user];

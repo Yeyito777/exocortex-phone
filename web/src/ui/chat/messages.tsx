@@ -11,7 +11,8 @@ import { noticeColor } from "../../theme/themes";
 import { useApp } from "../context";
 import { formatDuration } from "../format";
 import { openReader, shareText } from "../reader";
-import { IconChevronRight, IconCopy, IconDoc, IconInfo, IconShare } from "../icons";
+import { IconChevronRight, IconCopy, IconDoc, IconInfo, IconReply, IconShare } from "../icons";
+import { takesReply } from "../../state/chat-reply";
 import { BlockView, ImageStrip, type BlockContext } from "./blocks";
 import { disclosureSet, isExpanded, toggleExpanded } from "./expansion";
 import { transcriptControl } from "./control";
@@ -24,7 +25,7 @@ import { useLocalDay, useSecondTick } from "../time";
 import { AUTOMATION_LABELS, notificationBubble, notificationLabel, notificationPreview, ownerRelay, userBubble, type AssistantFold, type GutterEntry, type MergedFold, type LiveFold, type RunFold, type UserBubble } from "./fold";
 import { userMessageActions } from "../turns/RewindSheet";
 import { chatTurnMetadata, isSentMessage } from "./fold";
-import { ChatMetaLine, ChatNoticeRow, ChatSleepRow, ChatWorkingRow, chatSleep, FailedSendRow, SentRow } from "./sent";
+import { ChatMetaLine, ChatNoticeRow, ChatSleepRow, ChatWorkingRow, chatSleep, FailedSendRow, QuoteRow, SentRow, useAgentName } from "./sent";
 import { isTerminalNotice } from "./metadata";
 
 /** Assistant messages show at most this many blocks before "Open all N blocks" (PAR-134). */
@@ -49,6 +50,12 @@ function fullText(m: Msg, ctx: MessageActionContext, run: (text: string) => void
 }
 
 // Built-in message actions (others register more, e.g. Edit / rewind).
+// His replies (Exocortex docs/owner-chat.md): a message he typed or one the agent sent him, in a chat.
+registerMessageAction({
+  id: "reply", label: "Reply", order: 5, icon: <IconReply />,
+  when: (m, ctx) => !!ctx.app.sidebar.conversations.peek().get(ctx.convId)?.ownerChat && takesReply(m),
+  run: (m, ctx) => { ctx.app.replyTo(ctx.convId, m); },
+});
 registerMessageAction({ id: "copy", label: "Copy message", order: 10, icon: <IconCopy />, run: (m, ctx) => fullText(m, ctx, (text) => ctx.app.copy(text)) });
 registerMessageAction({ id: "share", label: "Share", order: 30, icon: <IconShare />, when: (m) => m.kind !== "instructions", run: (m, ctx) => fullText(m, ctx, (text) => shareText(ctx.app, text)) });
 registerMessageAction({
@@ -65,7 +72,7 @@ export const MessageRow = memo(function MessageRow({ msg, store, meta, live, fol
   // The chat view (owner chat): quiet work leaves no row at all.
   if (hidden) return <div data-key={msg.key} class="row-hidden" />;
   // A refused chat send, where he sent it (F8).
-  if (msg.kind === "user" && msg.failed) return <FailedSendRow failed={{ ...msg.failed, at: msg.metadata?.startedAt ?? 0, text: msg.text, ...(msg.images ? { images: msg.images } : {}) }} sending={msg.failed.sending === true} />;
+  if (msg.kind === "user" && msg.failed) return <FailedSendRow failed={{ ...msg.failed, at: msg.metadata?.startedAt ?? 0, text: msg.text, ...(msg.images ? { images: msg.images } : {}), ...(msg.metadata?.replyTo ? { replyTo: msg.metadata.replyTo } : {}) }} sending={msg.failed.sending === true} />;
   // The chat view's day row (F3).
   if (msg.kind === "system" && msg.day) return <div data-key={msg.key} class="chat-day" role="separator">{msg.text}</div>;
   // A message the agent sent the owner shows in every view, folded or not.
@@ -195,8 +202,10 @@ function chatWorkingSince(store: TranscriptStore, meta: MessageMetadata | null |
 function UserRow({ msg, store, reaction }: { msg: UserMsg; store: TranscriptStore; reaction: string | null }) {
   // Only the owner's own words get their bubble; another conversation's prompt is automated, labelled with its sender.
   const bubble = userBubble(msg, useConversationTitle());
+  const agent = useAgentName(store.convId);
   return (
     <div class={`row-user${msg.optimistic ? " optimistic" : ""}${bubble.automated ? " automated" : ""}`} data-key={msg.key}>
+      {msg.metadata?.replyTo && <QuoteRow quote={msg.metadata.replyTo} agent={agent} mine />}
       <BubbleBody msg={msg} store={store} bubble={bubble} />
       {/* The agent's reaction (react_to_message): a chip under his bubble at its right edge, never a row of its own. */}
       {reaction && <div class="reaction-chip" role="note" aria-label={`Reacted ${reaction}`}>{reaction}</div>}

@@ -234,3 +234,19 @@
 .draft-notice.error .draft-notice-text { color: var(--error); }
 .draft-notice button { width: 44px; height: 44px; flex: none; display: inline-flex; align-items: center; justify-content: center; color: color-mix(in srgb, var(--text) 55%, transparent); }
 .draft-notice button svg { width: calc(15px * var(--icon-scale)); height: calc(15px * var(--icon-scale)); }
+
+/* His reply (Exocortex docs/owner-chat.md "His replies"): one row above the composer. */
+.reply-bar {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin: 0 4px 6px;
+  padding: 0 0 0 12px;
+  border-left: 2px solid var(--accent);
+  color: var(--muted);
+  font-size: var(--fs-meta);
+  white-space: nowrap;
+}
+.reply-bar-text { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+.reply-bar-close { flex: none; width: 44px; height: 32px; margin: -6px -10px -6px 0; display: inline-flex; align-items: center; justify-content: center; color: var(--muted); }
+.reply-bar-close svg { width: calc(13px * var(--icon-scale)); height: calc(13px * var(--icon-scale)); }
