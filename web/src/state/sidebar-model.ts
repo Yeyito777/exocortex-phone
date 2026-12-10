@@ -99,6 +99,8 @@ export interface ConvActivity {
   queued: number;
   /** Effective notification mute (own, ancestor folder, or daemon policy). */
   muted: boolean;
+  /** Messages for him since he read it (Chat view's red count); 0 when muted. */
+  messages: number;
 }
 
 export interface FolderActivity {
@@ -113,6 +115,13 @@ export interface FolderActivity {
   agents: number;
   commands: number;
   chrono: number;
+  /** Messages for him in its unmuted descendants since he read them (Chat view's red count). */
+  unreadMessages: number;
+}
+
+/** Messages for him in a conversation since he read it: unread alone is one. */
+export function unreadMessageCount(conv: Pick<ConversationSummary, "unread" | "unreadCount">): number {
+  return conv.unread ? Math.max(1, conv.unreadCount ?? 1) : 0;
 }
 
 const AGENT_TOOLS = new Set(["Agent", "Workflow"]);
@@ -155,21 +164,26 @@ export function conversationActivity(
     ...workCounts(conv),
     queued: queued.length,
     muted,
+    messages: muted ? 0 : unreadMessageCount(conv),
   };
 }
 
 export function emptyFolderActivity(): FolderActivity {
-  return { count: 0, streaming: 0, warning: false, unread: 0, agents: 0, commands: 0, chrono: 0 };
+  return { count: 0, streaming: 0, warning: false, unread: 0, agents: 0, commands: 0, chrono: 0, unreadMessages: 0 };
 }
 
-/** Add one conversation to the aggregate of every folder above it (buildFolderAggregates). */
-export function addToFolderActivity(agg: FolderActivity, conv: ConversationSummary, queued: readonly QueuedMessageInfo[], localStreaming: boolean): void {
+/**
+ * Add one conversation to the aggregate of every folder above it (buildFolderAggregates).
+ * muted = the conversation's own or an ancestor folder's mute: it adds no count.
+ */
+export function addToFolderActivity(agg: FolderActivity, conv: ConversationSummary, queued: readonly QueuedMessageInfo[], localStreaming: boolean, muted = false): void {
   const sleep = sleepState(conv);
   const work = workCounts(conv);
   agg.count += 1;
   if ((conv.streaming || localStreaming) && !sleep.inline) agg.streaming += 1;
   if (sleep.long || queued.some((q) => q.source === "global-idle")) agg.warning = true;
   if (conv.unread && !(sleep.modelWork || localStreaming)) agg.unread += 1;
+  if (!muted && conv.muted !== true && conv.notificationsMuted !== true) agg.unreadMessages += unreadMessageCount(conv);
   agg.agents += work.agents;
   agg.commands += work.commands;
   agg.chrono += work.chrono;

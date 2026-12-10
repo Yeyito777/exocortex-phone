@@ -120,8 +120,11 @@ export class SidebarStore {
   readonly rows: ReadonlySignal<SidebarRow[]>;
   /** Number of matches of the active search (null when not searching). */
   readonly searchCount: ReadonlySignal<number | null>;
-  /** Number of streaming conversations / unread (for badges, status). */
-  readonly totals: ReadonlySignal<{ streaming: number; unread: number }>;
+  /**
+   * Number of streaming conversations / unread ones, and his unread messages
+   * over unmuted conversations (the app icon badge).
+   */
+  readonly totals: ReadonlySignal<{ streaming: number; unread: number; messages: number }>;
 
   constructor() {
     this.queueByConv = computed(() => {
@@ -189,18 +192,20 @@ export class SidebarStore {
       const out = new Map<string, FolderActivity>();
       const cached = this.cachedFolderActivity.value;
       if (cached) {
-        for (const id of folders.keys()) out.set(id, { ...(cached.get(id) ?? emptyFolderActivity()) });
+        for (const id of folders.keys()) out.set(id, { ...emptyFolderActivity(), ...cached.get(id) });
         return out;
       }
       for (const id of folders.keys()) out.set(id, emptyFolderActivity());
+      const mutedFolders = this.mutedFolders.value;
       for (const c of this.conversations.value.values()) {
+        const folderMuted = !!c.folderId && mutedFolders.has(c.folderId);
         let fid = c.folderId ?? null;
         const seen = new Set<string>();
         while (fid && !seen.has(fid)) {
           seen.add(fid);
           const agg = out.get(fid);
           if (!agg) break;
-          addToFolderActivity(agg, c, q.get(c.id) ?? [], c.id === local);
+          addToFolderActivity(agg, c, q.get(c.id) ?? [], c.id === local, folderMuted);
           fid = folders.get(fid)?.parentId ?? null;
         }
       }
@@ -208,12 +213,13 @@ export class SidebarStore {
     });
 
     this.totals = computed(() => {
-      let streaming = 0, unread = 0;
+      let streaming = 0, unread = 0, messages = 0;
       for (const a of this.activity.value.values()) {
         if (a.kind === "streaming") streaming += 1;
         else if (a.kind === "unread") unread += 1;
+        messages += a.messages;
       }
-      return { streaming, unread };
+      return { streaming, unread, messages };
     });
 
     const searchHits = computed(() => {

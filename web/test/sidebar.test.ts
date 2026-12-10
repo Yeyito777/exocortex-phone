@@ -158,6 +158,26 @@ describe("SidebarStore", () => {
     expect(s.activity.value.get("u")?.kind).toBe(null);
   });
 
+  test("unread counts (TUI 1a9c2694): unread alone is 1, muted adds none, folders and the app badge sum unmuted ones", () => {
+    const s = new SidebarStore();
+    s.replaceAll([
+      summary("one", { folderId: "f", unread: true }),
+      summary("many", { folderId: "f", unread: true, unreadCount: 7, streaming: true }),
+      summary("read", { folderId: "f", unreadCount: 4 }),
+      summary("mutedConv", { folderId: "f", unread: true, unreadCount: 3, muted: true }),
+      summary("policy", { folderId: "f", unread: true, unreadCount: 2, notificationsMuted: true }),
+      summary("inMuted", { folderId: "m", unread: true, unreadCount: 5 }),
+      summary("top", { unread: true, unreadCount: 120 }),
+    ], [folder("f"), folder("m", { muted: true }), folder("child", { parentId: "m" })]);
+    const msgs = (id: string) => s.activity.value.get(id)?.messages;
+    expect([msgs("one"), msgs("many"), msgs("read"), msgs("mutedConv"), msgs("policy"), msgs("inMuted"), msgs("top")]).toEqual([1, 7, 0, 0, 0, 0, 120]);
+    // Model work hides the unread dot, not the count.
+    expect(s.activity.value.get("many")?.kind).toBe("streaming");
+    expect(s.folderActivity.value.get("f")?.unreadMessages).toBe(8);
+    expect(s.folderActivity.value.get("m")?.unreadMessages).toBe(0);
+    expect(s.totals.value.messages).toBe(128);
+  });
+
   test("sidebar_state_patched upserts/removes; reordered patches sortOrder; identical lists keep identity", () => {
     const s = new SidebarStore();
     s.replaceAll([summary("a"), summary("b", { sortOrder: 1 })], [folder("f")]);

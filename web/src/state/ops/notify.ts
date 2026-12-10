@@ -189,9 +189,9 @@ export class CompletionNotifier {
           queueMicrotask(() => app.openConversation(p.convId));
         }
       }),
-      // Badge: unread, non-muted conversations.
+      // Badge: his unread messages over unmuted conversations (each unread one at least 1).
       effect(() => {
-        const n = app.sidebar.totals.value.unread;
+        const n = app.sidebar.totals.value.messages;
         if (!app.sidebar.loaded.value) return;
         this.scheduleBadge(n);
       }),

@@ -6,6 +6,7 @@ import { memo } from "preact/compat";
 import type { ConversationSummary, FolderSummary } from "../../daemon/types";
 import { convKey, displayTitle, folderIndicator, folderKey, markPrefix, type ActivityKind, type ItemKey } from "../../state/sidebar-model";
 import type { SidebarRow } from "../../state/sidebar";
+import { currentView } from "../../state/view";
 import { useApp } from "../context";
 import { badgeCount } from "../format";
 import { IconBellOff, IconChat, IconCheckCircle, IconChevronRight, IconCircle, IconFolderFill, IconFolderOpen, IconPin, IconPlus, IconStar } from "../icons";
@@ -110,6 +111,11 @@ function useRowPress(key: ItemKey, title: string, onTap: () => void, openActions
   });
 }
 
+/** The sidebar follows the Chat view setting (the TUI's chatViewActive without a focused conversation). */
+function chatViewOn(app: ReturnType<typeof useApp>): boolean {
+  return currentView(app.viewFlags(), true) === "chat";
+}
+
 const ConvRow = memo(function ConvRow({ conv, depth, query, listRef }: { conv: ConversationSummary; depth: number; query: string; listRef: { current: HTMLElement | null } }) {
   const app = useApp();
   const key = convKey(conv.id);
@@ -132,6 +138,9 @@ const ConvRow = memo(function ConvRow({ conv, depth, query, listRef }: { conv: C
     if (subagents.length === 1) { app.openConversation(subagents[0]!.id); return; }
     openActionSheet({ title: "Subagents", actions: subagents.map((t) => ({ label: t.title || t.id, icon: <IconChat />, run: () => app.openConversation(t.id) })) });
   } : undefined;
+  // Chat view: his unread messages as a red count replace the activity dot (TUI 1a9c2694).
+  const chat = chatViewOn(app);
+  const messages = chat ? act?.messages ?? 0 : 0;
   const meta = `${formatAgo(conv.updatedAt, now)} · ${conv.messageCount.toLocaleString("en-US")} ${conv.messageCount === 1 ? "message" : "messages"}${act?.queued ? ` · ${act.queued} queued` : ""}`;
   return (
     <div
@@ -139,7 +148,7 @@ const ConvRow = memo(function ConvRow({ conv, depth, query, listRef }: { conv: C
       style={{ paddingLeft: `${12 + depth * INDENT}px` }}
       data-sb-key={key}
       role="button"
-      aria-label={`${conv.pinned ? "Pinned, " : ""}${conv.marked ? "Marked, " : ""}${title}, ${meta}${act?.kind === "unread" ? ", unread" : act?.kind === "streaming" ? ", working" : ""}`}
+      aria-label={`${conv.pinned ? "Pinned, " : ""}${conv.marked ? "Marked, " : ""}${title}, ${meta}${messages ? `, ${messages} unread message${messages === 1 ? "" : "s"}` : act?.kind === "unread" ? ", unread" : act?.kind === "streaming" ? ", working" : ""}`}
       {...(sel ? { "aria-pressed": sel.has(key) } : {})}
       {...press}
       key={flash?.flash && flash.key === key ? `flash-${flash.seq}` : "row"}
@@ -156,8 +165,9 @@ const ConvRow = memo(function ConvRow({ conv, depth, query, listRef }: { conv: C
         <span class="meta">{meta}</span>
       </span>
       <span class="sb-trail">
-        <ActivityDot kind={act?.kind ?? null} />
+        {!chat && <ActivityDot kind={act?.kind ?? null} />}
         {act && <TaskBadges agents={act.agents} chrono={act.chrono} commands={act.commands} onAgents={sel ? undefined : openAgents} />}
+        {chat && messages > 0 && <span class="sb-badge" aria-hidden="true">{badgeCount(messages)}</span>}
       </span>
       {edge && <span class={`sb-drop-line ${edge}`} aria-hidden="true" />}
     </div>
@@ -176,8 +186,10 @@ const FolderRow = memo(function FolderRow({ folder, depth, open, searching, list
   const flash = app.sidebarActions.reveal.value;
   // An open folder's children list their own badges right below (TUI): no aggregate then.
   const showAggregate = !open || searching;
-  const ind = showAggregate ? folderIndicator(act, muted) : null;
-  const unread = showAggregate && !muted ? act?.unread ?? 0 : 0;
+  // Chat view: the sum of his unread messages in its unmuted children replaces dot and conversation count.
+  const chat = chatViewOn(app);
+  const ind = showAggregate && !chat ? folderIndicator(act, muted) : null;
+  const unread = showAggregate && !muted ? (chat ? act?.unreadMessages ?? 0 : act?.unread ?? 0) : 0;
   const press = useRowPress(key, folder.name, () => {
     app.haptic("selection");
     if (searching) {
@@ -196,7 +208,7 @@ const FolderRow = memo(function FolderRow({ folder, depth, open, searching, list
       style={{ paddingLeft: `${8 + depth * INDENT}px` }}
       data-sb-key={key}
       role="button"
-      aria-label={`Folder ${folder.name}, ${count} ${count === 1 ? "chat" : "chats"}${unread ? `, ${unread} unread conversation${unread === 1 ? "" : "s"}` : ""}`}
+      aria-label={`Folder ${folder.name}, ${count} ${count === 1 ? "chat" : "chats"}${unread ? `, ${unread} unread ${chat ? "message" : "conversation"}${unread === 1 ? "" : "s"}` : ""}`}
       aria-expanded={searching ? undefined : open}
       {...(sel ? { "aria-pressed": sel.has(key) } : {})}
       {...press}
