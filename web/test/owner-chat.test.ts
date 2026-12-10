@@ -281,3 +281,15 @@ describe("his replies (Exocortex aea60a80, docs/owner-chat.md \"His replies\")",
     expect(users[0]!.metadata?.messageId).toBe("m2x9p");
   });
 });
+
+describe("relays above old replies (TUI c94b2481)", () => {
+  const relayText = "[notification] WhatsApp · owner /ai\nMom [chat:5071@s.whatsapp.net]\n\n→ Owner <5079@s.whatsapp.net> [owner]:\n/ai tell her 6:40\n[msg:XYZ]";
+  const relay = (key: string): UserMsg => ({ kind: "user", key, text: relayText, metadata: { startedAt: 1 } as MessageMetadata, automation: { kind: "external_notification" } });
+  test("an old reply stamped his reply shows under the relayed message it answered", () => {
+    expect(planChat([relay("u:r"), ai("a:r", true)], false, true).hidden.has("u:r")).toBe(false);
+  });
+  test("a relay answered where it came from (stamped quiet) folds away, and so does one in the live turn", () => {
+    expect(planChat([relay("u:r"), ai("a:r", false)], false, true).hidden.has("u:r")).toBe(true);
+    expect(planChat([owner("u:1", "hi"), ai("a:1", true), relay("u:r")], true, true).hidden.has("u:r")).toBe(true);
+  });
+});

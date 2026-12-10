@@ -216,16 +216,24 @@ function rowTime(m: Msg): number | null {
  * local day (a day of only quiet work gets none), `Today`/`Yesterday`/weekday/
  * `Dec 8`. Returns the rows with them in, and the day of the last shown one.
  */
-function withDayRows(rows: readonly Row[], now: number): { rows: Row[]; lastDay: string | null } {
+/**
+ * `startUnknown`: older pages are still to come, so where the oldest loaded
+ * message's day starts isn't known yet; it gets no day row (one there would
+ * climb as pages came in; TUI c94b2481).
+ */
+function withDayRows(rows: readonly Row[], now: number, startUnknown = false): { rows: Row[]; lastDay: string | null } {
   const out: Row[] = [];
   let day: string | null = null;
+  let first = true;
   for (const r of rows) {
     const t = rowShows(r) ? rowTime(r.msg) : null;
     if (t !== null) {
       const key = localDayKey(t);
       if (key !== day) {
+        const skip = first && startUnknown;
         day = key;
-        out.push({ msg: { kind: "system", key: `day:${key}`, text: chatDayLabel(t, now), day: true }, meta: null, fold: null, folded: false, run: null, merged: null, gutter: null, note: null, chatHidden: false });
+        first = false;
+        if (!skip) out.push({ msg: { kind: "system", key: `day:${key}`, text: chatDayLabel(t, now), day: true }, meta: null, fold: null, folded: false, run: null, merged: null, gutter: null, note: null, chatHidden: false });
       }
     }
     out.push(r);
@@ -422,8 +430,8 @@ export function Transcript({ store }: { store: TranscriptStore }) {
   ] : []), [chat, allFailed, allHeld, store.convId]);
   const days = useMemo(() => {
     const built = buildRows(messages, state.tail, !!pending, folds.byKey, runs, merged, gutter, isOpen, ownSubagent, chatHidden, chat);
-    return chat ? withDayRows(withFailedSends(built, failedHere), Date.now()) : { rows: built, lastDay: null };
-  }, [messages, state.tail, !!pending, folds.byKey, runs, merged, gutter, toggled, ownSubagent, chatHidden, chat, today, failedHere]);
+    return chat ? withDayRows(withFailedSends(built, failedHere), Date.now(), state.window.hasOlder) : { rows: built, lastDay: null };
+  }, [state.window.hasOlder, messages, state.tail, !!pending, folds.byKey, runs, merged, gutter, toggled, ownSubagent, chatHidden, chat, today, failedHere]);
   const rows = days.rows;
   // Swipe right on a bubble to reply to it (Exocortex docs/owner-chat.md "His replies").
   const rowsNow = useRef(rows);

@@ -562,8 +562,12 @@ export function planChat(msgs: readonly Msg[], live: boolean, startsTranscript: 
   // Only his own words are his bubbles: an automated prompt (a wake, another
   // conversation's message, a restart's replay note) never shows, even when
   // the turn it starts ends as his reply (TUI 6530a953).
-  for (const m of msgs) if (m.kind === "user" && ownerReplyMark(m) !== "owner") hidden.add(m.key);
+  // His relayed messages (Discord, WhatsApp) are answered where they came from:
+  // they show only above an old reply to one, stamped his reply (below; TUI c94b2481).
+  const relayed = (m: Msg) => m.kind === "user" && ownerRelay(m) !== null;
+  for (const m of msgs) if (m.kind === "user" && ownerReplyMark(m) !== "owner" && !relayed(m)) hidden.add(m.key);
   const liveFrom = live ? liveTurnStart(msgs) : count;
+  for (let i = liveFrom; i < count; i++) if (relayed(msgs[i]!)) hidden.add(msgs[i]!.key);
   let liveChat: "owner" | "quiet" | null = null;
   if (live) {
     const answers = liveTurnAwaitsOwner(msgs, startsTranscript);
@@ -585,6 +589,7 @@ export function planChat(msgs: readonly Msg[], live: boolean, startsTranscript: 
       if (m.kind === "assistant" && m.metadata?.ownerReply !== undefined) stamp = m.metadata.ownerReply;
     }
     const ownerHead = ownerReplyMark(msgs[from]!) === "owner";
+    if (relayed(msgs[from]!) && stamp !== true) hidden.add(msgs[from]!.key);
     // A quiet turn's unstamped predecessors without an owner's prompt belong to its run.
     quiet = stamp === false || (quiet && stamp === undefined && !ownerHead);
     // His own message always shows: a turn that answered it with a message or a reaction is quiet work (TUI 6716fe81).

@@ -721,8 +721,10 @@ export class App {
     const folded = this.foldedLoads();
     // The next older page follows from the same snapshot: opening is one round trip.
     const initialBackfill = { reqId: this.client.newReqId("hist"), turns: INITIAL_BACKFILL_TURNS };
-    // viewport.chat (Exocortex 68bbfa9f) waits for its daemon fix: with it, opening a cold owner chat fails.
-    const cmd = { type: "load_conversation" as const, reqId, convId, requestedAt: Date.now(), turns: 10, viewport: { rows, cols, ...(folded ? { folded } : {}) }, initialBackfill };
+    // The chat view (with folded): for an owner chat the daemon sizes the window by what Chat shows, so one
+    // round trip fills the screen (Exocortex 68bbfa9f; cold opens since 6fc6ce5c); other conversations ignore it.
+    const chat = folded && currentView(this.viewFlags(), true) === "chat";
+    const cmd = { type: "load_conversation" as const, reqId, convId, requestedAt: Date.now(), turns: 10, viewport: { rows, cols, ...(folded ? { folded } : {}), ...(chat ? { chat } : {}) }, initialBackfill };
     const req = ctx ? ctx.request(cmd, { accept: (e) => e.type === "conversation_loaded" }) : this.client.request(cmd, { accept: (e) => e.type === "conversation_loaded" });
     req.catch((err: unknown) => {
       if (store.loadReqId !== reqId) return;
