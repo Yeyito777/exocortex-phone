@@ -17,7 +17,7 @@ import { chatMetadataText, sentMessageLine, sentWorkStartedAt } from "./metadata
 
 /**
  * A message the agent sent the owner: its text as the agent's, the files sent
- * with it, and one dim row. In the chat view `↗ Opus 5.5 | 2m 5s | 8:29am |
+ * with it, and one dim row. In the chat view `↗ Opus-5.5 | 2m 5s | 8:29am |
  * phone`, elsewhere `↗ 3:41pm · phone`. Every view shows it.
  */
 export function SentRow({ msg, store, chat }: { msg: SystemMsg; store: TranscriptStore; chat: boolean }) {
@@ -50,7 +50,7 @@ function workStart(store: TranscriptStore, msg: Msg): number | null {
   return found ?? s.pending?.metadata.startedAt ?? null;
 }
 
-/** The chat view's row under a reply to the owner: `Opus 5.5 | 6m 34s | 8:17am`. */
+/** The chat view's row under a reply to the owner: `Opus-5.5 | 6m 34s | 8:17am`. */
 export function ChatMetaLine({ meta, onTap }: { meta: MessageMetadata; onTap?: () => void }) {
   useLocalDay(); // "today"/"yesterday" in the finish time roll over at local midnight
   const text = chatMetadataText(meta, { now: Date.now() });

@@ -182,16 +182,16 @@ function formatTokenCount(tokens: number): string {
 
 // ── chat view (owner chat: TUI metadata.ts renderChatMetadata) ──────
 
-/** A model's name in the chat view: `Opus 5.5`, `GPT-6 Astra`. */
+/** A model's name in the chat view, as the messages view writes it: `Opus-5.5`, `GPT-6-Astra` (TUI chatModelName, 7a8923b3). */
 export function chatModelName(model: string): string {
-  return (formatModelDisplayName(model || "") || "—").replace(/-/g, " ").replace(/^GPT /, "GPT-");
+  return formatModelDisplayName(model || "") || "—";
 }
 
 /**
  * The chat view's one dim row under a message to the owner
- * (Exocortex docs/owner-chat.md): `Opus 5.5 | 6m 34s | 8:17am`. A reply's time
+ * (Exocortex docs/owner-chat.md): `Opus-5.5 | 6m 34s | 8:17am`. A reply's time
  * working is its turn's own (not the run's work timer) and the clock its
- * finish; a sent message reads `↗ Opus 5.5 | 2m 5s | 8:29am | phone`, its time
+ * finish; a sent message reads `↗ Opus-5.5 | 2m 5s | 8:29am | phone`, its time
  * working from its turn's start (`workStartedAt`, left out when unknown) to the
  * send. No throughput or token counts.
  */

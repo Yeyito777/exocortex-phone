@@ -4,6 +4,7 @@ import type { Block, Event, MessageMetadata } from "../src/daemon/types";
 import { emptyTranscript, type AssistantMsg, type Msg, type SystemMsg, type UserMsg } from "../src/state/transcript/model";
 import { reduceTranscript } from "../src/state/transcript/reducer";
 import { planChat } from "../src/ui/chat/fold";
+import { chatModelName } from "../src/ui/chat/metadata";
 import { currentView, flagsForView, toggleAllMessages, toggleToolOutput, toggleTurnWork, type ViewFlags } from "../src/state/view";
 
 const C = "conv-1";
@@ -95,4 +96,10 @@ describe("views (TUI Ctrl+O / Ctrl+I / Ctrl+Shift+I)", () => {
     expect(fromMessages).toEqual({ showAllMessages: true, showTurnWork: true, toolOutput: false });
     expect(flagsForView("chat", fromMessages)).toEqual(chat);
   });
+});
+
+test("chat rows name the model as the messages view does (TUI 7a8923b3)", () => {
+  expect(chatModelName("claude-opus-5-5")).toBe("Opus-5.5");
+  expect(chatModelName("deepseek-v4-pro")).toBe("DeepSeek V4 Pro");
+  expect(chatModelName("gpt-6-astra")).toBe("GPT-6-Astra");
 });

@@ -61,11 +61,13 @@ for (const view of ["chat", "messages", "work", "detail"] as const) {
 }
 await setView("chat");
 {
-  // Footer rows read like the TUI's: "Opus 5.5 | 11s | 10:32am", "↗ Opus 5.5 | 1m 26s | yesterday 8:01pm | phone".
+  // Footer rows read like the TUI's: "Opus-5.5 | 11s | 10:32am", "↗ Opus-5.5 | 1m 26s | yesterday 8:01pm | phone".
   const lines = await p.evaluate(() => [...document.querySelectorAll(".chat-meta, .sent-line")].map((e) => (e as HTMLElement).innerText.trim()));
   const tui = /^(↗ )?[A-Z][\w .-]* \| (\d+[wdhms] ?)+ \| ((yesterday|[A-Z][a-z]{2} \d+( \d{4})?) )?\d{1,2}:\d\d(am|pm)( \| phone)?$/;
   console.log(`--- chat footers\n${lines.join("\n")}`);
   check(lines.length > 0 && lines.every((l) => tui.test(l)), "chat footers: the TUI's text exactly (case, separators, am/pm)");
+  // Names as the messages view writes them (Opus-5.5, GPT-6-Astra), never with the hyphen turned into a space.
+  check(!lines.some((l) => /\b(Opus|Sonnet|Haiku|Fable) \d|GPT-\d+ [A-Z]/.test(l)), "chat footers: model name as the messages view writes it (Opus-5.5)");
 }
 
 if (live && sock) {
