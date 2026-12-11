@@ -6,6 +6,7 @@
  *   4. start network: daemon connection, update watcher, background cache warm-up
  */
 // Base styles first: component stylesheets (imported by the modules below) override them.
+import { probeGesture, setFrameProbeBridge } from "./ui/frame-probe";
 import "./styles/base.css";
 import { render } from "preact";
 import { detectBridge } from "./bridge";
@@ -44,7 +45,16 @@ function installGestureTracking(app: App): void {
 
 function installKeyboardLayout(app: App): void {
   const root = document.documentElement;
+  setFrameProbeBridge(app.bridge);
+  let probe: { end(): void } | null = null;
+  let probeTimer: ReturnType<typeof setTimeout> | null = null;
   app.bridge.on("keyboard", (k) => {
+    // Frame timings of the composer riding the keyboard (frame-probe.ts): its top, once a frame.
+    probe?.end();
+    if (probeTimer) clearTimeout(probeTimer);
+    const composer = document.querySelector<HTMLElement>(".chat-page .composer");
+    probe = composer ? probeGesture(k.visible ? "keyboard-open" : "keyboard-close", () => Math.round(composer.getBoundingClientRect().top)) : null;
+    probeTimer = setTimeout(() => { probe?.end(); probe = null; }, Math.max(0, k.duration) * 1000 + 150);
     root.style.setProperty("--kb-duration", `${Math.max(0, k.duration)}s`);
     if (k.curve) root.style.setProperty("--kb-curve", k.curve);
     root.style.setProperty("--kb", `${k.visible ? Math.max(0, k.height) : 0}px`);

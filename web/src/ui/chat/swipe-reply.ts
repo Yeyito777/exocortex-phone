@@ -7,6 +7,7 @@
  */
 import { useEffect } from "preact/hooks";
 import type { RefObject } from "preact";
+import { probeGesture, type GestureProbe } from "../frame-probe";
 
 /** How far the row moves before letting go replies. */
 const THRESHOLD = 60;
@@ -16,7 +17,7 @@ const MAX = 92;
 const EDGE = 24;
 const ROWS = ".row-user[data-key], .row-sent[data-key]";
 
-interface Drag { row: HTMLElement; key: string; x: number; y: number; decided: boolean; captured: boolean; armed: boolean }
+interface Drag { row: HTMLElement; key: string; x: number; y: number; decided: boolean; captured: boolean; armed: boolean; probe?: GestureProbe }
 
 export function useSwipeReply(scroller: RefObject<HTMLElement | null>, enabled: boolean, onReply: (key: string) => void, onArm: () => void): void {
   useEffect(() => {
@@ -28,6 +29,7 @@ export function useSwipeReply(scroller: RefObject<HTMLElement | null>, enabled: 
       const d = drag;
       drag = null;
       if (!d?.captured) return;
+      d.probe?.end();
       d.row.style.transition = "transform 0.22s var(--ease-out, ease-out)";
       d.row.style.transform = "";
       d.row.style.removeProperty("--swipe");
@@ -58,7 +60,10 @@ export function useSwipeReply(scroller: RefObject<HTMLElement | null>, enabled: 
         d.captured = true;
         d.row.classList.add("swiping");
         d.row.style.transition = "";
+        const row = d.row;
+        d.probe = probeGesture("swipe-reply", () => row.style.transform);
       }
+      d.probe?.input();
       if (!d.captured) return;
       e.preventDefault();
       e.stopPropagation();

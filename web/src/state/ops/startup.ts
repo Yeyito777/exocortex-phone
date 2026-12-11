@@ -55,7 +55,12 @@ export function reportResume(bridge: Bridge, data: Record<string, unknown>): voi
   void send(bridge, "resume", data);
 }
 
-async function send(bridge: Bridge, event: string, data: Record<string, unknown>): Promise<void> {
+/** One gesture's frame timings (ui/frame-probe.ts). */
+export function reportFrames(bridge: Bridge, message: string, data: Record<string, unknown>): void {
+  void send(bridge, "frames", data, message);
+}
+
+async function send(bridge: Bridge, event: string, data: Record<string, unknown>, message?: string): Promise<void> {
   const hello = bridge.hello;
   if (hello.bundle.source === undefined || !bridge.has("channel.open")) return;
   const marks = (data.marks ?? data) as Marks;
@@ -66,7 +71,7 @@ async function send(bridge: Bridge, event: string, data: Record<string, unknown>
     shellBuild: hello.shell.build,
     bundleVersion: hello.bundle.version,
     event,
-    message: summary.slice(0, 300),
+    message: (message ?? summary).slice(0, 300),
     data,
   };
   // The link may still be busy right after connecting: a few tries, then give up quietly.
