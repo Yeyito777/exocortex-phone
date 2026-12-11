@@ -59,24 +59,59 @@ const startFrames = () => p.evaluate(() => {
   const w = window as any;
   w.__frames = [];
   w.__recording = true;
-  const tick = (t: number) => { if (!w.__recording) return; w.__frames.push(t); requestAnimationFrame(tick); };
+  w.__path = [];
+  // What the eye follows: the composer's top and a row on screen (the one mid-transcript at the start),
+  // read after the frame painted (a MessageChannel task after rAF), so the ResizeObserver's fix-ups are in.
+  const t = document.querySelector(".transcript") as HTMLElement;
+  const tr = t.getBoundingClientRect();
+  const mid = (tr.top + tr.bottom) / 2;
+  const rows = [...document.querySelectorAll(".vrows > [data-key]")] as HTMLElement[];
+  const key = (rows.find((r) => { const b = r.getBoundingClientRect(); return b.height > 0 && b.bottom > mid; }) ?? rows[rows.length - 1])?.dataset.key ?? "";
+  const ch = new MessageChannel();
+  ch.port1.onmessage = () => {
+    const c = document.querySelector(".chat-page .composer")?.getBoundingClientRect().top ?? 0;
+    const r = (document.querySelector(`.vrows > [data-key="${CSS.escape(key)}"]`) as HTMLElement | null)?.getBoundingClientRect().top ?? 0;
+    w.__path.push([Math.round(c * 10) / 10, Math.round(r * 10) / 10]);
+  };
+  const tick = (t: number) => {
+    if (!w.__recording) return;
+    w.__frames.push(t);
+    ch.port2.postMessage(0);
+    requestAnimationFrame(tick);
+  };
   requestAnimationFrame(tick);
 });
-const stopFrames = () => p.evaluate(() => { const w = window as any; w.__recording = false; return w.__frames as number[]; });
+const stopFrames = () => p.evaluate(() => { const w = window as any; w.__recording = false; return { ts: w.__frames as number[], path: w.__path as [number, number][] }; });
 
-interface Result { gesture: string; frames: number; medianMs: number; p95Ms: number; over20: number; layoutsPerFrame: number; stylesPerFrame: number; layoutMsPerFrame: number; styleMsPerFrame: number; scriptMsPerFrame: number; taskMsPerFrame: number }
+/** Direction reversals and the biggest one-frame step of a position trace (a jump or jitter shows as either). */
+function smoothness(xs: number[]): { reversals: number; maxStep: number } {
+  let reversals = 0, dir = 0, maxStep = 0;
+  for (let i = 1; i < xs.length; i++) {
+    const d = xs[i]! - xs[i - 1]!;
+    maxStep = Math.max(maxStep, Math.abs(d));
+    if (Math.abs(d) < 0.5) continue;
+    const sgn = Math.sign(d);
+    if (dir && sgn !== dir) reversals++;
+    dir = sgn;
+  }
+  return { reversals, maxStep: Math.round(maxStep) };
+}
+
+interface Result { gesture: string; composerReversals: number; composerMaxStep: number; rowReversals: number; rowMaxStep: number; frames: number; medianMs: number; p95Ms: number; over20: number; layoutsPerFrame: number; stylesPerFrame: number; layoutMsPerFrame: number; styleMsPerFrame: number; scriptMsPerFrame: number; taskMsPerFrame: number }
 
 async function measure(gesture: string, run: () => Promise<void>): Promise<Result> {
   const before = await metrics();
   await startFrames();
   await run();
-  const ts = await stopFrames();
+  const { ts, path } = await stopFrames();
+  const comp = smoothness(path.map((x) => x[0])), row = smoothness(path.map((x) => x[1]));
+  if (process.env.TRACE) console.log(gesture, JSON.stringify(path));
   const after = await metrics();
   const iv = ts.slice(1).map((t, i) => t - ts[i]!).sort((a, b) => a - b);
   const n = Math.max(1, iv.length);
   const d = (k: keyof M) => after[k] - before[k];
   return {
-    gesture, frames: iv.length,
+    gesture, composerReversals: comp.reversals, composerMaxStep: comp.maxStep, rowReversals: row.reversals, rowMaxStep: row.maxStep, frames: iv.length,
     medianMs: +(iv[Math.floor(iv.length / 2)] ?? 0).toFixed(1),
     p95Ms: +(iv[Math.floor(iv.length * 0.95)] ?? 0).toFixed(1),
     over20: iv.filter((x) => x > 20).length,
@@ -128,12 +163,27 @@ async function swipeBubble(): Promise<void> {
   await p.waitForTimeout(300);
 }
 
+/** At the newest message (the transcript follows it), or scrolled 400 px up. */
+const place = async (bottom: boolean) => {
+  await p.evaluate((bottom) => {
+    const t = document.querySelector(".transcript") as HTMLElement;
+    t.scrollTop = t.scrollHeight;
+    if (!bottom) t.scrollTop -= 400;
+  }, bottom);
+  await p.waitForTimeout(700);
+};
+
 const results: Result[] = [];
 for (let r = 0; r < runs; r++) {
-  results.push(await measure("keyboard-open", async () => { await keyboard(true); await p.waitForTimeout(450); }));
-  await p.waitForTimeout(400);
-  results.push(await measure("keyboard-close", async () => { await keyboard(false); await p.waitForTimeout(450); }));
-  await p.waitForTimeout(400);
+  for (const bottom of [true, false]) {
+    await place(bottom);
+    const where = bottom ? "" : "-scrolled";
+    results.push(await measure(`keyboard-open${where}`, async () => { await keyboard(true); await p.waitForTimeout(450); }));
+    await p.waitForTimeout(400);
+    results.push(await measure(`keyboard-close${where}`, async () => { await keyboard(false); await p.waitForTimeout(450); }));
+    await p.waitForTimeout(400);
+  }
+  await place(true);
   results.push(await measure("swipe-reply", swipeBubble));
   await p.waitForTimeout(400);
 }

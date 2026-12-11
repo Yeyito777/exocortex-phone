@@ -33,6 +33,7 @@
   --sar: env(safe-area-inset-right, 0px);
   /* Keyboard overlap (set from bridge `keyboard` events). */
   --kb: 0px;
+  --kb-chat: 0px;
   --kb-duration: 0.25s;
   --kb-curve: cubic-bezier(0.38, 0.7, 0.125, 1);
   --ease-out: cubic-bezier(0.22, 1, 0.36, 1);

@@ -6,6 +6,7 @@
  *   4. start network: daemon connection, update watcher, background cache warm-up
  */
 // Base styles first: component stylesheets (imported by the modules below) override them.
+import { liftChat } from "./ui/keyboard-lift";
 import { probeGesture, setFrameProbeBridge } from "./ui/frame-probe";
 import "./styles/base.css";
 import { render } from "preact";
@@ -57,7 +58,9 @@ function installKeyboardLayout(app: App): void {
     probeTimer = setTimeout(() => { probe?.end(); probe = null; }, Math.max(0, k.duration) * 1000 + 150);
     root.style.setProperty("--kb-duration", `${Math.max(0, k.duration)}s`);
     if (k.curve) root.style.setProperty("--kb-curve", k.curve);
-    root.style.setProperty("--kb", `${k.visible ? Math.max(0, k.height) : 0}px`);
+    const kb = k.visible ? Math.max(0, k.height) : 0;
+    root.style.setProperty("--kb", `${kb}px`);
+    liftChat(root, kb, k.duration, k.curve ?? "");
   });
   // WebKit must never shift the page for the focused input: undo any attempt.
   addEventListener("scroll", () => { if (scrollX || scrollY) scrollTo(0, 0); }, { passive: true });

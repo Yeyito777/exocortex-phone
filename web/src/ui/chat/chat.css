@@ -3,8 +3,8 @@
   flex-direction: column;
   height: 100%;
   background: var(--app-background);
-  padding-bottom: var(--kb);
-  transition: padding-bottom var(--kb-duration) var(--kb-curve);
+  /* The keyboard's room, laid out once per lift (keyboard-lift.ts slides the content by transform). */
+  padding-bottom: var(--kb-chat);
 }
 
 /* ── header ─────────────────────────────────────────────── */
