@@ -473,7 +473,8 @@ export function Transcript({ store }: { store: TranscriptStore }) {
   // Swipe right on a bubble to reply to it (Exocortex docs/owner-chat.md "His replies").
   const rowsNow = useRef(rows);
   rowsNow.current = rows;
-  useSwipeReply(scroller, !!app.sidebar.conversations.value.get(store.convId)?.ownerChat, (key) => {
+  const swipeable = !!app.sidebar.conversations.value.get(store.convId)?.ownerChat;
+  useSwipeReply(scroller, swipeable, (key) => {
     if (key.startsWith("q:") || key.startsWith("f:")) { app.ui.toast("That message isn't sent yet.", "warning"); return; }
     const msg = rowsNow.current.find((r) => r.msg.key === key)?.msg;
     if (msg && takesReply(msg)) app.replyTo(store.convId, msg);
@@ -983,7 +984,7 @@ export function Transcript({ store }: { store: TranscriptStore }) {
   return (
     <div class="transcript-wrap">
       <div
-        class={`transcript${placed ? " placed" : ""}${chat ? " chat" : ""}${chat || state.window.hasOlder ? " bottom" : ""}`}
+        class={`transcript${placed ? " placed" : ""}${chat ? " chat" : ""}${chat || state.window.hasOlder ? " bottom" : ""}${swipeable ? " swipe-reply" : ""}`}
         ref={scroller}
         onScroll={onScroll}
         onClick={(e) => onTranscriptClick(e, app, store)}
@@ -994,6 +995,7 @@ export function Transcript({ store }: { store: TranscriptStore }) {
         aria-label="Conversation transcript"
       >
         <div class="transcript-content" ref={content}>
+          {swipeable && <div class="swipe-edge" aria-hidden="true" />}
           <div class="history-edge" data-key="__edge">
             {lo > 0 ? null : loadingOlder && (!chat || olderSpinner) ? (
               <span class="edge-loading meta"><span class="spinner" /> Loading earlier…</span>

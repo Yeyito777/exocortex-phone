@@ -1,111 +1,88 @@
 /**
  * Swipe right on a chat bubble to reply to it, as in iMessage and WhatsApp
  * (Exocortex docs/owner-chat.md "His replies"). The row follows the finger,
- * a ↩ mark fades in on its left, and letting go past the threshold replies.
- * A drag that starts rightward on a bubble is the reply's, not the pager's;
- * one that starts at the screen's left edge, or any other way, is left alone.
+ * a ↩ mark comes in on its left, and letting go past the threshold replies.
  *
- * Compositor only: the row is its own layer while it moves (`.swiping`,
- * will-change) and the ↩ mark another, so a move changes two layers'
- * transform/opacity and repaints nothing; the newest touch is applied once a
- * frame. (Moving an unlayered row and restyling its ::before through a custom
- * property on every touchmove repainted it each time: ~20 fps on his phone.)
+ * Native scrolling, not script: in a conversation that takes replies
+ * (`.transcript.swipe-reply`), every message row that takes one is its own
+ * small horizontal scroller (transcript.css "Swipe to reply"). It is laid out
+ * right to left, so it starts at its own content with the ↩ mark just off its
+ * left side as scrollable overflow; one snap point brings it back when he lets
+ * go. iOS moves it on the compositor at the display's rate, as it does the
+ * pager, so Low Power Mode's 30 fps page cap (WebKit throttles the page's own
+ * frames, script and layout animations) never touches the drag. Only the arm
+ * haptic and the reply itself come from here, off the row's scroll events.
+ *
+ * What stays the pager's: his row is a scroller only where its bubble, quote
+ * and labels are (the rest of the row lets touches through), and an invisible
+ * strip down the screen's left edge (`.swipe-edge`) sits over the agent's
+ * messages, so a drag from the edge, or from beside his bubble, still pages
+ * back. A vertical drag scrolls the transcript; the row only scrolls sideways.
  */
 import { useEffect } from "preact/hooks";
 import type { RefObject } from "preact";
 import { probeGesture, type GestureProbe } from "../frame-probe";
 
-/** How far the row moves before letting go replies. */
-const THRESHOLD = 60;
-/** Past the threshold the row follows the finger at this fraction, up to MAX. */
-const MAX = 92;
-/** Drags from this close to the screen's left edge stay the pager's. */
-const EDGE = 24;
-const ROWS = ".row-user[data-key], .row-sent[data-key]";
+/** How far the row moves before letting go replies (the scroller's ↩ room is wider: transcript.css). */
+export const SWIPE_THRESHOLD = 60;
+export const SWIPE_ROWS = ".row-user[data-key], .row-sent[data-key]";
 
-interface Drag { row: HTMLElement; key: string; x: number; y: number; decided: boolean; captured: boolean; armed: boolean; probe?: GestureProbe; mark?: HTMLElement; dx: number; frame: number }
+interface Drag { row: HTMLElement; key: string; armed: boolean; probe?: GestureProbe }
+
+/** How far a row has been pulled right: a right-to-left scroller's position runs negative from 0. */
+export function swipePull(row: HTMLElement): number {
+  return Math.max(0, -row.scrollLeft);
+}
 
 export function useSwipeReply(scroller: RefObject<HTMLElement | null>, enabled: boolean, onReply: (key: string) => void, onArm: () => void): void {
   useEffect(() => {
     const el = scroller.current;
     if (!el || !enabled) return;
     let drag: Drag | null = null;
-    const offset = (dx: number) => (dx <= THRESHOLD ? Math.max(0, dx) : Math.min(MAX, THRESHOLD + (dx - THRESHOLD) * 0.3));
-    const release = (reply: boolean) => {
-      const d = drag;
-      drag = null;
-      if (!d?.captured) return;
-      if (d.frame) cancelAnimationFrame(d.frame);
-      d.probe?.end();
-      d.row.style.transition = "transform 0.22s var(--ease-out, ease-out)";
-      d.row.style.transform = "";
-      if (d.mark) { d.mark.style.transition = "opacity 0.18s ease-out"; d.mark.style.opacity = "0"; }
-      setTimeout(() => { d.row.classList.remove("swiping"); d.row.style.transition = ""; d.mark?.remove(); }, 240);
-      if (reply && d.armed) onReply(d.key);
+    const rowOf = (target: EventTarget | null): HTMLElement | null => {
+      const row = target instanceof Element ? target.closest<HTMLElement>(SWIPE_ROWS) : null;
+      return row && el.contains(row) ? row : null;
     };
     const start = (e: TouchEvent) => {
+      drag?.probe?.end();
       drag = null;
-      const t = e.touches[0];
-      if (!t || e.touches.length !== 1 || t.clientX < EDGE) return;
-      const target = e.target as HTMLElement;
-      const row = target.closest<HTMLElement>(ROWS);
-      if (!row || !el.contains(row) || !(target.closest(".bubble, .row-sent"))) return;
-      if (getSelection()?.isCollapsed === false) return;
-      drag = { row, key: row.dataset.key!, x: t.clientX, y: t.clientY, decided: false, captured: false, armed: false, dx: 0, frame: 0 };
+      if (e.touches.length !== 1) return;
+      const row = rowOf(e.target);
+      if (row) drag = { row, key: row.dataset.key!, armed: false };
     };
-    const move = (e: TouchEvent) => {
+    // Scroll events don't bubble: listen in the capture phase for the rows'.
+    const scrolled = (e: Event) => {
+      const row = e.target;
+      if (!(row instanceof HTMLElement) || row === el) return;
+      const pull = swipePull(row);
+      const armed = pull >= SWIPE_THRESHOLD;
+      row.classList.toggle("swipe-armed", armed);
       const d = drag;
-      const t = e.touches[0];
-      if (!d || !t) return;
-      const dx = t.clientX - d.x;
-      const dy = t.clientY - d.y;
-      if (!d.decided) {
-        if (Math.abs(dx) < 2 && Math.abs(dy) < 2) return;
-        d.decided = true;
-        // Rightward first: the reply's. Anything else scrolls or pages as usual.
-        if (!(dx > 0 && dx > Math.abs(dy) * 1.2)) { drag = null; return; }
-        d.captured = true;
-        d.row.classList.add("swiping");
-        d.row.style.transition = "";
-        const mark = document.createElement("span");
-        mark.className = "swipe-mark";
-        mark.setAttribute("aria-hidden", "true");
-        mark.textContent = "↩";
-        d.row.prepend(mark);
-        d.mark = mark;
-        const row = d.row;
-        d.probe = probeGesture("swipe-reply", () => row.style.transform);
-      }
+      if (!d || d.row !== row) return;
+      if (pull > 0 && !d.probe) d.probe = probeGesture("swipe-reply", () => row.scrollLeft);
       d.probe?.input();
-      if (!d.captured) return;
-      e.preventDefault();
-      e.stopPropagation();
-      d.dx = dx;
-      // Touches can come faster than frames: the newest one is drawn, once a frame.
-      if (!d.frame) d.frame = requestAnimationFrame(() => {
-        d.frame = 0;
-        if (drag !== d) return;
-        const off = offset(d.dx);
-        const p = Math.min(1, off / THRESHOLD);
-        d.row.style.transform = `translate3d(${off}px, 0, 0)`;
-        if (d.mark) { d.mark.style.opacity = String(p); d.mark.style.transform = `translate3d(0, -50%, 0) scale(${0.7 + 0.3 * p})`; }
-      });
-      const armed = offset(dx) >= THRESHOLD;
       if (armed && !d.armed) onArm();
       d.armed = armed;
     };
-    const end = () => release(true);
-    const cancel = () => release(false);
+    const release = () => {
+      const d = drag;
+      drag = null;
+      if (!d) return;
+      // The snap back runs on: the probe keeps counting it.
+      if (d.probe) setTimeout(() => d.probe!.end(), 350);
+      if (d.armed) onReply(d.key);
+    };
     el.addEventListener("touchstart", start, { passive: true });
-    el.addEventListener("touchmove", move, { passive: false });
-    el.addEventListener("touchend", end);
-    el.addEventListener("touchcancel", cancel);
+    el.addEventListener("scroll", scrolled, { capture: true, passive: true });
+    el.addEventListener("touchend", release, { passive: true });
+    el.addEventListener("touchcancel", release, { passive: true });
     return () => {
-      release(false);
+      drag?.probe?.end();
+      drag = null;
       el.removeEventListener("touchstart", start);
-      el.removeEventListener("touchmove", move);
-      el.removeEventListener("touchend", end);
-      el.removeEventListener("touchcancel", cancel);
+      el.removeEventListener("scroll", scrolled, { capture: true });
+      el.removeEventListener("touchend", release);
+      el.removeEventListener("touchcancel", release);
     };
   }, [enabled, scroller.current]);
 }

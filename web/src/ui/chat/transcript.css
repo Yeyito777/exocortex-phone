@@ -11,13 +11,14 @@
   overflow-anchor: none;
   visibility: hidden;
   font-size: calc(14.5px * var(--text-scale));
+  --transcript-pad-x: 14px;
 }
 .transcript.placed { visibility: visible; }
 .transcript-content {
   display: flex;
   flex-direction: column;
   gap: 14px;
-  padding: 12px 14px 14px;
+  padding: 12px var(--transcript-pad-x) 14px;
   min-height: 100%;
 }
 .vrows { display: flex; flex-direction: column; gap: 14px; min-width: 0; }
@@ -174,7 +175,7 @@
 .gutter-host > [data-key] { min-width: 0; }
 .gutter-line { position: relative; height: 0; overflow: visible; }
 .vrows > .gutter-line:not(:first-child) { margin-top: -14px; }
-.gutter-mark { position: absolute; left: -14px; top: 0; bottom: 0; width: 14px; padding: 0; min-height: 0; }
+.gutter-mark { position: absolute; z-index: 3; left: -14px; top: 0; bottom: 0; width: 14px; padding: 0; min-height: 0; }
 .gutter-line > .gutter-mark { top: -8px; bottom: auto; height: 30px; }
 .gutter-mark::before { content: ""; position: absolute; left: 5px; top: 3px; bottom: 3px; width: 2px; border-radius: 1px; background: color-mix(in srgb, var(--muted) 30%, transparent); }
 .gutter-line > .gutter-mark::before { top: 9px; bottom: 9px; }
@@ -458,16 +459,44 @@
 /* His bubble's quote ends at the bubble's right edge. */
 .sent-quote.mine { max-width: 100%; margin-bottom: -2px; }
 .transcript.chat .sent-quote.mine { max-width: 72%; }
-/* Swipe to reply: the row follows the finger, a ↩ mark fades in on its left. */
-.swiping { position: relative; will-change: transform; }
-.swipe-mark {
+/* Swipe to reply (swipe-reply.ts): each row that takes a reply is its own small horizontal
+   scroller, so iOS moves it natively at the display's rate (Low Power Mode caps only the page's
+   own frames). Right to left, it opens at its content with the ↩ room (::before) as overflow on
+   its left; one snap point (::after) brings it back. It reaches the screen's right edge so a
+   bubble slides off it. */
+.transcript.swipe-reply :is(.row-user, .row-sent)[data-key] {
+  position: relative;
+  direction: rtl;
+  overflow-x: auto;
+  overflow-y: hidden;
+  overscroll-behavior-x: contain;
+  scroll-snap-type: x mandatory;
+  scrollbar-width: none;
+  margin-right: calc(-1 * var(--transcript-pad-x));
+  padding-right: var(--transcript-pad-x);
+}
+.transcript.swipe-reply :is(.row-user, .row-sent)[data-key]::-webkit-scrollbar { display: none; }
+.transcript.swipe-reply :is(.row-user, .row-sent)[data-key] > * { direction: ltr; }
+/* His row: right-anchored is its start now. Only what it shows takes the drag; beside his bubble a drag pages. */
+.transcript.swipe-reply .row-user[data-key] { align-items: flex-start; pointer-events: none; }
+.transcript.swipe-reply .row-user[data-key] > * { pointer-events: auto; }
+.transcript.swipe-reply :is(.row-user, .row-sent)[data-key]::before {
+  content: "↩";
+  content: "↩" / "";
   position: absolute;
-  left: -30px;
-  top: 50%;
-  opacity: 0;
-  transform: translate3d(0, -50%, 0) scale(0.7);
-  will-change: transform, opacity;
-  pointer-events: none;
+  top: 0;
+  bottom: 0;
+  right: 100%;
+  width: 76px;
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  padding-right: 22px;
   color: var(--muted);
   font-size: calc(17px * var(--text-scale));
 }
+.transcript.swipe-reply :is(.row-user, .row-sent).swipe-armed::before { color: var(--accent); }
+.transcript.swipe-reply :is(.row-user, .row-sent)[data-key]::after { content: ""; position: absolute; inset: 0; scroll-snap-align: start; pointer-events: none; }
+/* The pager's edge: an invisible strip down the screen's left edge over the agent's messages, so a drag from it pages back (the fold marks stay above it). */
+.swipe-edge { position: sticky; top: 0; z-index: 2; height: 0; margin-bottom: -14px; }
+.swipe-edge::before { content: ""; position: absolute; top: -12px; left: calc(-1 * var(--transcript-pad-x)); width: 24px; height: 100dvh; }

@@ -15,7 +15,8 @@
  *
  * The keyboard is the shell's `keyboard` event (ShellViewController.report),
  * injected into the bridge as the native shell would send it. The swipe is
- * touch events dispatched in the page every ~8 ms (WebKit has no CDP input).
+ * real touches through CDP every ~8 ms, so Chromium only: the row scrolls
+ * natively (swipe-reply.ts), which page-dispatched touch events can't do.
  *
  * Self-contained (only playwright-core): WebKit by default (run it on a Mac,
  * where Playwright's WebKit runs: the closest harness to the phone's
@@ -129,37 +130,32 @@ const keyboard = (visible: boolean) => p.evaluate((visible) => {
   (window as any).__exoApp.bridge.dispatch([{ type: "keyboard", visible, height: visible ? 336 : 0, duration: 0.35, curve: "cubic-bezier(0.38, 0.7, 0.125, 1)" }]);
 }, visible);
 
-/** A rightward drag on his newest bubble, one touchmove every ~8 ms (a 120 Hz touch panel), let go short of replying. */
+/**
+ * A rightward drag on his newest bubble, out to 50 px and back (short of replying), one touchmove
+ * every ~8 ms. Real touches through CDP, so the row scrolls natively as on the phone (swipe-reply.ts);
+ * Playwright's WebKit has no way to drive native scrolling, so there the swipe is skipped.
+ */
 async function swipeBubble(): Promise<void> {
-  const ok = await p.evaluate(() => new Promise<boolean>((done) => {
+  if (!cdp) return;
+  const at = await p.evaluate(() => {
     const t = document.querySelector(".transcript") as HTMLElement;
-    const rows = [...document.querySelectorAll(".vrows > .row-user[data-key]")] as HTMLElement[];
     const tr = t.getBoundingClientRect();
-    const row = rows.reverse().find((r) => { const b = r.querySelector(".bubble")!.getBoundingClientRect(); return b.top > tr.top + 10 && b.bottom < tr.bottom - 10; });
-    const bubble = row?.querySelector(".bubble") as HTMLElement | undefined;
-    if (!bubble) { done(false); return; }
-    const b = bubble.getBoundingClientRect();
-    const y = b.top + b.height / 2, x0 = b.left + 30;
-    // WebKit on a Mac has no Touch constructor: an Event carrying the fields the app reads.
-    const fire = (type: string, x: number) => {
-      const tp = { identifier: 1, target: bubble, clientX: x, clientY: y, pageX: x, pageY: y, screenX: x, screenY: y };
-      const list = type === "touchend" ? [] : [tp];
-      const e = new Event(type, { bubbles: true, cancelable: true });
-      Object.defineProperties(e, { touches: { value: list }, targetTouches: { value: list }, changedTouches: { value: [tp] } });
-      bubble.dispatchEvent(e);
-    };
-    fire("touchstart", x0);
-    let i = 0;
-    let moved = false;
-    const timer = setInterval(() => {
-      i++;
-      // Out to 50 px (short of the 60 px threshold) and back, smoothly.
-      fire("touchmove", x0 + 50 * Math.sin((Math.PI * i) / 60));
-      if (i === 30) moved = /translate/.test(row!.style.transform);
-      if (i >= 60) { clearInterval(timer); fire("touchend", x0); done(moved); }
-    }, 8);
-  }));
-  if (!ok) throw new Error("the swipe didn't move the row");
+    const rows = [...document.querySelectorAll(".vrows .row-user[data-key]")] as HTMLElement[];
+    const row = rows.reverse().find((r) => { const b = r.querySelector(".bubble")?.getBoundingClientRect(); return !!b && b.top > tr.top + 10 && b.bottom < tr.bottom - 10; });
+    const b = row?.querySelector(".bubble")?.getBoundingClientRect();
+    row?.setAttribute("data-anim", "swipe");
+    return b ? { x: b.left + 30, y: b.top + b.height / 2 } : null;
+  });
+  if (!at) throw new Error("no bubble on screen to swipe");
+  let pulled = 0;
+  await cdp.send("Input.dispatchTouchEvent", { type: "touchStart", touchPoints: [{ x: at.x, y: at.y, id: 1 }] });
+  for (let i = 1; i <= 60; i++) {
+    await cdp.send("Input.dispatchTouchEvent", { type: "touchMove", touchPoints: [{ x: at.x + 50 * Math.sin((Math.PI * i) / 60), y: at.y, id: 1 }] });
+    if (i === 30) pulled = await p.evaluate(() => -(document.querySelector("[data-anim=swipe]") as HTMLElement).scrollLeft);
+    await p.waitForTimeout(8);
+  }
+  await cdp.send("Input.dispatchTouchEvent", { type: "touchEnd", touchPoints: [] });
+  if (pulled <= 0) throw new Error("the swipe didn't move the row");
   await p.waitForTimeout(300);
 }
 
@@ -184,7 +180,7 @@ for (let r = 0; r < runs; r++) {
     await p.waitForTimeout(400);
   }
   await place(true);
-  results.push(await measure("swipe-reply", swipeBubble));
+  if (cdp) results.push(await measure("swipe-reply", swipeBubble));
   await p.waitForTimeout(400);
 }
 await cdp?.send("Emulation.setCPUThrottlingRate", { rate: 1 });

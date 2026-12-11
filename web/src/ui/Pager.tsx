@@ -102,7 +102,7 @@ export function Pager({ children }: { children: [ComponentChildren, ComponentChi
     s.decided = true;
     // Horizontal paging starts: dismiss the keyboard with the system animation.
     if (dx > dy && document.activeElement instanceof HTMLElement && document.activeElement.matches("textarea, input")) {
-      if (!(e.target as HTMLElement).closest(".hscroll, .code-block pre, .table-scroll, .math-display")) {
+      if (!(e.target as HTMLElement).closest(".hscroll, .code-block pre, .table-scroll, .math-display, .swipe-reply .row-user[data-key], .swipe-reply .row-sent[data-key]")) {
         document.activeElement.blur();
         app.bridge.send("keyboard.dismiss");
       }

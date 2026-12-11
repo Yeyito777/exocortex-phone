@@ -255,7 +255,8 @@ if (finish && sock) {
       const row = [...document.querySelectorAll(".vrows > .row-user")].find((r) => (r as HTMLElement).innerText.includes(t.slice(0, 40))) as HTMLElement | undefined;
       const b = row?.querySelector(".bubble") as HTMLElement | null;
       if (!row || !b) return null;
-      const rr = row.getBoundingClientRect(), br = b.getBoundingClientRect();
+      // Against the message column: a reply row's own box runs on to the screen's edge (swipe-reply.ts).
+      const rr = row.parentElement!.getBoundingClientRect(), br = b.getBoundingClientRect();
       return { ratio: br.width / (rr.width + 24), right: Math.abs(rr.right - br.right), align: getComputedStyle(b.querySelector(".bubble-text")!).textAlign };
     }, long);
     console.log(`  long bubble ${JSON.stringify(bubble)}`);
