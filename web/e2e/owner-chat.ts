@@ -341,6 +341,44 @@ if (finish && sock) {
     await shot("finish-groups");
   }
 
+  // His burst to a busy agent (Exocortex f4f3d018): a message he sent before the agent's send shows above
+  // it, live while it waits in the queue and once the turn takes it, though the transcript stores the send first.
+  {
+    await idle();
+    const tag = Date.now().toString(36).slice(-4);
+    await send(`[S-BURST] burst ${tag}`);
+    // During its 4 s tool run: his message waits for the round, after which the agent's send is stored.
+    await p.waitForTimeout(2500);
+    await send(`burst queued ${tag}`);
+    const order = (f: string[]) => {
+      const from = f.findLastIndex((r) => r.includes(`[S-BURST] burst ${tag}`));
+      const his = f.findIndex((r, i) => i > from && r.includes(`burst queued ${tag}`));
+      const agent = f.findIndex((r, i) => i > from && r.includes("On it: the build broke."));
+      return { from, his, agent };
+    };
+    const seen: string[][] = [];
+    for (let i = 0; i < 60; i++) {
+      seen.push(await rows(p));
+      if (!(await p.evaluate((id) => (window as any).__exoApp.isStreaming(id), convId))) break;
+      await p.waitForTimeout(200);
+    }
+    await idle();
+    seen.push(await rows(p));
+    await shot("finish-burst-order");
+    const both = seen.filter((f) => { const o = order(f); return o.his > 0 && o.agent > 0; });
+    const bad = both.find((f) => { const o = order(f); return o.his > o.agent; });
+    if (bad) console.log(`  first bad frame:\n    ${bad.slice(-6).join("\n    ")}`);
+    const stored = await p.evaluate(({ id, t }) => {
+      const m = (window as any).__exoApp.transcripts.peek(id).current.messages as any[];
+      const his = m.findLastIndex((x) => x.kind === "user" && x.text.includes(`burst queued ${t}`));
+      const agent = m.findLastIndex((x) => x.kind === "system" && x.text.includes("On it: the build broke."));
+      return { his, agent, queuedAt: m[his]?.metadata?.queuedAt ?? null, startedAt: m[his]?.metadata?.startedAt ?? null, sentAt: m[agent]?.metadata?.startedAt ?? null };
+    }, { id: convId, t: tag });
+    console.log(`  burst: ${both.length} frames with both; stored ${JSON.stringify(stored)}`);
+    check(stored.queuedAt !== null && stored.agent < stored.his && stored.queuedAt < stored.sentAt, "burst: the daemon stored the agent's send first and stamped when he sent his (queuedAt)");
+    check(both.length > 0 && !bad, "burst: his message shows above the agent's send made after it, queued and once delivered, in every frame");
+  }
+
   // F13: a sent message's row reads apart from what follows it.
   {
     const gap = await p.evaluate(() => {

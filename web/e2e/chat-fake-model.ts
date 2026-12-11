@@ -16,6 +16,8 @@ const IMG = process.env.FAKE_IMG ?? "/tmp/none.png";
 
 type Step =
   | { tool: string; args: Record<string, unknown>; hold?: number; text?: string }
+  /** Several tool calls in one round, run in order (a message he sends during the first waits for the round). */
+  | { tools: { tool: string; args: Record<string, unknown> }[]; hold?: number }
   | { text: string; hold?: number; slow?: boolean }
   | { status: number; body?: string; times?: number }
   | { breakAfter: string };
@@ -60,6 +62,11 @@ const LONG = [
 ].join("\n");
 
 const SCRIPTS: Record<string, Step[]> = {
+  // His burst to a busy agent (Exocortex f4f3d018): he sends during the sleep; the send is stored before his message is taken.
+  "S-BURST": [
+    { tools: [{ tool: "bash", args: { command: "sleep 4; echo checked" } }, { tool: "send_user_message", args: { message: "On it: the build broke." } }], hold: 1 },
+    { text: "Work log: told him.", hold: 1 },
+  ],
   "S-TWO": [
     { tool: "send_user_message", args: { message: "First update: Copa has seats on the 19th." }, hold: 3 },
     { tool: "send_user_message", args: { message: "Second update: holding seat 14A for 20 min." }, hold: 3 },
@@ -200,7 +207,10 @@ Bun.serve({
           controller.error(new Error("fake connection drop"));
           return;
         }
-        if ("tool" in step2) {
+        if ("tools" in step2) {
+          step2.tools.forEach((t, index) => send(chunk({ tool_calls: [{ index, id: `call_${Date.now()}_${index}`, type: "function", function: { name: t.tool, arguments: JSON.stringify(t.args) } }] })));
+          send(`data: ${JSON.stringify({ id: "demo", object: "chat.completion.chunk", choices: [{ index: 0, delta: {}, finish_reason: "tool_calls" }], ...USAGE })}\n\n`);
+        } else if ("tool" in step2) {
           if (step2.text) send(chunk({ content: step2.text }));
           send(chunk({ tool_calls: [{ index: 0, id: `call_${Date.now()}`, type: "function", function: { name: step2.tool, arguments: JSON.stringify(step2.args) } }] }));
           send(`data: ${JSON.stringify({ id: "demo", object: "chat.completion.chunk", choices: [{ index: 0, delta: {}, finish_reason: "tool_calls" }], ...USAGE })}\n\n`);

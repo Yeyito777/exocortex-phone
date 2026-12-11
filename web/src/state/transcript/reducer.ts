@@ -221,14 +221,15 @@ export function reduceTranscript(state: TranscriptState, input: TranscriptInput)
         const existing = state.messages[dup] as UserMsg;
         const newId = !!input.messageId && existing.metadata?.messageId !== input.messageId;
         const newReply = !!input.replyTo && existing.metadata?.replyTo?.id !== input.replyTo.id;
-        if (!existing.optimistic && !input.images?.length && !newId && !newReply) return state;
+        const newQueuedAt = input.queuedAt !== undefined && existing.metadata?.queuedAt !== input.queuedAt;
+        if (!existing.optimistic && !input.images?.length && !newId && !newReply && !newQueuedAt) return state;
         const messages = state.messages.slice();
         const confirmed: UserMsg = { ...existing };
         delete confirmed.optimistic;
         if (input.images?.length) confirmed.images = input.images;
         // His chat message's id (reactions and quotes name it).
-        if ((newId || newReply) && existing.metadata) {
-          confirmed.metadata = { ...existing.metadata, ...(input.messageId ? { messageId: input.messageId } : {}), ...(input.replyTo ? { replyTo: input.replyTo } : {}) };
+        if ((newId || newReply || newQueuedAt) && existing.metadata) {
+          confirmed.metadata = { ...existing.metadata, ...(input.messageId ? { messageId: input.messageId } : {}), ...(input.replyTo ? { replyTo: input.replyTo } : {}), ...(input.queuedAt !== undefined ? { queuedAt: input.queuedAt } : {}) };
         }
         messages[dup] = confirmed;
         return { ...state, messages };
@@ -238,6 +239,8 @@ export function reduceTranscript(state: TranscriptState, input: TranscriptInput)
       const metadata: MessageMetadata = {
         startedAt, endedAt: startedAt, model: s.pending?.metadata.model ?? s.model ?? "", tokens: 0,
         ...(input.queueId ? { queueEntryId: input.queueId } : {}),
+        // When he sent it, where startedAt is when the turn took it (the chat places it by this).
+        ...(input.queuedAt !== undefined ? { queuedAt: input.queuedAt } : {}),
         ...(input.automation ? { automation: input.automation } : {}),
         ...(input.messageId ? { messageId: input.messageId } : {}),
         ...(input.replyTo ? { replyTo: input.replyTo } : {}),

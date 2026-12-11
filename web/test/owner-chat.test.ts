@@ -5,6 +5,7 @@ import { emptyTranscript, type AssistantMsg, type Msg, type SystemMsg, type User
 import { reduceTranscript } from "../src/state/transcript/reducer";
 import { agentMessageFrom, isAgentMessage, notificationLabel, planChat } from "../src/ui/chat/fold";
 import { takesReply } from "../src/state/chat-reply";
+import { chatDisplayOrder, mergeTail, ownerSentAt, splitWaitingSends } from "../src/ui/chat/chat-order";
 import { agentMessageLine, chatMetadataText, chatModelName, isTerminalNotice } from "../src/ui/chat/metadata";
 import { currentView, flagsForView, toggleAllMessages, toggleToolOutput, toggleTurnWork, type ViewFlags } from "../src/state/view";
 
@@ -371,5 +372,71 @@ describe("agents' messages (Exocortex 529a1c6c, docs/delegation-models.md \"Disp
     // Without the header (a pre-contract report) it stays a folded notification.
     expect(agentMessageFrom(report("u:3", "Result: ok"), () => null)).toBeNull();
     expect(notificationLabel(report("u:3", "Result: ok"), own)).toBe("Exo delegation");
+  });
+});
+
+describe("chat order: his queued messages before what the agent sent after them (Exocortex f4f3d018)", () => {
+  const T = 1_800_000_000_000;
+  const typedAt = (key: string, text: string, startedAt: number, queuedAt?: number): UserMsg => ({ kind: "user", key, text, metadata: { startedAt, endedAt: startedAt, model: "m", tokens: 0, ...(queuedAt !== undefined ? { queuedAt, queueEntryId: `q-${key}` } : {}) } as MessageMetadata });
+  const sendAt = (key: string, text: string, startedAt: number): SystemMsg => ({ kind: "system", key, text, color: "muted", metadata: { startedAt, endedAt: startedAt, model: "m", tokens: 0, kind: "sent_message", sent: { route: "chat", id: key } } as unknown as MessageMetadata });
+  const work = (key: string): AssistantMsg => ({ kind: "assistant", key, blocks: [{ type: "text", text: "work" }], metadata: { startedAt: T, endedAt: T, model: "m", tokens: 1 } as MessageMetadata });
+  const done = (key: string): AssistantMsg => ({ ...work(key), metadata: { startedAt: T, endedAt: T, model: "m", tokens: 1, ownerReply: false } as MessageMetadata });
+  /** The Dec 11 case: he queued "like wtf" before the agent's send; the turn took it after. */
+  const burst = (): Msg[] => [typedAt("u:1", "why is it broken", T), work("a:1"), sendAt("s:1", "On it: the build broke.", T + 50_000), work("a:2"), typedAt("u:2", "like wtf that's my job", T + 54_000, T + 43_000), done("a:3")];
+  const shownOrder = (msgs: Msg[]) => {
+    // Quiet work folds away, and a turn's tool work folds behind its reply (as the fold plan does).
+    const hidden = planChat(msgs, false, true).hidden;
+    return chatDisplayOrder(msgs.map((msg) => ({ msg })), (r) => !hidden.has(r.msg.key) && !(r.msg.kind === "assistant" && r.msg.metadata?.ownerReply === undefined)).map((r) => r.msg.key);
+  };
+
+  test("stored agent-first: his message shows first, then the agent's; the stored order is untouched", () => {
+    const msgs = burst();
+    expect(shownOrder(msgs)).toEqual(["u:1", "a:1", "u:2", "s:1", "a:2", "a:3"]);
+    expect(msgs[2]!.key).toBe("s:1");
+  });
+
+  test("a message he sent after the agent's stays below it; one without queuedAt keeps its place", () => {
+    const after = burst();
+    after[4] = typedAt("u:2", "like wtf", T + 54_000, T + 51_000);
+    expect(shownOrder(after).indexOf("s:1")).toBeLessThan(shownOrder(after).indexOf("u:2"));
+    const old = burst();
+    old[4] = typedAt("u:2", "like wtf", T + 54_000);
+    expect(shownOrder(old).indexOf("s:1")).toBeLessThan(shownOrder(old).indexOf("u:2"));
+  });
+
+  test("several queued together keep his order; one sent after the agent's stays below it", () => {
+    const msgs = burst();
+    msgs.splice(5, 0, typedAt("u:3", "second", T + 54_000, T + 45_000), typedAt("u:4", "third, after", T + 54_000, T + 52_000));
+    const order = shownOrder(msgs).filter((k) => ["u:1", "u:2", "u:3", "s:1", "u:4"].includes(k));
+    expect(order).toEqual(["u:1", "u:2", "u:3", "s:1", "u:4"]);
+  });
+
+  test("it never crosses anything the chat shows (a reply to him)", () => {
+    const msgs: Msg[] = [typedAt("u:1", "hi", T), { ...work("a:1"), metadata: { startedAt: T, endedAt: T, model: "m", tokens: 1, ownerReply: true } as MessageMetadata }, sendAt("s:1", "later", T + 50_000), typedAt("u:2", "q", T + 54_000, T + 10_000)];
+    const hidden = planChat(msgs, false, true).hidden;
+    // The reply shows: his message may move above the send only.
+    expect(chatDisplayOrder(msgs.map((msg) => ({ msg })), (r) => !hidden.has(r.msg.key)).map((r) => r.msg.key)).toEqual(["u:1", "a:1", "u:2", "s:1"]);
+  });
+
+  test("his message's time is when he sent it", () => {
+    expect(ownerSentAt(typedAt("u", "x", T + 9, T + 1))).toBe(T + 1);
+    expect(ownerSentAt(typedAt("u", "x", T + 9))).toBe(T + 9);
+  });
+
+  test("live: a send newer than his oldest queued message waits below his bubbles, merged by time", () => {
+    const rows = [typedAt("u:1", "why", T), work("a:1"), sendAt("s:0", "before", T + 5), sendAt("s:1", "after", T + 20), sendAt("s:2", "later", T + 40)].map((msg) => ({ msg }));
+    const split = splitWaitingSends(rows, T + 10);
+    expect(split.rows.map((r) => r.msg.key)).toEqual(["u:1", "a:1", "s:0"]);
+    expect(split.waiting.map((r) => r.msg.key)).toEqual(["s:1", "s:2"]);
+    const tail = mergeTail([{ id: "q1", createdAt: T + 10 }, { id: "q2", createdAt: T + 30 }], split.waiting);
+    expect(tail.map((i) => ("row" in i ? i.row.msg.key : i.queued.id))).toEqual(["q1", "s:1", "q2", "s:2"]);
+    expect(splitWaitingSends(rows, null).waiting).toEqual([]);
+  });
+
+  test("the user_message echo carries queuedAt onto his message", () => {
+    const start: Event = { type: "streaming_started", convId: C, provider: "anthropic", model: "m", startedAt: 100, snapshotKind: "start" } as Event;
+    const echo: Event = { type: "user_message", convId: C, text: "like wtf", queueId: "q1", startedAt: 200, queuedAt: 150 } as Event;
+    const s = [start, echo].reduce(reduceTranscript, emptyTranscript(C));
+    expect((s.messages.at(-1) as UserMsg).metadata?.queuedAt).toBe(150);
   });
 });

@@ -42,6 +42,7 @@ import { takesReply } from "../../state/chat-reply";
 import { chatReactions, chatTurnMetadata, isReaction, isSentMessage, ownerRelay, reactionFor, notificationLabel, ownSubagentIds, planFold, sameFold, sameGutter, sameRun, type GutterEntry, type AssistantFold, type LiveFold, type MergedFold, type OwnSubagent, type RunFold } from "./fold";
 import { isFoldedView } from "../../state/view";
 import { ChatDayRow } from "./sent";
+import { chatDisplayOrder, mergeTail, ownerSentAt, splitWaitingSends } from "./chat-order";
 import { messageGroups, type GroupItem, type GroupPlace, type RowGroup } from "./groups";
 import { textScale } from "../a11y/textsize";
 import "./transcript.css";
@@ -207,7 +208,8 @@ function rowShows(r: Row): boolean {
 /** When a row's message happened, for its day row: a reply's finish, a message's start, a live notice's arrival. */
 function rowTime(m: Msg): number | null {
   if (m.kind === "assistant") return m.metadata?.endedAt ?? m.metadata?.startedAt ?? null;
-  if (m.kind === "user") return m.metadata?.startedAt ?? null;
+  // His message: when he sent it (queued), not when the turn took it (Exocortex f4f3d018).
+  if (m.kind === "user") return ownerSentAt(m);
   if (m.kind === "system") return m.metadata?.startedAt ?? m.at ?? null;
   return null;
 }
@@ -454,25 +456,38 @@ export function Transcript({ store }: { store: TranscriptStore }) {
     ...allFailed.filter((f) => f.convId === store.convId),
     ...allHeld.filter((h) => h.convId === store.convId).map((h): FailedSend & { sending: true } => ({ id: h.id, convId: h.convId, at: h.at, text: h.text, ...(h.images ? { images: h.images } : {}), ...(h.replyTo ? { replyTo: h.replyTo } : {}), reason: h.waitingFor, restored: false, sending: true })),
   ] : []), [chat, allFailed, allHeld, store.convId]);
-  const days = useMemo(() => {
-    const built = buildRows(messages, state.tail, !!pending, folds.byKey, runs, merged, gutter, isOpen, ownSubagent, chatHidden, chat);
-    return chat ? withDayRows(withFailedSends(built, failedHere), Date.now(), state.window.hasOlder) : { rows: built, lastDay: null };
-  }, [state.window.hasOlder, messages, state.tail, !!pending, folds.byKey, runs, merged, gutter, toggled, ownSubagent, chatHidden, chat, today, failedHere]);
-  const rows = days.rows;
   // His plain queued bubbles at the bottom, as the chat shows them (sent, in order).
   const chatQueued = useMemo(() => (chat ? orderQueued(queued.filter(ownerWords)) : []), [chat, queued]);
+  const queuedSinceAt = chatQueued.length ? Math.min(...chatQueued.map((q) => q.createdAt)) : null;
+  const days = useMemo(() => {
+    const built = buildRows(messages, state.tail, !!pending, folds.byKey, runs, merged, gutter, isOpen, ownSubagent, chatHidden, chat);
+    if (!chat) return { rows: built, lastDay: null, waiting: [] as readonly Row[] };
+    // His messages where he sent them (chat-order.ts): moved up past folded work above the agent's later sends;
+    // live, the agent's sends newer than his queued messages wait below their bubbles.
+    const split = splitWaitingSends(chatDisplayOrder(built, rowShows), queuedSinceAt);
+    return { ...withDayRows(withFailedSends([...split.rows], failedHere), Date.now(), state.window.hasOlder), waiting: split.waiting };
+  }, [state.window.hasOlder, messages, state.tail, !!pending, folds.byKey, runs, merged, gutter, toggled, ownSubagent, chatHidden, chat, today, failedHere, queuedSinceAt]);
+  const rows = days.rows;
+  // The bottom of the chat: his queued bubbles and the sends that wait for them, by time.
+  const chatTail = useMemo(() => mergeTail(chatQueued, days.waiting), [chatQueued, days.waiting]);
+  /** The rows the chat shows, the waiting sends last: for what counts as new, replies and swipes. */
+  const shownRows = useMemo(() => (days.waiting.length ? [...rows, ...days.waiting] : rows), [rows, days.waiting]);
   const todayRow = chat && days.lastDay !== today && chatQueued.length > 0;
   // Message groups (Discord's): his bubbles stack, the agent's info line only on a group's last.
   const groups = useMemo(() => {
     if (!chat) return null;
     const items: GroupItem[] = rows.map(groupItem);
     if (todayRow) items.push({ key: "__today", side: "break" });
-    for (const q of chatQueued) items.push(q.automation ? { key: `q:${q.id}`, side: "break" } : { key: `q:${q.id}`, side: "owner", at: q.createdAt, quote: !!q.replyTo });
+    for (const item of chatTail) {
+      if ("row" in item) { items.push(groupItem(item.row)); continue; }
+      const q = item.queued;
+      items.push(q.automation ? { key: `q:${q.id}`, side: "break" } : { key: `q:${q.id}`, side: "owner", at: q.createdAt, quote: !!q.replyTo });
+    }
     return messageGroups(items);
-  }, [chat, rows, chatQueued, todayRow, today]);
+  }, [chat, rows, chatTail, todayRow, today]);
   // Swipe right on a bubble to reply to it (Exocortex docs/owner-chat.md "His replies").
-  const rowsNow = useRef(rows);
-  rowsNow.current = rows;
+  const rowsNow = useRef(shownRows);
+  rowsNow.current = shownRows;
   const swipeable = !!app.sidebar.conversations.value.get(store.convId)?.ownerChat;
   useSwipeReply(scroller, swipeable, (key) => {
     if (key.startsWith("q:") || key.startsWith("f:")) { app.ui.toast("That message isn't sent yet.", "warning"); return; }
@@ -491,11 +506,11 @@ export function Transcript({ store }: { store: TranscriptStore }) {
   const indexByKey = useMemo(() => new Map(rows.map((r, i) => [r.msg.key, i])), [rows]);
   // Messages to him he hasn't been at the bottom for (F2): what was there when it opened counts as seen.
   const seenOwner = useRef<Set<string> | null>(null);
-  seenOwner.current ??= new Set(rows.filter(toOwner).map((r) => ownerIdent(r.msg)));
+  seenOwner.current ??= new Set(shownRows.filter(toOwner).map((r) => ownerIdent(r.msg)));
   const markOwnerSeen = () => {
     const seen = seenOwner.current!;
-    for (let i = rows.length - 1; i >= 0; i--) {
-      const r = rows[i]!;
+    for (let i = shownRows.length - 1; i >= 0; i--) {
+      const r = shownRows[i]!;
       if (!toOwner(r)) continue;
       const id = ownerIdent(r.msg);
       if (seen.has(id)) break;
@@ -504,8 +519,8 @@ export function Transcript({ store }: { store: TranscriptStore }) {
   };
   let unseenOwner = 0;
   if (chat) {
-    for (let i = rows.length - 1; i >= 0; i--) {
-      const r = rows[i]!;
+    for (let i = shownRows.length - 1; i >= 0; i--) {
+      const r = shownRows[i]!;
       if (!toOwner(r)) continue;
       if (seenOwner.current.has(ownerIdent(r.msg))) break;
       unseenOwner += 1;
@@ -634,12 +649,12 @@ export function Transcript({ store }: { store: TranscriptStore }) {
   const placeLandedReply = (): boolean => {
     const sc = scroller.current;
     if (!chat || !sc) return false;
-    const reply = latestChatReply(rows);
+    const reply = latestChatReply(shownRows);
     const id = reply ? ownerIdent(reply.msg) : null;
     const landed = latestReply.current !== undefined && id !== null && id !== latestReply.current;
     latestReply.current = id;
     if (!landed || !positioned.current || !follow.current) return false;
-    const start = replyStart(rows);
+    const start = replyStart(shownRows);
     const el = start ? keyEl(start) : null;
     if (!el || sc.scrollHeight - el.offsetTop <= sc.clientHeight) return false;
     follow.current = false;
@@ -986,6 +1001,7 @@ export function Transcript({ store }: { store: TranscriptStore }) {
   const hasOlder = state.window.hasOlder && state.loaded;
   const loading = store.loading.value;
   const visibleRows = rows.slice(lo, hi);
+  const rowView = (r: Row) => <MessageRow key={r.msg.key} msg={r.msg} store={store} meta={r.meta} fold={r.fold} run={r.run} merged={r.merged} gutter={r.gutter} note={r.note} chat={chat} hidden={r.chatHidden} reaction={r.reaction ?? null} group={groupPlace(groups?.get(r.msg.key))} />;
   // Scrolled up with messages to him below: `↓ 1 new message` at the bottom edge (F2), else the plain jump button.
   const newCue = chat && jump && unseenOwner > 0 ? `↓ ${unseenOwner} new message${unseenOwner === 1 ? "" : "s"}` : null;
   return (
@@ -1012,11 +1028,12 @@ export function Transcript({ store }: { store: TranscriptStore }) {
           </div>
           <div class="vrows" ref={vrows}>
             {/* One keyed list: the live tail keeps its element when it completes into a history row. */}
-            {visibleRows.map((r) => <MessageRow key={r.msg.key} msg={r.msg} store={store} meta={r.meta} fold={r.fold} run={r.run} merged={r.merged} gutter={r.gutter} note={r.note} chat={chat} hidden={r.chatHidden} reaction={r.reaction ?? null} group={groupPlace(groups?.get(r.msg.key))} />)
+            {visibleRows.map(rowView)
               // The chat shows his messages sent while a turn runs as delivered, above the turn's working row.
               // His messages sent today after a day that ended the chat get today's day row (F3).
               .concat(atEnd && todayRow ? [<ChatDayRow key="__today" rowKey="__today" label={chatDayLabel(Date.now())} />] : [])
-              .concat(atEnd && chat ? chatQueued.map((q) => <QueuedRow key={`q:${q.id}`} q={q} delivered group={groupPlace(groups?.get(`q:${q.id}`))} />) : [])
+              // The agent's sends made after his queued messages wait below them, by time (chat-order.ts).
+              .concat(atEnd && chat ? chatTail.map((item) => ("row" in item ? rowView(item.row) : <QueuedRow key={`q:${item.queued.id}`} q={item.queued} delivered group={groupPlace(groups?.get(`q:${item.queued.id}`))} />)) : [])
               .concat(atEnd && showPending ? [<MessageRow key={pending!.key} msg={pendingAsMsg(pending!)} store={store} meta={pendingMeta} live fold={liveFold} chat={chat} />] : [])}
             {atEnd && !chat && orderQueued(collapse ? queued.filter((q) => ownQueued(q, ownSubagent)) : queued).map((q) => <QueuedRow key={`q:${q.id}`} q={q} />)}
           </div>
