@@ -15,7 +15,8 @@ import { useLocalDay, useSecondTick } from "../time";
 import { ImageStrip } from "./blocks";
 import { Markdown } from "./Markdown";
 import { openMessageActions } from "./message-actions";
-import { chatMetadataText, formatClock, sentMessageLine, sentWorkStartedAt } from "./metadata";
+import { groupClass, type RowGroup } from "./groups";
+import { chatClock, chatMetadataText, sentMessageLine, sentWorkStartedAt } from "./metadata";
 import { ownerWaitingSince } from "./fold";
 
 /**
@@ -23,7 +24,7 @@ import { ownerWaitingSince } from "./fold";
  * with it, and one dim row. In the chat view `Opus-5.5 | 2m 5s | 8:29am |
  * phone` (no ↗, Exocortex ac93a9cb), elsewhere `↗ 3:41pm · phone`. Every view shows it.
  */
-export function SentRow({ msg, store, chat }: { msg: SystemMsg; store: TranscriptStore; chat: boolean }) {
+export function SentRow({ msg, store, chat, group = null }: { msg: SystemMsg; store: TranscriptStore; chat: boolean; group?: RowGroup }) {
   const app = useApp();
   useLocalDay();
   const images = msg.metadata?.sent?.images ?? [];
@@ -34,13 +35,14 @@ export function SentRow({ msg, store, chat }: { msg: SystemMsg; store: Transcrip
     ? chatMetadataText(meta, { now: Date.now(), sent: { route: meta.sent?.route, pushFailed: meta.sent?.pushFailed, workStartedAt: workStart(store, msg) } })
     : sentMessageLine(meta, Date.now());
   return (
-    <div class="row-assistant row-sent" data-key={msg.key}>
+    <div class={`row-assistant row-sent${groupClass(group)}`} data-key={msg.key}>
       {meta?.sent?.replyTo && <QuoteRow quote={meta.sent.replyTo} agent={agentName} />}
       <div class="blk-text selectable"><Markdown text={msg.text} /></div>
       {images.length > 0 && <ImageStrip images={images} convId={store.convId} />}
-      <button class="meta-line sent-line" aria-label={`Sent to you${meta?.sent?.route === "phone" ? ", also to your phone" : meta?.sent?.pushFailed ? ", the push to your phone failed" : ""}. ${line.replace(/^↗ /, "")}`} aria-description="Double tap for message actions" onClick={() => openMessageActions(msg, ctx)}>
+      {/* In a message group only the last keeps its info line. */}
+      {!(chat && (group === "first" || group === "mid")) && <button class="meta-line sent-line" aria-label={`Sent to you${meta?.sent?.route === "phone" ? ", also to your phone" : meta?.sent?.pushFailed ? ", the push to your phone failed" : ""}. ${line.replace(/^↗ /, "")}`} aria-description="Double tap for message actions" onClick={() => openMessageActions(msg, ctx)}>
         <span class="meta-rest">{line}</span>
-      </button>
+      </button>}
     </div>
   );
 }
@@ -112,6 +114,15 @@ export function ChatWorkingRow({ startedAt, retrying = false }: { startedAt: num
   );
 }
 
+/** The chat view's day divider (Discord's): a thin dim rule with the full date centred in it. */
+export function ChatDayRow({ rowKey, label }: { rowKey: string; label: string }) {
+  return (
+    <div data-key={rowKey} class="chat-day" role="separator" aria-label={label}>
+      <span class="chat-day-label">{label}</span>
+    </div>
+  );
+}
+
 /**
  * An error or stop ending a turn, in the chat view (F14): a centred dim system
  * row with its clock, `✗ DeepSeek API error (500): … | 6:52am`, red only on
@@ -121,7 +132,7 @@ export function ChatNoticeRow({ msg, at }: { msg: SystemMsg; at: number | null }
   useLocalDay();
   const body = msg.text.replace(/^✗\s*/, "");
   const interrupted = body === "Interrupted";
-  const clock = formatClock(at);
+  const clock = chatClock(at, Date.now());
   const text = `${body}${clock ? ` | ${clock}` : ""}`;
   return (
     <div class={`chat-notice${interrupted ? " interrupted" : ""}`} data-key={msg.key} role="note" aria-label={interrupted ? `Interrupted${clock ? `, ${clock}` : ""}` : `Couldn't reply: ${text.replace(/ \| /g, ", ")}`}>

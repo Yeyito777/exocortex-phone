@@ -128,7 +128,7 @@ export function formatFinishTime(endedAt: number | null | undefined, now: number
   return `${MONTHS[then.month - 1]} ${then.day}${year} ${time}`;
 }
 
-/** A 12-hour clock with no day (`9:12pm`): the chat view's day rows carry the day (F3). */
+/** A 12-hour clock with no day (`9:12pm`). */
 export function formatClock(ms: number | null | undefined, timeZone?: string): string | null {
   if (typeof ms !== "number" || !Number.isFinite(ms)) return null;
   const then = clockParts(ms, timeZone);
@@ -136,21 +136,31 @@ export function formatClock(ms: number | null | undefined, timeZone?: string): s
 }
 
 const WEEKDAYS = ["Sunday", "Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday"];
+const FULL_MONTHS = ["January", "February", "March", "April", "May", "June", "July", "August", "September", "October", "November", "December"];
 
 /**
- * The chat view's day row (messaging apps' date header): `Today`, `Yesterday`,
- * the weekday within the week (`Tuesday`), else `Dec 8`, `Dec 8 2025` in
- * another year.
+ * The chat view's info-line clock with its day: `9:14am` today,
+ * `Yesterday 3:03pm`, the weekday 2-6 days ago (`Tuesday 2:10pm`), else
+ * `Dec 8 2:10pm`, `Dec 8 2025 2:10pm` in another year. Measured against `now`,
+ * so it rolls over at midnight.
  */
-export function chatDayLabel(ms: number, now: number, timeZone?: string): string {
-  const then = clockParts(ms, timeZone);
+export function chatClock(ms: number | null | undefined, now: number, timeZone?: string): string | null {
+  const time = formatClock(ms, timeZone);
+  if (time === null) return null;
+  const then = clockParts(ms!, timeZone);
   const current = clockParts(now, timeZone);
   const dayDiff = Math.round((Date.UTC(current.year, current.month - 1, current.day)
     - Date.UTC(then.year, then.month - 1, then.day)) / 86_400_000);
-  if (dayDiff === 0) return "Today";
-  if (dayDiff === 1) return "Yesterday";
-  if (dayDiff > 1 && dayDiff < 7) return WEEKDAYS[new Date(Date.UTC(then.year, then.month - 1, then.day)).getUTCDay()]!;
-  return `${MONTHS[then.month - 1]} ${then.day}${then.year === current.year ? "" : ` ${then.year}`}`;
+  if (dayDiff === 0) return time;
+  if (dayDiff === 1) return `Yesterday ${time}`;
+  if (dayDiff > 1 && dayDiff < 7) return `${WEEKDAYS[new Date(Date.UTC(then.year, then.month - 1, then.day)).getUTCDay()]} ${time}`;
+  return `${MONTHS[then.month - 1]} ${then.day}${then.year === current.year ? "" : ` ${then.year}`} ${time}`;
+}
+
+/** The chat view's day divider (Discord's): always the full date, `December 10, 2026`. */
+export function chatDayLabel(ms: number, timeZone?: string): string {
+  const then = clockParts(ms, timeZone);
+  return `${FULL_MONTHS[then.month - 1]} ${then.day}, ${then.year}`;
 }
 
 export interface MetadataParts {
@@ -220,7 +230,7 @@ export function chatModelName(model: string): string {
  * working from its turn's start (`workStartedAt`, left out when unknown) to the
  * send. One whose push to his phone failed while he was away ends
  * `| phone failed` (F21, `sent.pushFailed`). No throughput or token counts; the
- * clock has no day, the day rows above carry it (F3).
+ * clock names its day unless it is today (chatClock).
  */
 export function chatMetadataText(meta: MessageMetadata, opts: { now: number; active?: boolean; timeZone?: string; sent?: { route?: string; pushFailed?: boolean; workStartedAt: number | null } }): string {
   const parts = [chatModelName(meta.model)];
@@ -228,7 +238,7 @@ export function chatMetadataText(meta: MessageMetadata, opts: { now: number; act
     const sentAt = meta.startedAt;
     const from = opts.sent.workStartedAt;
     if (from != null && from <= sentAt) parts.push(formatDuration(sentAt - from));
-    const time = formatClock(sentAt, opts.timeZone);
+    const time = chatClock(sentAt, opts.now, opts.timeZone);
     if (time) parts.push(time);
     if (opts.sent.route === "phone") parts.push("phone");
     else if (opts.sent.pushFailed) parts.push("phone failed");
@@ -237,7 +247,7 @@ export function chatMetadataText(meta: MessageMetadata, opts: { now: number; act
   }
   const end = opts.active ? opts.now : meta.endedAt ?? opts.now;
   parts.push(formatDuration(Math.max(0, end - meta.startedAt)));
-  const time = opts.active ? null : formatClock(meta.endedAt, opts.timeZone);
+  const time = opts.active ? null : chatClock(meta.endedAt, opts.now, opts.timeZone);
   if (time) parts.push(time);
   return parts.join(" | ");
 }

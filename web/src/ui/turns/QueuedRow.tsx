@@ -3,6 +3,7 @@
  * composer, Move earlier/later, Copy, Remove. Optimistic entries show a
  * spinner; a removal stays visible ("Removing…") until acknowledged.
  */
+import { groupClass, type RowGroup } from "../chat/groups";
 import { ownerRelayedText, type QueuedMessageInfo } from "../../daemon/types";
 import { AUTOMATION_LABELS, notificationBubble } from "../chat/fold";
 import { splitEnvelopes } from "../../state/attachments";
@@ -55,7 +56,7 @@ export function openQueuedActions(app: App, q: QueuedMessageInfo): void {
  * sent (Exocortex owner chat): a plain bubble, no timing, no spinner. A tap
  * still offers the queue's actions until the daemon delivers it.
  */
-export function QueuedRow({ q, delivered = false }: { q: QueuedMessageInfo; delivered?: boolean }) {
+export function QueuedRow({ q, delivered = false, group = null }: { q: QueuedMessageInfo; delivered?: boolean; group?: RowGroup }) {
   const app = useApp();
   const optimistic = app.queueOps.isOptimistic(q.id);
   const removing = app.queueOps.removing.value.has(q.id);
@@ -73,7 +74,7 @@ export function QueuedRow({ q, delivered = false }: { q: QueuedMessageInfo; deli
     const quote = q.replyTo ? app.queuedReplies.get(q.id) ?? quoteFor(app.transcripts.peek(q.convId)?.current.messages ?? [], q.replyTo) : null;
     const agent = app.sidebar.conversations.value.get(q.convId)?.title?.split("\n")[0] || "agent";
     return (
-      <div class={`row-user delivered${removing ? " removing" : ""}`} data-key={`q:${q.id}`}>
+      <div class={`row-user delivered${removing ? " removing" : ""}${groupClass(group)}`} data-key={`q:${q.id}`}>
         {quote && <QuoteRow quote={quote} agent={agent} mine />}
         <button class="queued-hit" aria-label="Your message" onClick={() => openQueuedActions(app, q)} onContextMenu={onLong}>
           <div class="bubble">

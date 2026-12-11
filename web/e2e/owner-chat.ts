@@ -76,7 +76,8 @@ await setView("chat");
   // Footer rows read like the TUI's: "Opus-5.5 | 11s | 10:32am", "↗ Opus-5.5 | 1m 26s | yesterday 8:01pm | phone".
   const lines = await p.evaluate(() => [...document.querySelectorAll(".chat-meta, .sent-line")].map((e) => (e as HTMLElement).innerText.trim()));
   // The clock has no day: the day rows carry it (F3).
-  const tui = /^(↗ )?[A-Z][\w .-]* \| (\d+[wdhms] ?)+ \| \d{1,2}:\d\d(am|pm)( \| (phone|phone failed))?$/;
+  // The clock names its day unless it's today: `Yesterday 3:03pm`, `Tuesday 2:10pm`, `Dec 8 2:10pm`, `Dec 8 2025 2:10pm`.
+  const tui = /^(↗ )?[A-Z][\w .-]* \| (\d+[wdhms] ?)+ \| ((Yesterday|Monday|Tuesday|Wednesday|Thursday|Friday|Saturday|Sunday|[A-Z][a-z]{2} \d{1,2}( \d{4})?) )?\d{1,2}:\d\d(am|pm)( \| (phone|phone failed))?$/;
   console.log(`--- chat footers\n${lines.join("\n")}`);
   check(lines.length > 0 && lines.every((l) => tui.test(l)), "chat footers: the TUI's text exactly (case, separators, am/pm)");
   // Names as the messages view writes them (Opus-5.5, GPT-6-Astra), never with the hyphen turned into a space.
@@ -194,11 +195,18 @@ if (finish && sock) {
     // Up through the history (older pages page in), collecting every row seen on the way.
     const all: string[] = [];
     const snaps: string[][] = [];
+    let rule = null as { ratio: number; line: string } | null;
     const look = async () => {
+      rule ??= await p.evaluate(() => {
+        const d = document.querySelector(".chat-day") as HTMLElement | null;
+        const t = document.querySelector(".transcript") as HTMLElement;
+        return d ? { ratio: d.getBoundingClientRect().width / t.clientWidth, line: getComputedStyle(d, "::before").height } : null;
+      });
       const snap = await rows(p);
       snaps.push(snap);
       for (const r of snap) if (!all.includes(r)) all.push(r);
     };
+    const todayLabel = new Date().toLocaleDateString("en-US", { month: "long", day: "numeric", year: "numeric" });
     // The demo conversation grows with every run (one day can hold 800+ messages): page to the
     // beginning first, then walk down two screens at a time through the oldest days.
     for (let i = 0; i < 120; i++) {
@@ -211,7 +219,7 @@ if (finish && sock) {
       await p.evaluate(() => { const e = document.querySelector(".transcript") as HTMLElement; e.scrollTop += e.clientHeight * 2; });
       await p.waitForTimeout(250);
       await look();
-      if (all.some((r) => r === "chat-day: Today")) break;
+      if (all.some((r) => r === `chat-day: ${todayLabel}`)) break;
     }
     await shot("finish-days");
     await p.evaluate(() => { const e = document.querySelector(".transcript") as HTMLElement; e.scrollTop = e.scrollHeight; });
@@ -219,17 +227,21 @@ if (finish && sock) {
     const days = [...new Set(all.filter((r) => r.startsWith("chat-day: ")).map((r) => r.slice(10)))];
     console.log(`  day rows: ${days.join(" / ")}`);
     if (!days.length) console.log(`  first window:\n    ${(snaps[0] ?? []).slice(0, 6).join("\n    ")}\n  view: ${await app<string>("return app.viewOf(app.ui.openConvId.value);")}`);
-    const label = /^(Today|Yesterday|Monday|Tuesday|Wednesday|Thursday|Friday|Saturday|Sunday|[A-Z][a-z]{2} \d{1,2}( \d{4})?)$/;
-    check(days.length >= 2 && days.every((d) => label.test(d)), "F3: day rows Today/Yesterday/weekday/Dec 8 for each day shown");
+    const label = /^(January|February|March|April|May|June|July|August|September|October|November|December) \d{1,2}, \d{4}$/;
+    check(days.length >= 2 && days.every((d) => label.test(d)), "F3: Discord's dividers read the full date (`December 10, 2026`), never Today");
+    console.log(`  divider ${JSON.stringify(rule)}`);
+    check(rule !== null && rule.ratio > 0.8 && rule.line === "1px", "F3: the divider is a thin rule across the chat with the date in it");
+    // The info line names the day: earlier days' rows carry `Yesterday 8:01pm` / a weekday / `Dec 8 …`.
+    const dayClocks = all.filter((r) => /\| (Yesterday|Monday|Tuesday|Wednesday|Thursday|Friday|Saturday|Sunday|[A-Z][a-z]{2} \d{1,2}) \d{1,2}:\d\d(am|pm)/.test(r));
+    console.log(`  info lines with a day: ${dayClocks.length} (${(dayClocks[0] ?? "").slice(-40)})`);
+    check(dayClocks.length > 0 && !all.some((r) => /\| yesterday \d/.test(r)), "info line: an earlier day's clock names its day (`Yesterday 3:03pm`)");
     // In each mounted window, a day row is followed by a shown row (hidden quiet work has no height and isn't listed).
     const lone = snaps.find((f) => f.some((r, i) => r.startsWith("chat-day") && (f[i + 1] === undefined || f[i + 1]!.startsWith("chat-day"))));
     if (lone) console.log(`  lone day row in:\n    ${lone.slice(0, 8).join("\n    ")}`);
     check(!lone, "F3: no day row without a message under it");
-    const clocks = await p.evaluate(() => [...document.querySelectorAll(".chat-meta, .sent-line")].map((e) => (e as HTMLElement).innerText));
-    check(clocks.length > 0 && !clocks.some((l) => /yesterday|[A-Z][a-z]{2} \d+ \d/.test(l)), "F3: metadata clocks drop the day");
   }
 
-  // F1 + F12: scrolled up, a send goes to the bottom; his long message is a capped bubble, text left-aligned.
+  // F1 + F12: scrolled up, a send goes to the bottom; his long message is a capped bubble, text flush right.
   {
     await scrollUp();
     const before = await pos();
@@ -248,7 +260,7 @@ if (finish && sock) {
     }, long);
     console.log(`  long bubble ${JSON.stringify(bubble)}`);
     await shot("finish-long-bubble");
-    check(!!bubble && bubble.ratio <= 0.76 && bubble.right < 2 && bubble.align !== "right", "F12: long message: right-anchored bubble capped ~70%, text left-aligned");
+    check(!!bubble && bubble.ratio <= 0.76 && bubble.right < 2 && bubble.align === "right", "F12: long message: right-anchored bubble capped ~70%, text right-aligned (ragged left)");
     await p.waitForTimeout(14000);
   }
 
@@ -269,6 +281,44 @@ if (finish && sock) {
     if (bad) console.log(`  first bad frame:\n    ${bad.slice(-6).join("\n    ")}`);
     check(live.some((f) => f.some((r) => r.includes("First update: Copa")) && f.some((r) => /^row-assistant: Working/.test(r))), "F4: a sent message shows while the turn still works");
     check(live.every(ordered), "F4: sent messages above Working, in time order, in every frame");
+  }
+
+  // Message groups (Discord's): the two sent messages, seconds apart, read as one group with one
+  // info line at its end, close together. Today's info line is a bare clock.
+  {
+    await idle();
+    const g = await p.evaluate(() => {
+      const rows = [...document.querySelectorAll(".vrows > *")] as HTMLElement[];
+      const at = rows.findLastIndex((r) => r.innerText.includes("[S-TWO] book the Copa flight"));
+      const find = (t: string) => rows.slice(at).find((r) => r.innerText.includes(t));
+      const one = find("First update: Copa"), two = find("Second update: holding");
+      if (!one || !two) return null;
+      const info = (r: HTMLElement) => (r.querySelector(".sent-line, .chat-meta") as HTMLElement | null)?.innerText ?? null;
+      return { lines: [info(one), info(two)], classes: [one.className, two.className], gap: two.getBoundingClientRect().top - one.getBoundingClientRect().bottom };
+    });
+    console.log(`  group ${JSON.stringify(g)}`);
+    check(g && g.lines[0] === null && g.lines[1] !== null, "groups: only the group's last message keeps the info line");
+    check(g && g.gap < 14, "groups: the agent's messages in a group sit closer than separate ones");
+    check(g && /\| \d{1,2}:\d\d(am|pm)( \| phone( failed)?)?$/.test(g.lines[1] ?? ""), "info line: today's clock is bare (`9:14am`)");
+    // His two quick messages stack: the second (sent while the first's turn works, shown at once) joins the first
+    // and keeps its place when it is delivered.
+    await send("[S-QSILENT] grouping one");
+    await p.waitForTimeout(500);
+    await send("[S-QSILENT] grouping two");
+    const gapOf = () => p.evaluate(() => {
+      const rows = [...document.querySelectorAll(".vrows > .row-user")] as HTMLElement[];
+      const a = rows.findLast((r) => r.innerText.includes("grouping one")), b = rows.findLast((r) => r.innerText.includes("grouping two"));
+      return a && b ? { gap: Math.round(b.querySelector(".bubble")!.getBoundingClientRect().top - a.querySelector(".bubble")!.getBoundingClientRect().bottom), cont: b.classList.contains("grp-cont") } : null;
+    });
+    const stack: ({ gap: number; cont: boolean } | null)[] = [];
+    for (let i = 0; i < 40; i++) { stack.push(await gapOf()); await p.waitForTimeout(250); }
+    await idle();
+    stack.push(await gapOf());
+    const seen = stack.filter(Boolean) as { gap: number; cont: boolean }[];
+    console.log(`  his stack gaps: ${[...new Set(seen.map((s) => `${s.gap}${s.cont ? "" : "!"}`))].join(", ")}`);
+    check(seen.length > 0 && seen.every((s) => s.cont && s.gap <= 8), "groups: his quick messages stack (tight gap), queued and once delivered");
+    check(seen.length > 0 && new Set(seen.map((s) => s.gap)).size === 1, "groups: nothing jumps when his queued bubble is delivered");
+    await shot("finish-groups");
   }
 
   // F13: a sent message's row reads apart from what follows it.

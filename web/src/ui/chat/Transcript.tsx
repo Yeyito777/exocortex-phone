@@ -23,7 +23,7 @@ import { DEBUG, dlog } from "../../util/debug";
 import { computed, type ReadonlySignal } from "@preact/signals";
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "preact/hooks";
 import { ownerRelayedText, type MessageMetadata, type QueuedMessageInfo } from "../../daemon/types";
-import type { Msg, PendingAI, TranscriptState, UserMsg } from "../../state/transcript/model";
+import type { Msg, PendingAI, SystemMsg, TranscriptState, UserMsg } from "../../state/transcript/model";
 import type { FailedSend } from "../../state/app";
 import type { TranscriptStore } from "../../state/transcripts";
 import { useApp } from "../context";
@@ -39,9 +39,10 @@ import { openFileLink } from "./filelinks";
 import { closeFoldsOnShowAll, disclosureSet, loadDisclosures } from "./expansion";
 import { useSwipeReply } from "./swipe-reply";
 import { takesReply } from "../../state/chat-reply";
-import { chatReactions, chatTurnMetadata, isReaction, isSentMessage, liveTurnAwaitsOwner, reactionFor, notificationLabel, ownSubagentIds, planFold, sameFold, sameGutter, sameRun, type GutterEntry, type AssistantFold, type LiveFold, type MergedFold, type OwnSubagent, type RunFold } from "./fold";
+import { chatReactions, chatTurnMetadata, isReaction, isSentMessage, liveTurnAwaitsOwner, ownerRelay, reactionFor, notificationLabel, ownSubagentIds, planFold, sameFold, sameGutter, sameRun, type GutterEntry, type AssistantFold, type LiveFold, type MergedFold, type OwnSubagent, type RunFold } from "./fold";
 import { isFoldedView } from "../../state/view";
-import { ChatSleepRow, chatSleep } from "./sent";
+import { ChatDayRow, ChatSleepRow, chatSleep } from "./sent";
+import { messageGroups, type GroupItem, type GroupPlace, type RowGroup } from "./groups";
 import { textScale } from "../a11y/textsize";
 import "./transcript.css";
 
@@ -212,9 +213,10 @@ function rowTime(m: Msg): number | null {
 }
 
 /**
- * The chat view's day rows (F3): one before the first shown message of each
- * local day (a day of only quiet work gets none), `Today`/`Yesterday`/weekday/
- * `Dec 8`. Returns the rows with them in, and the day of the last shown one.
+ * The chat view's day dividers (F3, Discord's): one before the first shown
+ * message of each local day (a day of only quiet work gets none), the full
+ * date (`December 10, 2026`). Returns the rows with them in, and the day of
+ * the last shown one.
  */
 /**
  * `startUnknown`: older pages are still to come, so where the oldest loaded
@@ -233,7 +235,7 @@ function withDayRows(rows: readonly Row[], now: number, startUnknown = false): {
         const skip = first && startUnknown;
         day = key;
         first = false;
-        if (!skip) out.push({ msg: { kind: "system", key: `day:${key}`, text: chatDayLabel(t, now), day: true }, meta: null, fold: null, folded: false, run: null, merged: null, gutter: null, note: null, chatHidden: false });
+        if (!skip) out.push({ msg: { kind: "system", key: `day:${key}`, text: chatDayLabel(t), day: true }, meta: null, fold: null, folded: false, run: null, merged: null, gutter: null, note: null, chatHidden: false });
       }
     }
     out.push(r);
@@ -259,6 +261,30 @@ function withFailedSends(rows: Row[], failed: readonly (FailedSend & { sending?:
     out.splice(at, 0, { msg, meta: null, fold: null, folded: false, run: null, merged: null, gutter: null, note: null, chatHidden: false });
   }
   return out;
+}
+
+/** A row's part in the chat's message groups (groups.ts): his plain bubbles and the agent's replies and sent messages join; other shown rows end a group. */
+function groupItem(r: Row): GroupItem {
+  const key = r.msg.key;
+  const m = r.msg;
+  // His relayed Discord/WhatsApp message ends a group even where the chat folds it away: the agent's
+  // messages before and after it answer different things (TUI, his Dec 10 'OK' between two sends).
+  if (m.kind === "user" && !m.failed && ownerRelay(m)) return { key, side: "break" };
+  if (!rowShows(r)) return { key, side: "skip" };
+  if (m.kind === "user") {
+    // A bubble with a status or provenance line under it (a relay, a failed or held send) stands alone.
+    const plain = !m.failed && !m.metadata?.system && !r.note && !m.automation && !ownerRelay(m);
+    return plain ? { key, side: "owner", at: rowTime(m), quote: !!m.metadata?.replyTo } : { key, side: "break" };
+  }
+  if (isSentMessage(m)) return { key, side: "agent", at: rowTime(m), quote: !!(m as SystemMsg).metadata?.sent?.replyTo };
+  if (m.kind === "assistant" && !r.fold?.summary) return { key, side: "agent", at: rowTime(m), quote: false };
+  return { key, side: "break" };
+}
+
+/** Where a row sits in its group, as one value for the memoised row. */
+function groupPlace(g: GroupPlace | undefined): RowGroup {
+  if (!g || (g.first && g.last)) return null;
+  return g.first ? "first" : g.last ? "last" : "mid";
 }
 
 /** A message to him (a reply, a sent message, an error), for the new-message cue (F2). */
@@ -433,6 +459,17 @@ export function Transcript({ store }: { store: TranscriptStore }) {
     return chat ? withDayRows(withFailedSends(built, failedHere), Date.now(), state.window.hasOlder) : { rows: built, lastDay: null };
   }, [state.window.hasOlder, messages, state.tail, !!pending, folds.byKey, runs, merged, gutter, toggled, ownSubagent, chatHidden, chat, today, failedHere]);
   const rows = days.rows;
+  // His plain queued bubbles at the bottom, as the chat shows them (sent, in order).
+  const chatQueued = useMemo(() => (chat ? orderQueued(queued.filter(ownerWords)) : []), [chat, queued]);
+  const todayRow = chat && days.lastDay !== today && chatQueued.length > 0;
+  // Message groups (Discord's): his bubbles stack, the agent's info line only on a group's last.
+  const groups = useMemo(() => {
+    if (!chat) return null;
+    const items: GroupItem[] = rows.map(groupItem);
+    if (todayRow) items.push({ key: "__today", side: "break" });
+    for (const q of chatQueued) items.push(q.automation ? { key: `q:${q.id}`, side: "break" } : { key: `q:${q.id}`, side: "owner", at: q.createdAt, quote: !!q.replyTo });
+    return messageGroups(items);
+  }, [chat, rows, chatQueued, todayRow, today]);
   // Swipe right on a bubble to reply to it (Exocortex docs/owner-chat.md "His replies").
   const rowsNow = useRef(rows);
   rowsNow.current = rows;
@@ -969,11 +1006,11 @@ export function Transcript({ store }: { store: TranscriptStore }) {
           </div>
           <div class="vrows" ref={vrows}>
             {/* One keyed list: the live tail keeps its element when it completes into a history row. */}
-            {visibleRows.map((r) => <MessageRow key={r.msg.key} msg={r.msg} store={store} meta={r.meta} fold={r.fold} run={r.run} merged={r.merged} gutter={r.gutter} note={r.note} chat={chat} hidden={r.chatHidden} reaction={r.reaction ?? null} />)
+            {visibleRows.map((r) => <MessageRow key={r.msg.key} msg={r.msg} store={store} meta={r.meta} fold={r.fold} run={r.run} merged={r.merged} gutter={r.gutter} note={r.note} chat={chat} hidden={r.chatHidden} reaction={r.reaction ?? null} group={groupPlace(groups?.get(r.msg.key))} />)
               // The chat shows his messages sent while a turn runs as delivered, above the turn's working row.
               // His messages sent today after a day that ended the chat get today's day row (F3).
-              .concat(atEnd && chat && days.lastDay !== today && queued.some(ownerWords) ? [<div key="__today" data-key="__today" class="chat-day" role="separator">Today</div>] : [])
-              .concat(atEnd && chat ? orderQueued(queued.filter(ownerWords)).map((q) => <QueuedRow key={`q:${q.id}`} q={q} delivered />) : [])
+              .concat(atEnd && todayRow ? [<ChatDayRow key="__today" rowKey="__today" label={chatDayLabel(Date.now())} />] : [])
+              .concat(atEnd && chat ? chatQueued.map((q) => <QueuedRow key={`q:${q.id}`} q={q} delivered group={groupPlace(groups?.get(`q:${q.id}`))} />) : [])
               .concat(suspended ? [<ChatSleepRow key="__sleep" rowKey="__sleep" sleep={suspended} />] : [])
               .concat(atEnd && showPending ? [<MessageRow key={pending!.key} msg={pendingAsMsg(pending!)} store={store} meta={pendingMeta} live fold={folds.live} chat={chat} />] : [])}
             {atEnd && !chat && orderQueued(collapse ? queued.filter((q) => ownQueued(q, ownSubagent)) : queued).map((q) => <QueuedRow key={`q:${q.id}`} q={q} />)}

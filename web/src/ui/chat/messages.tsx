@@ -25,7 +25,8 @@ import { useLocalDay, useSecondTick } from "../time";
 import { AUTOMATION_LABELS, notificationBubble, notificationLabel, notificationPreview, ownerRelay, userBubble, type AssistantFold, type GutterEntry, type MergedFold, type LiveFold, type RunFold, type UserBubble } from "./fold";
 import { userMessageActions } from "../turns/RewindSheet";
 import { chatTurnMetadata, isSentMessage } from "./fold";
-import { ChatMetaLine, ChatNoticeRow, ChatSleepRow, ChatWorkingRow, chatSleep, FailedSendRow, QuoteRow, SentRow, useAgentName } from "./sent";
+import { groupClass, type RowGroup } from "./groups";
+import { ChatDayRow, ChatMetaLine, ChatNoticeRow, ChatSleepRow, ChatWorkingRow, chatSleep, FailedSendRow, QuoteRow, SentRow, useAgentName } from "./sent";
 import { isTerminalNotice } from "./metadata";
 
 /** Assistant messages show at most this many blocks before "Open all N blocks" (PAR-134). */
@@ -68,19 +69,19 @@ registerMessageAction({
  * conversation's own subagents), when the transcript worked it out; else it is
  * read from the message alone.
  */
-export const MessageRow = memo(function MessageRow({ msg, store, meta, live, fold, run, merged, gutter, note, chat = false, hidden = false, reaction = null }: { msg: Msg; store: TranscriptStore; meta: MessageMetadata | null; live?: boolean; fold?: AssistantFold | LiveFold | null; run?: RunFold | null; merged?: MergedFold | null; gutter?: GutterEntry | null; note?: string | null; chat?: boolean; hidden?: boolean; reaction?: string | null }) {
+export const MessageRow = memo(function MessageRow({ msg, store, meta, live, fold, run, merged, gutter, note, chat = false, hidden = false, reaction = null, group = null }: { msg: Msg; store: TranscriptStore; meta: MessageMetadata | null; live?: boolean; fold?: AssistantFold | LiveFold | null; run?: RunFold | null; merged?: MergedFold | null; gutter?: GutterEntry | null; note?: string | null; chat?: boolean; hidden?: boolean; reaction?: string | null; group?: RowGroup }) {
   // The chat view (owner chat): quiet work leaves no row at all.
   if (hidden) return <div data-key={msg.key} class="row-hidden" />;
   // A refused chat send, where he sent it (F8).
   if (msg.kind === "user" && msg.failed) return <FailedSendRow failed={{ ...msg.failed, at: msg.metadata?.startedAt ?? 0, text: msg.text, ...(msg.images ? { images: msg.images } : {}), ...(msg.metadata?.replyTo ? { replyTo: msg.metadata.replyTo } : {}) }} sending={msg.failed.sending === true} />;
   // The chat view's day row (F3).
-  if (msg.kind === "system" && msg.day) return <div data-key={msg.key} class="chat-day" role="separator">{msg.text}</div>;
+  if (msg.kind === "system" && msg.day) return <ChatDayRow rowKey={msg.key} label={msg.text} />;
   // A message the agent sent the owner shows in every view, folded or not.
-  if (isSentMessage(msg)) return <SentRow msg={msg as SystemMsg} store={store} chat={chat} />;
+  if (isSentMessage(msg)) return <SentRow msg={msg as SystemMsg} store={store} chat={chat} group={group} />;
   // Gutter style (PAR-407): folded work and notifications leave no row, only a thin mark at the left edge.
   if (gutter && !gutter.open && gutter.role === "hidden") return <div data-key={msg.key} class="row-hidden" />;
   if (gutter && !gutter.open && gutter.role === "line") return <div data-key={msg.key} data-fold={gutter.group} class="gutter-line">{gutter.mark && <GutterMark gutter={gutter} store={store} />}</div>;
-  const row = messageRow(msg, store, meta, live, fold, run, merged, note, chat, reaction);
+  const row = messageRow(msg, store, meta, live, fold, run, merged, note, chat, reaction, group);
   return gutter?.mark ? <div data-key={msg.key} data-fold={gutter.group} class="gutter-host">{row}<GutterMark gutter={gutter} store={store} /></div> : row;
 });
 
@@ -126,7 +127,7 @@ function toggleFold(e: Event, app: App, store: TranscriptStore, key: string): vo
   });
 }
 
-function messageRow(msg: Msg, store: TranscriptStore, meta: MessageMetadata | null, live: boolean | undefined, fold: AssistantFold | LiveFold | null | undefined, run: RunFold | null | undefined, merged: MergedFold | null | undefined, note: string | null | undefined, chat: boolean, reaction: string | null) {
+function messageRow(msg: Msg, store: TranscriptStore, meta: MessageMetadata | null, live: boolean | undefined, fold: AssistantFold | LiveFold | null | undefined, run: RunFold | null | undefined, merged: MergedFold | null | undefined, note: string | null | undefined, chat: boolean, reaction: string | null, group: RowGroup) {
   // A closed run of background turns: one row on its first message, the rest hidden.
   if (run && !run.open) return run.header === null ? <div data-key={msg.key} class="row-hidden" /> : <RunRow run={run} store={store} rowKey={msg.key} />;
   // A notification folded into its turn's work row shows only while that turn is open.
@@ -135,10 +136,10 @@ function messageRow(msg: Msg, store: TranscriptStore, meta: MessageMetadata | nu
     case "user": {
       if (msg.metadata?.system) return <SystemRow msg={{ kind: "system", key: msg.key, text: msg.text }} store={store} />;
       const label = note !== undefined ? note : notificationLabel(msg);
-      return label ? <NotificationRow msg={msg} store={store} label={label} run={run ?? null} {...(merged ? { merged } : {})} /> : <UserRow msg={msg} store={store} reaction={reaction} />;
+      return label ? <NotificationRow msg={msg} store={store} label={label} run={run ?? null} {...(merged ? { merged } : {})} /> : <UserRow msg={msg} store={store} reaction={reaction} group={group} />;
     }
     case "assistant":
-      return <AssistantRow msg={msg} store={store} meta={meta} fold={fold ?? null} chat={chat} {...(live ? { live } : {})} />;
+      return <AssistantRow msg={msg} store={store} meta={meta} fold={fold ?? null} chat={chat} group={group} {...(live ? { live } : {})} />;
     case "system":
       return chat && isTerminalNotice(msg) ? <ChatNoticeRow msg={msg} at={noticeTime(store, msg)} /> : <SystemRow msg={msg} store={store} />;
     case "instructions":
@@ -199,12 +200,12 @@ function chatWorkingSince(store: TranscriptStore, meta: MessageMetadata | null |
   return chatTurnMetadata(all, all.length, meta).startedAt;
 }
 
-function UserRow({ msg, store, reaction }: { msg: UserMsg; store: TranscriptStore; reaction: string | null }) {
+function UserRow({ msg, store, reaction, group = null }: { msg: UserMsg; store: TranscriptStore; reaction: string | null; group?: RowGroup }) {
   // Only the owner's own words get their bubble; another conversation's prompt is automated, labelled with its sender.
   const bubble = userBubble(msg, useConversationTitle());
   const agent = useAgentName(store.convId);
   return (
-    <div class={`row-user${msg.optimistic ? " optimistic" : ""}${bubble.automated ? " automated" : ""}`} data-key={msg.key}>
+    <div class={`row-user${msg.optimistic ? " optimistic" : ""}${bubble.automated ? " automated" : ""}${groupClass(group)}`} data-key={msg.key}>
       {msg.metadata?.replyTo && <QuoteRow quote={msg.metadata.replyTo} agent={agent} mine />}
       <BubbleBody msg={msg} store={store} bubble={bubble} />
       {/* The agent's reaction (react_to_message): a chip under his bubble at its right edge, never a row of its own. */}
@@ -410,7 +411,7 @@ function displayBlocks(blocks: readonly Block[]): { block: Block; index: number 
  * Assistant message. The live tail renders through this same component (with
  * `live`), so completion updates the row in place instead of remounting it.
  */
-function AssistantRow({ msg, store, meta, fold, live = false, chat = false }: { msg: AssistantMsg; store: TranscriptStore; meta: MessageMetadata | null; fold: AssistantFold | LiveFold | null; live?: boolean; chat?: boolean }) {
+function AssistantRow({ msg, store, meta, fold, live = false, chat = false, group = null }: { msg: AssistantMsg; store: TranscriptStore; meta: MessageMetadata | null; fold: AssistantFold | LiveFold | null; live?: boolean; chat?: boolean; group?: RowGroup }) {
   const app = useApp();
   const { results, calls, images } = collectResults(msg.blocks);
   const hidden = fold?.hidden;
@@ -445,7 +446,7 @@ function AssistantRow({ msg, store, meta, fold, live = false, chat = false }: { 
   // Wholly folded (the live turn's earlier rounds): no row, so no gap where it was.
   if (!live && fold?.hidden && !all.length && !fold.summary && !images.length && (!meta || (fold as AssistantFold).metaHidden)) return <div data-key={msg.key} class="row-hidden" />;
   return (
-    <div class={`row-assistant${live ? " live" : ""}${msg.suspended ? " suspended" : ""}`} data-key={msg.key} data-fold={fold?.summary ? fold.turn : undefined}>
+    <div class={`row-assistant${live ? " live" : ""}${msg.suspended ? " suspended" : ""}${groupClass(group)}`} data-key={msg.key} data-fold={fold?.summary ? fold.turn : undefined}>
       {capped && (
         <button class="md-more" onClick={() => fullText(msg, ctx, (text) => openReader({ title: "Response", text }))}>
           {MAX_BLOCKS_PER_MESSAGE}-block preview · Open all {all.length} blocks
@@ -460,7 +461,8 @@ function AssistantRow({ msg, store, meta, fold, live = false, chat = false }: { 
       {images.length > 0 && <ImageStrip images={images} convId={store.convId} />}
       {s && !fold && !visible && !status && <div class="working shimmer eyebrow">Working</div>}
       {live && <LiveStatus store={store} />}
-      {meta && !(fold as AssistantFold | null)?.metaHidden && (chat && !live
+      {/* In a message group only the last keeps its info line. */}
+      {meta && !(fold as AssistantFold | null)?.metaHidden && !(chat && (group === "first" || group === "mid")) && (chat && !live
         ? <ChatMetaLine meta={meta} onTap={() => openMessageActions(msg, ctx)} />
         : <MetaLine meta={meta} live={live} onTap={() => openMessageActions(msg, ctx)} />)}
     </div>

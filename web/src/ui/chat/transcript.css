@@ -399,15 +399,20 @@
 .row-user.failed-send .automation-label { font-style: normal; color: var(--error); }
 
 /* Chat view (FINISH.md F3, F2, F12, F13, F14, F20) */
-/* His bubble: right-anchored, capped like a messaging app's, text left-aligned inside. */
+/* His bubble: right-anchored, capped like a messaging app's; its text, files and badges flush right (TUI 89f51c68). */
 .transcript.chat .row-user .bubble,
 .transcript.chat .row-user .queued-hit { max-width: 72%; }
-.transcript.chat .row-user .bubble { align-items: flex-start; text-align: left; }
 .transcript.chat .row-user .automation-label { max-width: 72%; }
-/* A day row before each day's first message: centred, dim. */
-.chat-day { align-self: center; padding: 4px 0; font-size: calc(12px * var(--text-scale)); color: var(--muted); text-align: center; }
-/* A sent message reads apart from whatever follows it. */
+/* Discord's day divider before each day's first message: a thin dim rule, the full date centred in it. */
+.chat-day { align-self: stretch; display: flex; align-items: center; gap: 10px; padding: 6px 0; font-size: calc(12px * var(--text-scale)); color: var(--muted); }
+.chat-day::before, .chat-day::after { content: ""; flex: 1; height: 1px; background: var(--border); }
+.chat-day-label { flex: none; }
+/* A sent message reads apart from whatever follows it, unless more of its group follows. */
 .transcript.chat .row-sent { padding-bottom: 10px; }
+.transcript.chat .row-sent.grp-open { padding-bottom: 0; }
+/* Message groups (Discord's): his bubbles stack, the agent's messages sit close with one info line at the end. */
+.transcript.chat .vrows > .row-user.grp-cont { margin-top: -10px; }
+.transcript.chat .vrows > .row-assistant.grp-cont { margin-top: -6px; }
 /* An error ending his turn: a centred dim system row, red only on the ✗; his own stop all dim. */
 .chat-notice { align-self: center; max-width: 88%; text-align: center; font-size: calc(12.5px * var(--text-scale)); color: var(--muted); overflow-wrap: anywhere; }
 .chat-notice-mark { color: var(--error); }

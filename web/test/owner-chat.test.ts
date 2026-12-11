@@ -107,17 +107,50 @@ test("chat rows name the model as the messages view does (TUI 7a8923b3)", () => 
 describe("chat view finish (FINISH.md)", () => {
   const TZ = "America/Toronto";
   const at = (iso: string) => Date.parse(iso);
-  test("F3: day rows read Today / Yesterday / weekday / Dec 8 / Dec 8 2025; clocks drop the day", async () => {
-    const { chatDayLabel, formatClock, chatMetadataText } = await import("../src/ui/chat/metadata");
+  test("F3: Discord's dated divider (full date, never Today); the info line names the day", async () => {
+    const { chatDayLabel, chatClock, formatClock, chatMetadataText } = await import("../src/ui/chat/metadata");
     const now = at("2026-12-10T15:00:00Z"); // Thursday Dec 10, 10:00am Toronto
-    expect(chatDayLabel(at("2026-12-10T13:00:00Z"), now, TZ)).toBe("Today");
-    expect(chatDayLabel(at("2026-12-10T02:00:00Z"), now, TZ)).toBe("Yesterday"); // Dec 9, 9pm Toronto
-    expect(chatDayLabel(at("2026-12-07T15:00:00Z"), now, TZ)).toBe("Monday");
-    expect(chatDayLabel(at("2026-12-03T15:00:00Z"), now, TZ)).toBe("Dec 3");
-    expect(chatDayLabel(at("2025-12-08T15:00:00Z"), now, TZ)).toBe("Dec 8 2025");
+    expect(chatDayLabel(at("2026-12-10T13:00:00Z"), TZ)).toBe("December 10, 2026");
+    expect(chatDayLabel(at("2026-12-10T02:00:00Z"), TZ)).toBe("December 9, 2026"); // 9pm Toronto
+    expect(chatDayLabel(at("2025-12-08T15:00:00Z"), TZ)).toBe("December 8, 2025");
+    expect(chatClock(at("2026-12-10T13:00:00Z"), now, TZ)).toBe("8:00am");
+    expect(chatClock(at("2026-12-10T02:12:00Z"), now, TZ)).toBe("Yesterday 9:12pm");
+    expect(chatClock(at("2026-12-08T19:10:00Z"), now, TZ)).toBe("Tuesday 2:10pm");
+    expect(chatClock(at("2026-12-04T19:10:00Z"), now, TZ)).toBe("Friday 2:10pm"); // 6 days ago
+    expect(chatClock(at("2026-12-03T19:10:00Z"), now, TZ)).toBe("Dec 3 2:10pm"); // 7 days ago
+    expect(chatClock(at("2025-12-08T19:10:00Z"), now, TZ)).toBe("Dec 8 2025 2:10pm");
+    // Rolls over at midnight.
+    expect(chatClock(at("2026-12-10T13:00:00Z"), at("2026-12-11T05:01:00Z"), TZ)).toBe("Yesterday 8:00am");
     expect(formatClock(at("2026-12-10T02:12:00Z"), TZ)).toBe("9:12pm");
     const meta = { startedAt: at("2026-12-10T02:00:00Z"), endedAt: at("2026-12-10T02:12:00Z"), model: "claude-opus-5-5", tokens: 1 } as MessageMetadata;
-    expect(chatMetadataText(meta, { now, timeZone: TZ })).toBe("Opus-5.5 | 12m 0s | 9:12pm");
+    expect(chatMetadataText(meta, { now, timeZone: TZ })).toBe("Opus-5.5 | 12m 0s | Yesterday 9:12pm");
+  });
+  test("message groups (Discord's): same side, <= 7:00 apart, same day; quotes start one; status rows and dividers end one", async () => {
+    const { messageGroups } = await import("../src/ui/chat/groups");
+    const t0 = at("2026-12-10T15:00:00Z"); // 10:00am Toronto
+    const min = 60_000;
+    const o = (key: string, m: number, quote = false) => ({ key, side: "owner" as const, at: t0 + m * min, quote });
+    const a = (key: string, m: number, quote = false) => ({ key, side: "agent" as const, at: t0 + m * min, quote });
+    const g = messageGroups([
+      o("h1", 0), o("h2", 2), o("h3", 9), // 7:00 apart joins
+      { key: "react", side: "skip" },
+      a("s1", 10), a("s2", 11), a("r", 12),
+      o("h4", 13), o("h5", 21), // 8 minutes: a new group
+      o("q", 22, true), o("h6", 23), // a quote starts a group; the next joins it
+      { key: "err", side: "break" }, o("h7", 24),
+      { key: "relay", side: "break" }, o("h8", 25),
+    ], TZ);
+    const place = (k: string) => { const p = g.get(k)!; return `${p.first ? "F" : "-"}${p.last ? "L" : "-"}`; };
+    expect(["h1", "h2", "h3"].map(place)).toEqual(["F-", "--", "-L"]);
+    expect(["s1", "s2", "r"].map(place)).toEqual(["F-", "--", "-L"]);
+    expect(["h4", "h5"].map(place)).toEqual(["FL", "FL"]);
+    expect(["q", "h6"].map(place)).toEqual(["F-", "-L"]);
+    expect(["h7", "h8"].map(place)).toEqual(["FL", "FL"]);
+    expect(g.has("react")).toBe(false);
+    // Across local midnight never joins, even a minute apart.
+    const mid = at("2026-12-11T05:00:00Z"); // midnight Toronto
+    const d = messageGroups([{ key: "x", side: "owner", at: mid - 30_000, quote: false }, { key: "y", side: "owner", at: mid + 30_000, quote: false }], TZ);
+    expect([d.get("x")!.last, d.get("y")!.first]).toEqual([true, true]);
   });
   test("F21: a sent message whose push to his phone failed says so; one with no push route says nothing", async () => {
     const { chatMetadataText } = await import("../src/ui/chat/metadata");
