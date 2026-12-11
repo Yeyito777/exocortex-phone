@@ -22,7 +22,7 @@ import type {
   ImageAttachment,
   MessageQuote,
 } from "../../daemon/types";
-import { CONTEXT_COMPACTION_FINISHED_KIND, REACTION_KIND, SENT_MESSAGE_KIND, SEND_USER_MESSAGE_TOOL } from "../../daemon/types";
+import { AGENT_MESSAGE_KIND, CONTEXT_COMPACTION_FINISHED_KIND, REACTION_KIND, SENT_MESSAGE_KIND, SEND_USER_MESSAGE_TOOL } from "../../daemon/types";
 import {
   assignKeys,
   emptyTranscript,
@@ -257,7 +257,9 @@ export function reduceTranscript(state: TranscriptState, input: TranscriptInput)
     case "system_message": {
       // For programs only (route moves the usage block shows); the TUI skips them too.
       if (input.hidden) return state;
-      if (input.metadata?.kind === SENT_MESSAGE_KIND) return onSentMessage(state, input.text, input.metadata, input.color);
+      if (input.metadata?.kind === SENT_MESSAGE_KIND) return onSentMessage(state, input.text, input.metadata, input.color, isSendCall);
+      // An agent's message to another conversation (exo message) splits the turn the same way, after its exo call.
+      if (input.metadata?.kind === AGENT_MESSAGE_KIND) return onSentMessage(state, input.text, input.metadata, input.color, isExoCall);
       if (input.metadata?.kind === REACTION_KIND) return onReaction(state, input.text, input.metadata);
       const terminal = input.color === "error" || input.text.startsWith("✗");
       const notice: SystemMsg = { kind: "system", key: `n:${input.streamSeq ?? ""}:${hash(input.text)}`, text: input.text, local: true, at: Date.now() };
@@ -408,7 +410,11 @@ function withPending(state: TranscriptState, f: (p: PendingAI) => PendingAI): Tr
  * live row) until that call's result, then goes right after it, where history
  * puts it; with no call running it goes in at once.
  */
-function onSentMessage(state: TranscriptState, text: string, metadata: MessageMetadata, color: string | undefined): TranscriptState {
+const isSendCall = (name: string) => name === SEND_USER_MESSAGE_TOOL;
+/** The exo tool, natively or through MCP (`mcp__exocortex__exo`). */
+const isExoCall = (name: string) => name === "exo" || name.endsWith("__exo");
+
+function onSentMessage(state: TranscriptState, text: string, metadata: MessageMetadata, color: string | undefined, isCall: (toolName: string) => boolean): TranscriptState {
   const key = identityBase("system", metadata.startedAt, undefined);
   if (state.messages.some((m) => m.key === key) || state.tail.some((m) => m.key === key)) return state;
   const msg: SystemMsg = { kind: "system", key, text, metadata };
@@ -416,7 +422,7 @@ function onSentMessage(state: TranscriptState, text: string, metadata: MessageMe
   const p = state.pending;
   if (p && hasVisibleBlocks(p.blocks)) {
     const answered = new Set(p.blocks.flatMap((b) => (b.type === "tool_result" ? [b.toolCallId] : [])));
-    const call = [...p.blocks].reverse().find((b) => b.type === "tool_call" && b.toolName === SEND_USER_MESSAGE_TOOL && !answered.has(b.toolCallId));
+    const call = [...p.blocks].reverse().find((b) => b.type === "tool_call" && isCall(b.toolName) && !answered.has(b.toolCallId));
     if (call?.type === "tool_call") return { ...state, tail: [...state.tail, { ...msg, afterCall: call.toolCallId }] };
   }
   const s = commitPendingSegment(state);

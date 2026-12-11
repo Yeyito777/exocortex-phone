@@ -14,7 +14,7 @@
  * terminal stream notice). A gap of more than 2 h between segments restarts it.
  */
 import type { MessageMetadata } from "../../daemon/types";
-import { combineMessageMetadata } from "../../daemon/types";
+import { AGENT_MESSAGE_KIND, combineMessageMetadata } from "../../daemon/types";
 import { generationTokensPerSecond } from "../../daemon/protocol/generation-throughput";
 import { formatModelDisplayName } from "../../daemon/protocol/model-display";
 import type { Msg } from "../../state/transcript/model";
@@ -45,7 +45,7 @@ export function combineSegmentMetadata(current: MessageMetadata | null, next: Me
 }
 
 export function isTerminalNotice(m: Msg | undefined): boolean {
-  return m?.kind === "system" && (m.text.startsWith("✗") || m.color === "error");
+  return m?.kind === "system" && m.metadata?.kind !== AGENT_MESSAGE_KIND && (m.text.startsWith("✗") || m.color === "error");
 }
 
 function isBoundary(m: Msg): boolean {
@@ -232,8 +232,9 @@ export function chatModelName(model: string): string {
  * `| phone failed` (F21, `sent.pushFailed`). No throughput or token counts; the
  * clock names its day unless it is today (chatClock).
  */
-export function chatMetadataText(meta: MessageMetadata, opts: { now: number; active?: boolean; timeZone?: string; sent?: { route?: string; pushFailed?: boolean; workStartedAt: number | null } }): string {
-  const parts = [chatModelName(meta.model)];
+export function chatMetadataText(meta: MessageMetadata, opts: { now: number; active?: boolean; timeZone?: string; sent?: { route?: string; pushFailed?: boolean; workStartedAt: number | null }; to?: string }): string {
+  // An agent's message to another conversation: `→ <its title>` leads the row (TUI renderChatMetadata `to`).
+  const parts = [...(opts.to !== undefined ? [`→ ${opts.to}`] : []), chatModelName(meta.model)];
   if (opts.sent) {
     const sentAt = meta.startedAt;
     const from = opts.sent.workStartedAt;
@@ -256,6 +257,12 @@ export function chatMetadataText(meta: MessageMetadata, opts: { now: number; act
 export function sentMessageLine(meta: MessageMetadata | null | undefined, now: number, timeZone?: string): string {
   const time = formatFinishTime(meta?.startedAt, now, timeZone) ?? "";
   return `↗ ${time}${meta?.sent?.route === "phone" ? " · phone" : meta?.sent?.pushFailed ? " · phone failed" : ""}`;
+}
+
+/** The row under an agent's message to another conversation outside the chat view: `→ Paramount | 3:41pm` (TUI agentMessageLine). */
+export function agentMessageLine(meta: MessageMetadata | null | undefined, to: string, now: number, timeZone?: string): string {
+  const time = formatFinishTime(meta?.startedAt, now, timeZone);
+  return `→ ${to}${time ? ` | ${time}` : ""}`;
 }
 
 /**

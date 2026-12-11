@@ -12,7 +12,7 @@
  * Turn openings are disclosure keys (`turn:<first message key>`), so they
  * survive streaming, completion and reloads like every other disclosure.
  */
-import { isAutomatedUserPrompt, isInformationalNotice, isOwnerPrompt, ownerAwaitsReply, ownerRelayedText, REACTION_KIND, SENT_MESSAGE_KIND, type Block, type MessageMetadata, type OwnerReplyMark, type UserMessageAutomation } from "../../daemon/types";
+import { AGENT_MESSAGE_KIND, isAutomatedUserPrompt, isInformationalNotice, isOwnerPrompt, ownerAwaitsReply, ownerRelayedText, REACTION_KIND, SENT_MESSAGE_KIND, splitAgentMessageHeader, type Block, type MessageMetadata, type OwnerReplyMark, type UserMessageAutomation } from "../../daemon/types";
 import type { AssistantMsg, Msg, UserMsg } from "../../state/transcript/model";
 
 export const AUTOMATION_LABELS: Record<UserMessageAutomation["kind"], string> = {
@@ -107,13 +107,18 @@ export type OwnSubagent = (id: string) => boolean;
 /**
  * Label of a user-role message the user did not type, or null for their own.
  * In a top-level conversation (`ownSubagent` given) its own subagents' messages
- * (an `exo message` up, an `exo queue` report) are notifications too.
+ * (an `exo message` up, an `exo queue` report) are notifications too, except,
+ * outside the chat (`chat` false), an agent's message with its header: that
+ * reads as from the agent (agentMessageFrom).
  */
-export function notificationLabel(m: UserMsg, ownSubagent?: OwnSubagent): string | null {
+export function notificationLabel(m: UserMsg, ownSubagent?: OwnSubagent, chat = false): string | null {
   const automation = m.automation ?? m.metadata?.automation;
   if (!isAutomatedUserPrompt(m.text, automation ? { automation } : null) || ownerRelay(m)) return null;
   // A parent conversation's delegation or follow-up is this conversation's prompt.
-  if (automation?.kind === "exo_send") return automation.sourceId && ownSubagent?.(automation.sourceId) ? AUTOMATION_LABELS.exo_send : null;
+  if (automation?.kind === "exo_send") {
+    if (!chat && splitAgentMessageHeader(m.text).header) return null;
+    return automation.sourceId && ownSubagent?.(automation.sourceId) ? AUTOMATION_LABELS.exo_send : null;
+  }
   return automation ? AUTOMATION_LABELS[automation.kind] ?? "Notification" : "Notification";
 }
 
@@ -136,6 +141,30 @@ export function notificationBubble(text: string, automation: UserMessageAutomati
     source = header ? notificationPreview(header[0]) || null : null;
   }
   return { automated: true, label: `⚙ ${label}${source ? ` · from ${source}` : ""}` };
+}
+
+/** One plain line of text another conversation wrote (a title, a task). */
+function plainLine(text: string): string {
+  return text.replace(/\s+/g, " ").trim();
+}
+
+/**
+ * A message another agent sent with `exo message` (a subagent's report, or a
+ * reply to a message this conversation sent), outside the chat: it reads as
+ * from that agent, `← <its title> | woken by: <…>` (or `| reply`) above its
+ * body, the header the model reads stripped (TUI turncollapse.ts
+ * agentMessagePlan; Exocortex docs/delegation-models.md "Display"). Null for
+ * any other prompt. The chat leaves it out with all automated input.
+ */
+export function agentMessageFrom(m: UserMsg, conversationTitle: (id: string) => string | null | undefined): { provenance: string; body: string } | null {
+  const automation = m.automation ?? m.metadata?.automation;
+  if (automation?.kind !== "exo_send") return null;
+  const { header, body } = splitAgentMessageHeader(m.text);
+  if (!header) return null;
+  const sender = automation.sourceId ?? header.from;
+  const title = plainLine(conversationTitle(sender) || header.title || header.from);
+  const why = header.relation === "reply" ? "reply" : header.wokenBy ? `woken by: ${plainLine(header.wokenBy)}` : null;
+  return { provenance: `← ${title}${why ? ` | ${why}` : ""}`, body };
 }
 
 /**
@@ -299,7 +328,7 @@ export function isNotice(m: Msg): boolean {
  * messages delivered into the run don't start a new turn for the working row.
  */
 export function planFold(msgs: readonly Msg[], liveBlocks: readonly Block[] | null, isOpen: (turn: string) => boolean, style: FoldStyle = "gutter", marks = true, runStartedAt?: number, ownSubagent?: OwnSubagent, chat?: ChatPlan): FoldPlan {
-  const plan = planFolded(msgs, liveBlocks, isOpen, style, marks, runStartedAt, ownSubagent);
+  const plan = planFolded(msgs, liveBlocks, isOpen, style, marks, runStartedAt, ownSubagent, !!chat);
   if (!chat) return plan;
   const { hidden, live } = planChat(msgs, liveBlocks !== null, chat.startsTranscript, runStartedAt);
   // Like a messaging app's typing row: the live turn's work and streaming text stay out until the reply is in.
@@ -308,7 +337,7 @@ export function planFold(msgs: readonly Msg[], liveBlocks: readonly Block[] | nu
 
 const NO_KEYS: ReadonlySet<string> = new Set();
 
-function planFolded(msgs: readonly Msg[], liveBlocks: readonly Block[] | null, isOpen: (turn: string) => boolean, style: FoldStyle, marks: boolean, runStartedAt: number | undefined, ownSubagent: OwnSubagent | undefined): FoldPlan {
+function planFolded(msgs: readonly Msg[], liveBlocks: readonly Block[] | null, isOpen: (turn: string) => boolean, style: FoldStyle, marks: boolean, runStartedAt: number | undefined, ownSubagent: OwnSubagent | undefined, chat: boolean): FoldPlan {
   const byKey = new Map<string, AssistantFold>();
   const merged = new Map<string, MergedFold>();
   let live: LiveFold | null = null;
@@ -325,7 +354,7 @@ function planFolded(msgs: readonly Msg[], liveBlocks: readonly Block[] | null, i
     if (i < msgs.length && (i === 0 || msgs[i]!.kind !== "user")) continue;
     const inProgress = i === msgs.length && liveBlocks !== null;
     const head = msgs[start];
-    const headLabel = head?.kind === "user" && !head.metadata?.system ? notificationLabel(head, ownSubagent) : null;
+    const headLabel = head?.kind === "user" && !head.metadata?.system ? notificationLabel(head, ownSubagent, chat) : null;
     if (!inProgress && i < msgs.length && i - start === 1 && headLabel) {
       if (orphanStart < 0) orphanStart = start;
       orphans.push(headLabel);
@@ -436,10 +465,10 @@ function planFolded(msgs: readonly Msg[], liveBlocks: readonly Block[] | null, i
     orphans.length = 0;
     start = i;
   }
-  if (style === "rows") return { byKey, live, merged, runs: planRuns(msgs, finished, byKey, isOpen, ownSubagent), gutter: new Map(), chatHidden: NO_KEYS };
+  if (style === "rows") return { byKey, live, merged, runs: planRuns(msgs, finished, byKey, isOpen, ownSubagent, chat), gutter: new Map(), chatHidden: NO_KEYS };
   const liveFrom = liveBlocks === null ? msgs.length : liveTurnStart(msgs);
   const run = live ? { from: liveRunFrom, turn: live.turn } : null;
-  return { byKey, live, merged, runs: new Map(), gutter: planGutter(msgs, liveFrom, byKey, merged, isOpen, marks, ownSubagent, run), chatHidden: NO_KEYS };
+  return { byKey, live, merged, runs: new Map(), gutter: planGutter(msgs, liveFrom, byKey, merged, isOpen, marks, ownSubagent, run, chat), chatHidden: NO_KEYS };
 }
 
 // ── Chat view (TUI: turncollapse.ts planChat) ───────────────────────
@@ -447,6 +476,16 @@ function planFolded(msgs: readonly Msg[], liveBlocks: readonly Block[] | null, i
 /** A sent message (send_user_message): every view shows it as the agent's message. */
 export function isSentMessage(m: Msg): boolean {
   return m.kind === "system" && m.metadata?.kind === SENT_MESSAGE_KIND;
+}
+
+/**
+ * A message the agent sent another conversation (`exo message`: its report to
+ * its parent, a reply to one that asked it), in its own transcript: every view
+ * shows it muted with `→ <receiver>`; the chat keeps it in quiet work. Not a
+ * message to him: never unread, a ping, his reply, or something to reply or react to.
+ */
+export function isAgentMessage(m: Msg): boolean {
+  return m.kind === "system" && m.metadata?.kind === AGENT_MESSAGE_KIND;
 }
 
 /** How the owner-reply scan reads a message (shared ownerAwaitsReply). */
@@ -506,7 +545,7 @@ export function chatTurnMetadata(msgs: readonly Msg[], before: number, meta: Mes
   return { ...meta, startedAt: meta.workTimerStartedAt };
 }
 
-/** A message the chat keeps even inside quiet work: a sent message, an error, the system instructions. */
+/** A message the chat keeps even inside quiet work: a sent message, an agent's message to another conversation, an error, the system instructions. */
 function chatKeeps(m: Msg): boolean {
   if (m.kind === "instructions") return true;
   return m.kind === "system" && !isReaction(m) && (isSentMessage(m) || !isInformationalNotice(m));
@@ -660,9 +699,10 @@ function planGutter(
   ownSubagent?: OwnSubagent,
   /** The running turn: where its work starts (before messages delivered into it) and its working row's key. */
   liveRun: { from: number; turn: string } | null = null,
+  chat = false,
 ): Map<string, GutterEntry> {
   const out = new Map<string, GutterEntry>();
-  const isNote = (m: Msg) => m.kind === "user" && !m.metadata?.system && notificationLabel(m, ownSubagent) !== null;
+  const isNote = (m: Msg) => m.kind === "user" && !m.metadata?.system && notificationLabel(m, ownSubagent, chat) !== null;
   const segment = (from: number, to: number): Segment => {
     const first = msgs[from]!;
     const head = first.kind !== "user" ? "none" : isNote(first) ? "note" : "owner";
@@ -761,15 +801,15 @@ function combineLabels(labels: readonly string[]): string | null {
 
 interface TurnShape { from: number; to: number; label: string; preview: string; reply: boolean; blocking: boolean; toolCalls: number }
 
-function turnShape(msgs: readonly Msg[], from: number, to: number, ownSubagent?: OwnSubagent): TurnShape | null {
+function turnShape(msgs: readonly Msg[], from: number, to: number, ownSubagent?: OwnSubagent, chat = false): TurnShape | null {
   const head = msgs[from]!;
-  const label = head.kind === "user" && !head.metadata?.system ? notificationLabel(head, ownSubagent) : null;
+  const label = head.kind === "user" && !head.metadata?.system ? notificationLabel(head, ownSubagent, chat) : null;
   if (!label || head.kind !== "user") return null;
   let reply = false, blocking = false, toolCalls = 0;
   for (let j = from + 1; j < to; j++) {
     const m = msgs[j]!;
     // Notifications delivered while it ran join it; a prompt or a notice does not.
-    if (m.kind !== "assistant") { if (!(m.kind === "user" && !m.metadata?.system && notificationLabel(m, ownSubagent))) blocking = true; continue; }
+    if (m.kind !== "assistant") { if (!(m.kind === "user" && !m.metadata?.system && notificationLabel(m, ownSubagent, chat))) blocking = true; continue; }
     for (const b of m.blocks) {
       if (b.type === "tool_call") { toolCalls++; reply = false; }
       else if (b.type === "tool_result") { if (b.images?.length) blocking = true; reply = false; }
@@ -779,7 +819,7 @@ function turnShape(msgs: readonly Msg[], from: number, to: number, ownSubagent?:
   return { from, to, label, preview: notificationPreview(head.text), reply, blocking, toolCalls };
 }
 
-function planRuns(msgs: readonly Msg[], turns: ReadonlyArray<[number, number]>, byKey: Map<string, AssistantFold>, isOpen: (key: string) => boolean, ownSubagent?: OwnSubagent): Map<string, RunFold> {
+function planRuns(msgs: readonly Msg[], turns: ReadonlyArray<[number, number]>, byKey: Map<string, AssistantFold>, isOpen: (key: string) => boolean, ownSubagent?: OwnSubagent, chat = false): Map<string, RunFold> {
   const runs = new Map<string, RunFold>();
   let run: TurnShape[] = [];
   const flush = (closer: TurnShape | null) => {
@@ -788,7 +828,7 @@ function planRuns(msgs: readonly Msg[], turns: ReadonlyArray<[number, number]>, 
     run = [];
   };
   for (const [from, to] of turns) {
-    const shape = turnShape(msgs, from, to, ownSubagent);
+    const shape = turnShape(msgs, from, to, ownSubagent, chat);
     // A notification nothing answered (yet) is news, not background work: it stays a row of its own.
     if (!shape || shape.blocking || to - from === 1) flush(null);
     else if (shape.reply) flush(shape);

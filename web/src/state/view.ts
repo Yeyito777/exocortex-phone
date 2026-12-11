@@ -9,7 +9,7 @@
  * | work     | + thinking, tool calls, notifications in full           | Ctrl+I       |
  * | detail   | + tool output                                           | Ctrl+Shift+I |
  *
- * Only a conversation whose summary has `ownerChat` (top-level, not an app's)
+ * Only a conversation whose summary has `ownerChat` (any but an app's; subagents since Exocortex 5e00da3b)
  * has a chat; elsewhere the shallowest view is messages. The phone has no
  * keys: the chat menu picks a view directly (`flagsForView`); the toggles
  * below are the keys' exact rules, for tests and for parity.

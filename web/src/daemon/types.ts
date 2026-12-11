@@ -20,6 +20,8 @@ export {
   SENT_MESSAGE_KIND,
   SEND_USER_MESSAGE_TOOL,
   REACTION_KIND,
+  AGENT_MESSAGE_KIND,
+  splitAgentMessageHeader,
   splitOwnerMessageId,
 } from "./protocol/messages";
 export type {
@@ -36,6 +38,7 @@ export type {
   SentMessageInfo,
   MessageQuote,
   ReactionInfo,
+  AgentMessageInfo,
 } from "./protocol/messages";
 
 import type { Command, Event } from "./protocol/protocol";

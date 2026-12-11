@@ -3,8 +3,9 @@ import { describe, expect, test } from "bun:test";
 import type { Block, Event, MessageMetadata } from "../src/daemon/types";
 import { emptyTranscript, type AssistantMsg, type Msg, type SystemMsg, type UserMsg } from "../src/state/transcript/model";
 import { reduceTranscript } from "../src/state/transcript/reducer";
-import { planChat } from "../src/ui/chat/fold";
-import { chatModelName } from "../src/ui/chat/metadata";
+import { agentMessageFrom, isAgentMessage, notificationLabel, planChat } from "../src/ui/chat/fold";
+import { takesReply } from "../src/state/chat-reply";
+import { agentMessageLine, chatMetadataText, chatModelName, isTerminalNotice } from "../src/ui/chat/metadata";
 import { currentView, flagsForView, toggleAllMessages, toggleToolOutput, toggleTurnWork, type ViewFlags } from "../src/state/view";
 
 const C = "conv-1";
@@ -324,5 +325,51 @@ describe("relays above old replies (TUI c94b2481)", () => {
   test("a relay answered where it came from (stamped quiet) folds away, and so does one in the live turn", () => {
     expect(planChat([relay("u:r"), ai("a:r", false)], false, true).hidden.has("u:r")).toBe(true);
     expect(planChat([owner("u:1", "hi"), ai("a:1", true), relay("u:r")], true, true).hidden.has("u:r")).toBe(true);
+  });
+});
+
+describe("agents' messages (Exocortex 529a1c6c, docs/delegation-models.md \"Display\")", () => {
+  const toParent = (key: string, text: string): SystemMsg => ({ kind: "system", key, text, color: "muted", metadata: { startedAt: 5, endedAt: 5, model: "claude-opus-5-5", tokens: 0, kind: "agent_message", agentMessage: { to: "parent-1", relation: "parent" } } as unknown as MessageMetadata });
+  const report = (key: string, text: string): UserMsg => ({ kind: "user", key, text, metadata: null, automation: { kind: "exo_send", sourceId: "child-1" } });
+
+  test("the child's message to its parent stays in the chat inside quiet work, and is no error or reply to him", () => {
+    const msgs: Msg[] = [wake("u:1", "wake: build it"), ai("a:1"), toParent("s:1", "✗ build failed, fixing"), ai("a:2", false)];
+    const plan = planChat(msgs, false, true);
+    expect(plan.hidden.has("s:1")).toBe(false);
+    expect([...plan.hidden].sort()).toEqual(["a:1", "a:2", "u:1"]);
+    expect(isAgentMessage(msgs[2]!)).toBe(true);
+    expect(isTerminalNotice(msgs[2]!)).toBe(false);
+    expect(takesReply(msgs[2]!)).toBe(false);
+  });
+
+  test("its info line leads with `→ <parent>`; outside the chat `→ <parent> | <clock>`", () => {
+    const meta = toParent("s:1", "done").metadata!;
+    expect(chatMetadataText(meta, { now: 5, sent: { workStartedAt: 1 }, to: "Paramount" }).startsWith("→ Paramount | ")).toBe(true);
+    expect(agentMessageLine(meta, "Paramount", 5)).toMatch(/^→ Paramount \| \S/);
+    expect(agentMessageLine(null, "Paramount", 5)).toBe("→ Paramount");
+  });
+
+  test("live, it waits for its exo call's result and sits after it", () => {
+    const start: Event = { type: "streaming_started", convId: C, provider: "anthropic", model: "m", startedAt: 100, snapshotKind: "start" } as Event;
+    const call: Event = { type: "tool_call", convId: C, toolCallId: "t1", toolName: "mcp__exocortex__exo", input: {}, summary: "exo" } as Event;
+    const result: Event = { type: "tool_result", convId: C, toolCallId: "t1", toolName: "mcp__exocortex__exo", output: "queued", isError: false } as Event;
+    const message: Event = { type: "system_message", convId: C, text: "Report: done", color: "muted", metadata: { startedAt: 150, endedAt: 150, model: "m", tokens: 0, kind: "agent_message", agentMessage: { to: "p", relation: "parent" } } } as unknown as Event;
+    let s = [start, { type: "text_chunk", convId: C, text: "reporting" } as Event, call, message].reduce(reduceTranscript, emptyTranscript(C));
+    expect(s.messages.some((m) => m.key === "s:150")).toBe(false);
+    s = reduceTranscript(s, result);
+    expect(s.messages.at(-1)?.key).toBe("s:150");
+  });
+
+  test("in the parent, a report with its header reads as from the child outside the chat, a notification in it", () => {
+    const own = (id: string) => id === "child-1";
+    const woken = report("u:1", "[message from exo:child-1 (Build the app), your subagent; woken by: its task]\n\nAll green.");
+    expect(agentMessageFrom(woken, (id) => (id === "child-1" ? "Build the app (live)" : null))).toEqual({ provenance: "← Build the app (live) | woken by: its task", body: "All green." });
+    expect(notificationLabel(woken, own)).toBeNull();
+    expect(notificationLabel(woken, own, true)).toBe("Exo delegation");
+    const reply = report("u:2", "[reply from exo:child-1 (Build the app) to your message]\n\nYes.");
+    expect(agentMessageFrom(reply, () => null)).toEqual({ provenance: "← Build the app | reply", body: "Yes." });
+    // Without the header (a pre-contract report) it stays a folded notification.
+    expect(agentMessageFrom(report("u:3", "Result: ok"), () => null)).toBeNull();
+    expect(notificationLabel(report("u:3", "Result: ok"), own)).toBe("Exo delegation");
   });
 });

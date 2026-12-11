@@ -6,7 +6,7 @@
 import type { ConversationSummary, MessageMetadata, MessageQuote } from "../../daemon/types";
 import { inlineLongSleepStartedAt } from "../../daemon/protocol/chrono";
 import type { FailedSend } from "../../state/app";
-import type { Msg, SystemMsg } from "../../state/transcript/model";
+import type { Msg, SystemMsg, UserMsg } from "../../state/transcript/model";
 import type { TranscriptStore } from "../../state/transcripts";
 import { plainExcerpt } from "../../state/chat-reply";
 import { useApp } from "../context";
@@ -16,8 +16,8 @@ import { ImageStrip } from "./blocks";
 import { Markdown } from "./Markdown";
 import { openMessageActions } from "./message-actions";
 import { groupClass, type RowGroup } from "./groups";
-import { chatClock, chatMetadataText, sentMessageLine, sentWorkStartedAt } from "./metadata";
-import { ownerWaitingSince } from "./fold";
+import { agentMessageLine, chatClock, chatMetadataText, sentMessageLine, sentWorkStartedAt } from "./metadata";
+import { agentMessageFrom, ownerWaitingSince } from "./fold";
 
 /**
  * A message the agent sent the owner: its text as the agent's, the files sent
@@ -48,6 +48,53 @@ export function SentRow({ msg, store, chat, group = null }: { msg: SystemMsg; st
 }
 
 export { plainExcerpt };
+
+/**
+ * A message the agent sent another conversation with `exo message` (its report
+ * to its parent, a reply to one that asked it): its text muted, and one dim row
+ * saying where it went. In the chat view `→ Paramount | Opus-5.5 | 40s | 2:27pm`,
+ * elsewhere `→ Paramount | 2:27pm` (TUI pushAgentMessage). Not a message to him:
+ * it never pings or marks unread, and takes no reply or reaction.
+ */
+export function AgentMessageRow({ msg, store, chat }: { msg: SystemMsg; store: TranscriptStore; chat: boolean }) {
+  const app = useApp();
+  useLocalDay();
+  const meta = msg.metadata;
+  const id = meta?.agentMessage?.to ?? "";
+  const to = (id && app.sidebar.conversations.value.get(id)?.title?.split("\n")[0]?.replace(/\s+/g, " ").trim()) || id || "another conversation";
+  // `→ <title>` gives way first (ellipsis), so the model, time and clock always show.
+  const line = chat && meta
+    ? chatMetadataText(meta, { now: Date.now(), sent: { workStartedAt: workStart(store, msg) }, to })
+    : agentMessageLine(meta, to, Date.now());
+  const rest = line.slice(`→ ${to}`.length);
+  return (
+    <div class="row-assistant row-agent-message" data-key={msg.key}>
+      <div class="blk-text selectable"><Markdown text={msg.text} /></div>
+      <button class="meta-line agent-message-line" aria-label={`Sent to ${to}, not to you${rest.replace(/ \| /g, ", ")}`} aria-description="Double tap for message actions" onClick={() => openMessageActions(msg, { app, store, convId: store.convId })}>
+        <span class="meta-model">→ {to}</span>
+        {rest && <span class="meta-rest">{rest}</span>}
+      </button>
+    </div>
+  );
+}
+
+/**
+ * A message another agent sent this conversation with `exo message` (a
+ * subagent's report, a reply to one this conversation sent), outside the chat:
+ * a dim `← <its title> | woken by: <…>` row, then its words as that agent's,
+ * the header the model reads left off (TUI turncollapse.ts agentMessagePlan).
+ */
+export function AgentFromRow({ msg }: { msg: UserMsg }) {
+  const app = useApp();
+  const from = agentMessageFrom(msg, (id) => app.sidebar.conversations.value.get(id)?.title?.split("\n")[0]);
+  if (!from) return null;
+  return (
+    <div class="row-assistant row-agent-from" data-key={msg.key}>
+      <div class="meta agent-from-line">{from.provenance}</div>
+      <div class="blk-text selectable"><Markdown text={from.body} /></div>
+    </div>
+  );
+}
 
 /**
  * The quote row above a reply (the agent's reply_to, or his own reply):

@@ -113,7 +113,7 @@ function buildRows(messages: readonly Msg[], tail: readonly Msg[], pendingFollow
   };
   const reactions = chatReactions(all);
   return all.map((msg, i) => {
-    const note = msg.kind === "user" && !msg.metadata?.system ? notificationLabel(msg, ownSubagent) : null;
+    const note = msg.kind === "user" && !msg.metadata?.system ? notificationLabel(msg, ownSubagent, chat) : null;
     const reaction = reactionFor(msg, reactions);
     return {
       msg,

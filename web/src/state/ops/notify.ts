@@ -20,7 +20,7 @@
  */
 import { effect, signal } from "@preact/signals";
 import type { NotificationAuthorization } from "../../bridge/types";
-import { SENT_MESSAGE_KIND, type ConversationLoadedEvent, type ConversationSummary, type ConversationUpdatedEvent, type DisplayEntry, type Event } from "../../daemon/types";
+import { AGENT_MESSAGE_KIND, SENT_MESSAGE_KIND, type ConversationLoadedEvent, type ConversationSummary, type ConversationUpdatedEvent, type DisplayEntry, type Event } from "../../daemon/types";
 import type { App } from "../app";
 import type { AssistantMsg } from "../transcript/model";
 
@@ -82,7 +82,7 @@ export function lastErrorText(entries: readonly DisplayEntry[]): string | null {
     const e = entries[i]!;
     if (e.type === "user" || (e.type === "system" && e.metadata?.kind === SENT_MESSAGE_KIND)) return null;
     if (e.type === "ai" && e.metadata?.ownerReply !== undefined) return null;
-    if (e.type === "system" && e.text.startsWith("✗") && e.text !== "✗ Interrupted") return e.text;
+    if (e.type === "system" && e.metadata?.kind !== AGENT_MESSAGE_KIND && e.text.startsWith("✗") && e.text !== "✗ Interrupted") return e.text;
   }
   return null;
 }

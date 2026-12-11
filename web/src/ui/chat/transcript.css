@@ -395,7 +395,7 @@
 .chat-working { pointer-events: none; }
 /* Owner chat rows read exactly like the TUI's ("Working · 16s", "Opus-5.5 | 11s | 10:32am",
    "↗ 3:41pm · phone"): no inherited eyebrow/meta uppercase or tracking. */
-.chat-working .eyebrow, .meta-line.sent-line, .meta-line.chat-meta { text-transform: none; letter-spacing: 0; }
+.chat-working .eyebrow, .meta-line.sent-line, .meta-line.chat-meta, .meta-line.agent-message-line { text-transform: none; letter-spacing: 0; }
 .row-user.failed-send .bubble { opacity: 0.86; }
 .row-user.failed-send .automation-label { font-style: normal; color: var(--error); }
 
@@ -500,3 +500,9 @@
 /* The pager's edge: an invisible strip down the screen's left edge over the agent's messages, so a drag from it pages back (the fold marks stay above it). */
 .swipe-edge { position: sticky; top: 0; z-index: 2; height: 0; margin-bottom: -14px; }
 .swipe-edge::before { content: ""; position: absolute; top: -12px; left: calc(-1 * var(--transcript-pad-x)); width: 24px; height: 100dvh; }
+/* An agent's message to another conversation (exo message, its report to its parent): muted, `→ <title>` under it. */
+.row-agent-message .blk-text { color: var(--muted); }
+.row-agent-message .blk-text * { color: inherit; }
+.transcript.chat .row-agent-message { padding-bottom: 10px; }
+/* Another agent's message to this one, outside the chat: `← <title> | woken by: …` above its words. */
+.agent-from-line { color: var(--muted); overflow-wrap: anywhere; }

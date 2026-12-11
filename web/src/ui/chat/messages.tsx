@@ -22,11 +22,11 @@ import { metadataLabel, metadataParts, metadataText, metadataWhen } from "./meta
 import { openMessageActions, registerMessageAction, type MessageActionContext } from "./message-actions";
 import { msgPlainText } from "./plaintext";
 import { useLocalDay, useSecondTick } from "../time";
-import { AUTOMATION_LABELS, notificationBubble, notificationLabel, notificationPreview, ownerRelay, userBubble, type AssistantFold, type GutterEntry, type MergedFold, type LiveFold, type RunFold, type UserBubble } from "./fold";
+import { agentMessageFrom, AUTOMATION_LABELS, isAgentMessage, notificationBubble, notificationLabel, notificationPreview, ownerRelay, userBubble, type AssistantFold, type GutterEntry, type MergedFold, type LiveFold, type RunFold, type UserBubble } from "./fold";
 import { userMessageActions } from "../turns/RewindSheet";
 import { chatTurnMetadata, isSentMessage } from "./fold";
 import { groupClass, type RowGroup } from "./groups";
-import { ChatDayRow, ChatMetaLine, ChatNoticeRow, ChatWorkingRow, chatTurnSleepsInline, FailedSendRow, QuoteRow, SentRow, useAgentName } from "./sent";
+import { AgentFromRow, AgentMessageRow, ChatDayRow, ChatMetaLine, ChatNoticeRow, ChatWorkingRow, chatTurnSleepsInline, FailedSendRow, QuoteRow, SentRow, useAgentName } from "./sent";
 import { isTerminalNotice } from "./metadata";
 
 /** Assistant messages show at most this many blocks before "Open all N blocks" (PAR-134). */
@@ -78,6 +78,8 @@ export const MessageRow = memo(function MessageRow({ msg, store, meta, live, fol
   if (msg.kind === "system" && msg.day) return <ChatDayRow rowKey={msg.key} label={msg.text} />;
   // A message the agent sent the owner shows in every view, folded or not.
   if (isSentMessage(msg)) return <SentRow msg={msg as SystemMsg} store={store} chat={chat} group={group} />;
+  // So does one it sent another conversation (exo message), muted with where it went.
+  if (isAgentMessage(msg)) return <AgentMessageRow msg={msg as SystemMsg} store={store} chat={chat} />;
   // Gutter style (PAR-407): folded work and notifications leave no row, only a thin mark at the left edge.
   if (gutter && !gutter.open && gutter.role === "hidden") return <div data-key={msg.key} class="row-hidden" />;
   if (gutter && !gutter.open && gutter.role === "line") return <div data-key={msg.key} data-fold={gutter.group} class="gutter-line">{gutter.mark && <GutterMark gutter={gutter} store={store} />}</div>;
@@ -135,7 +137,9 @@ function messageRow(msg: Msg, store: TranscriptStore, meta: MessageMetadata | nu
   switch (msg.kind) {
     case "user": {
       if (msg.metadata?.system) return <SystemRow msg={{ kind: "system", key: msg.key, text: msg.text }} store={store} />;
-      const label = note !== undefined ? note : notificationLabel(msg);
+      const label = note !== undefined ? note : notificationLabel(msg, undefined, chat);
+      // Another agent's message (its header) reads as from that agent outside the chat.
+      if (!label && !chat && agentMessageFrom(msg, () => undefined)) return <AgentFromRow msg={msg} />;
       return label ? <NotificationRow msg={msg} store={store} label={label} run={run ?? null} {...(merged ? { merged } : {})} /> : <UserRow msg={msg} store={store} reaction={reaction} group={group} />;
     }
     case "assistant":
