@@ -51,9 +51,10 @@ export { plainExcerpt };
 
 /**
  * The quote row above a reply (the agent's reply_to, or his own reply):
- * `▎ you  <excerpt…>`, the bar in the quoted author's colour (the agent's own
- * messages show the conversation's name), always one row. Above his bubble it
- * ends at the bubble's right edge (`mine`).
+ * `▎ <excerpt…>`, no author name (chats are one-to-one; TUI c7ad8ab1), the bar
+ * in the quoted author's colour (his accent, the agent's muted), always one
+ * row. VoiceOver still names whose it is. Above his bubble it ends at the
+ * bubble's right edge (`mine`).
  */
 export function QuoteRow({ quote, agent, mine = false }: { quote: MessageQuote; agent: string; mine?: boolean }) {
   const owner = quote.author === "owner";
@@ -62,7 +63,6 @@ export function QuoteRow({ quote, agent, mine = false }: { quote: MessageQuote; 
   return (
     <div class={`sent-quote meta${owner ? " owner" : ""}${mine ? " mine" : ""}`} aria-label={`In reply to ${owner ? "your message" : author}: ${excerpt}`}>
       <span class="sent-quote-bar">▎</span>
-      <span class="sent-quote-author">{author}</span>
       <span class="sent-quote-excerpt">{excerpt}</span>
     </div>
   );

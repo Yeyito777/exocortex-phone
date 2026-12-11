@@ -491,7 +491,7 @@ if (finish && sock) {
     }, tag);
     console.log(`  quote: ${JSON.stringify(quoted)}`);
     await shot("finish-quote");
-    check(!!quoted?.quote && quoted.quote.startsWith(`▎ you [S-QUOTE] when is the quiz ${tag}`) && quoted.oneRow && /Chapters 3 and 4/.test(quoted.text), "tools: `▎ you <excerpt>` one row above the reply that quotes him");
+    check(!!quoted?.quote && quoted.quote.startsWith(`▎ [S-QUOTE] when is the quiz ${tag}`) && quoted.oneRow && /Chapters 3 and 4/.test(quoted.text), "tools: `▎ <excerpt>` (no author) one row above the reply that quotes him");
     check(!(await rows(p)).some((r) => /Work log: answered/.test(r)), "tools: his message shows, the turn's work log folds");
     // Both stay after a reload (history ids).
     await p.reload();
@@ -537,7 +537,7 @@ if (finish && sock) {
     const at0 = await quoteOf();
     const barGone = await p.evaluate(() => !document.querySelector(".reply-bar"));
     console.log(`  his quote: ${JSON.stringify(at0)}`);
-    check(!!at0 && /^▎ .+ Chapters 3 and 4/.test(at0.text) && Math.abs(at0.right) <= 2 && at0.above && at0.oneRow && barGone, "reply: his bubble shows `▎ <title>  <excerpt…>` at once, ending at its right edge; the bar goes");
+    check(!!at0 && /^▎ Chapters 3 and 4/.test(at0.text) && Math.abs(at0.right) <= 2 && at0.above && at0.oneRow && barGone, "reply: his bubble shows `▎ <excerpt…>` (no author) at once, ending at its right edge; the bar goes");
     await idle();
     const echoed = await quoteOf();
     const stored = await p.evaluate(({ id, t }) => {

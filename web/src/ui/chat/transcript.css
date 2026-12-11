@@ -456,7 +456,6 @@
 }
 .sent-quote-bar { flex: none; color: var(--muted); }
 .sent-quote.owner .sent-quote-bar { color: var(--accent); }
-.sent-quote-author { flex: none; }
 .sent-quote-excerpt { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; }
 /* His bubble's quote ends at the bubble's right edge. */
 .sent-quote.mine { max-width: 100%; margin-bottom: -2px; }
