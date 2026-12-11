@@ -483,7 +483,11 @@ export function Transcript({ store }: { store: TranscriptStore }) {
   // The chat's working row has no metadata line (no tokens/s while a reply is on its way).
   const pendingMeta = useMemo(() => (pending && !chat && (pending !== cachedLive || state.cachedRun) ? segmentMetadata(messages, messages.length - 1, pending.metadata) : null), [pending, messages, chat]);
   // The chat shows nothing of a quiet live turn; the sidebar's busy marker and the header cover it.
-  const showPending = !!pending && folds.live?.chat !== "quiet";
+  // His own message queued on it shows the Working row at once, timed from his oldest queued message,
+  // the work still hidden (TUI 4b634f33); automated queued input doesn't.
+  const queuedSince = chat && folds.live?.chat === "quiet" && chatQueued.length ? Math.min(...chatQueued.map((q) => q.createdAt)) : null;
+  const liveFold = useMemo(() => (queuedSince !== null && folds.live ? { ...folds.live, chat: "owner" as const, since: queuedSince } : folds.live), [folds.live, queuedSince]);
+  const showPending = !!pending && liveFold?.chat !== "quiet";
   const indexByKey = useMemo(() => new Map(rows.map((r, i) => [r.msg.key, i])), [rows]);
   // Messages to him he hasn't been at the bottom for (F2): what was there when it opened counts as seen.
   const seenOwner = useRef<Set<string> | null>(null);
@@ -793,7 +797,10 @@ export function Transcript({ store }: { store: TranscriptStore }) {
     const sc = scroller.current;
     const ct = content.current;
     if (!sc || !ct) return;
-    const ro = new ResizeObserver(() => { correct(); updateWindow(); });
+    // The pane's height, for the pager's edge strip (transcript.css .swipe-edge).
+    const paneHeight = () => sc.style.setProperty("--pane-h", `${sc.clientHeight}px`);
+    paneHeight();
+    const ro = new ResizeObserver(() => { paneHeight(); correct(); updateWindow(); });
     ro.observe(ct);
     ro.observe(sc);
     return () => ro.disconnect();
@@ -984,7 +991,7 @@ export function Transcript({ store }: { store: TranscriptStore }) {
   return (
     <div class="transcript-wrap">
       <div
-        class={`transcript${placed ? " placed" : ""}${chat ? " chat" : ""}${chat || state.window.hasOlder ? " bottom" : ""}${swipeable ? " swipe-reply" : ""}`}
+        class={`transcript${placed ? " placed" : ""}${chat ? " chat" : ""}${state.window.hasOlder ? " bottom" : ""}${swipeable ? " swipe-reply" : ""}`}
         ref={scroller}
         onScroll={onScroll}
         onClick={(e) => onTranscriptClick(e, app, store)}
@@ -1010,7 +1017,7 @@ export function Transcript({ store }: { store: TranscriptStore }) {
               // His messages sent today after a day that ended the chat get today's day row (F3).
               .concat(atEnd && todayRow ? [<ChatDayRow key="__today" rowKey="__today" label={chatDayLabel(Date.now())} />] : [])
               .concat(atEnd && chat ? chatQueued.map((q) => <QueuedRow key={`q:${q.id}`} q={q} delivered group={groupPlace(groups?.get(`q:${q.id}`))} />) : [])
-              .concat(atEnd && showPending ? [<MessageRow key={pending!.key} msg={pendingAsMsg(pending!)} store={store} meta={pendingMeta} live fold={folds.live} chat={chat} />] : [])}
+              .concat(atEnd && showPending ? [<MessageRow key={pending!.key} msg={pendingAsMsg(pending!)} store={store} meta={pendingMeta} live fold={liveFold} chat={chat} />] : [])}
             {atEnd && !chat && orderQueued(collapse ? queued.filter((q) => ownQueued(q, ownSubagent)) : queued).map((q) => <QueuedRow key={`q:${q.id}`} q={q} />)}
           </div>
           {!atEnd && <div class="vspacer" data-key="__below" style={{ height: `${Math.round(estBelow)}px` }} />}

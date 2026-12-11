@@ -428,9 +428,8 @@
 }
 .new-messages:active { opacity: 0.7; }
 .relay-quote { max-width: 72%; font-style: italic; text-align: right; }
-/* His turn asleep in a long Chrono call (F10): one dim row, the glyph in the sidebar's sleeping colour. */
-/* A history shorter than the pane sits right above the composer: in Chat, and in any view while older
-   pages are still to come in above it, so an open draws the newest rows where they stay (F31). */
+/* A history shorter than the pane starts at the top, in every view (TUI f925100b). While older pages are
+   still to come in above it, it sits right above the composer instead, so an open draws the newest rows where they stay (F31). */
 .transcript.bottom .history-edge { margin-top: auto; }
 /* A chat send held while the link is down (F9): a dim `sending…`, the bubble as sent. */
 .row-user.held-send .held-label { font-style: normal; }
@@ -497,9 +496,14 @@
 }
 .transcript.swipe-reply :is(.row-user, .row-sent).swipe-armed::before { color: var(--accent); }
 .transcript.swipe-reply :is(.row-user, .row-sent)[data-key]::after { content: ""; position: absolute; inset: 0; scroll-snap-align: start; pointer-events: none; }
-/* The pager's edge: an invisible strip down the screen's left edge over the agent's messages, so a drag from it pages back (the fold marks stay above it). */
-.swipe-edge { position: sticky; top: 0; z-index: 2; height: 0; margin-bottom: -14px; }
-.swipe-edge::before { content: ""; position: absolute; top: -12px; left: calc(-1 * var(--transcript-pad-x)); width: 24px; height: 100dvh; }
+/* The pager's edge: an invisible strip down the screen's left edge over the agent's messages, so a drag from it
+   pages back (the fold marks stay above it). Pane-tall and sticky, it takes no room (its margin gives it back)
+   and stays inside the content, so it never adds scroll room below a short chat. */
+.swipe-edge {
+  position: sticky; top: 0; z-index: 2; flex: none;
+  width: 24px; height: var(--pane-h, 0px);
+  margin: -12px 0 calc(-1 * var(--pane-h, 0px) - 2px) calc(-1 * var(--transcript-pad-x));
+}
 /* An agent's message to another conversation (exo message, its report to its parent): muted, `→ <title>` under it. */
 .row-agent-message .blk-text { color: var(--muted); }
 .row-agent-message .blk-text * { color: inherit; }

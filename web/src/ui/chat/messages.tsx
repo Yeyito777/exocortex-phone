@@ -441,7 +441,7 @@ function AssistantRow({ msg, store, meta, fold, live = false, chat = false, grou
     if (chatTurnSleepsInline(app.sidebar.conversations.value.get(store.convId))) return <div data-key={msg.key} class="row-hidden" />;
     return (
       <div class="row-assistant live chat-live" data-key={msg.key}>
-        {(!status || s?.retry) && <ChatWorkingRow startedAt={chatWorkingSince(store, msg.metadata)} retrying={!!s?.retry} />}
+        {(!status || s?.retry) && <ChatWorkingRow startedAt={(fold as LiveFold).since ?? chatWorkingSince(store, msg.metadata)} retrying={!!s?.retry} />}
         {!s?.retry && <LiveStatus store={store} />}
       </div>
     );

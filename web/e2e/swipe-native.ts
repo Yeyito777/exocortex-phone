@@ -91,6 +91,23 @@ const dropReply = () => p.evaluate(() => (document.querySelector(".reply-bar-clo
   }
 }
 
+// 1b. The edge strip adds no scroll room (it once left ~200 px of blank below a short chat), and covers the pane's height.
+{
+  const r = await p.evaluate(() => {
+    const t = document.querySelector(".transcript") as HTMLElement;
+    const edge = document.querySelector(".swipe-edge") as HTMLElement;
+    const with_ = t.scrollHeight;
+    edge.style.display = "none";
+    const without = t.scrollHeight;
+    edge.style.display = "";
+    t.scrollTop = t.scrollHeight;
+    const tr = t.getBoundingClientRect();
+    return { with_, without, hit: (document.elementFromPoint(4, tr.bottom - 10) as HTMLElement | null)?.className ?? null };
+  });
+  check(r.with_ === r.without && r.hit === "swipe-edge", "edge strip: no added scroll room; at the bottom it still covers the edge", r);
+  await p.waitForTimeout(500);
+}
+
 // 2. A long drag on the agent's message replies, by scrolling the row; it snaps back.
 {
   check(await mark(".vrows .row-sent[data-key]", "sent"), "found an agent message on screen");

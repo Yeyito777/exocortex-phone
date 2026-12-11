@@ -222,6 +222,11 @@ export interface LiveFold {
    * outside the chat view.
    */
   chat?: "owner" | "quiet";
+  /**
+   * A quiet turn his queued message waits on: the Working row shows anyway, its
+   * clock from his oldest queued message (TUI 4b634f33); the work stays hidden.
+   */
+  since?: number;
 }
 
 /**

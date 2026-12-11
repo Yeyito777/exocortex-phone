@@ -157,13 +157,32 @@ if (live && sock) {
   const tail = (r: string[]) => r.slice(-10).join("\n");
   if (tail(afterRows) !== tail(beforeRows)) console.log(`  rows before:\n    ${beforeRows.slice(-4).join("\n    ")}\n  after:\n    ${afterRows.slice(-4).join("\n    ")}`);
   check(tail(afterRows) === tail(beforeRows), "quiet turn: leaves no row");
+  // 3b. His message queued on a quiet turn (TUI 4b634f33): the Working row at once, timed from his message, the work hidden.
+  await ipc({ type: "send_message", reqId: `q2-${Date.now()}`, convId, text: "[mail sweep] 1 new message in the inbox", startedAt: Date.now(), acceptAck: true, delegation: true });
+  await sample(4000, 250);
+  const quietAgain = frames.splice(0);
+  check(quietAgain.length > 0 && quietAgain.every((f) => workingRows(f) === 0), "quiet turn again: no Working row before he sends");
+  await p.locator(".composer textarea").fill("is the gym still on?");
+  await p.locator(".cbtn.send").tap();
+  await sample(2500, 250);
+  await shot("live-6b-queued-on-quiet");
+  const queuedFrames = frames.splice(0).slice(1);
+  const clock = (f: string[]) => Number(/^row-assistant: Working · (\d+)s/.exec(f.find((r) => /^row-assistant: Working/.test(r)) ?? "")?.[1] ?? NaN);
+  dumpBad("queued on a quiet turn", queuedFrames, (f) => workingRows(f) === 1 && clock(f) <= 3 && !f.some((r) => /mail sweep|tok\/s|tool call/i.test(r)));
+  check(queuedFrames.length > 0 && queuedFrames.every((f) => workingRows(f) === 1 && clock(f) <= 3), "his message queued on a quiet turn: the Working row at once, its clock from his message");
+  check(queuedFrames.every((f) => !f.some((r) => /mail sweep|tok\/s|tool call/i.test(r))), "his message queued on a quiet turn: the quiet work stays hidden");
+  await p.waitForFunction((id) => !(window as any).__exoApp.isStreaming(id), convId, { timeout: 90000, polling: 250 }).catch(() => console.log("  (turn still running after 90s)"));
+  frames.splice(0);
   // 4. A new conversation: Chat from its first frame.
   await app(`app.openConversation(null);`);
   await p.waitForTimeout(600);
   await p.locator(".composer textarea").fill("hello");
   await p.locator(".cbtn.send").tap();
-  for (let i = 0; i < 12; i++) { frames.push(await rows(p)); await p.waitForTimeout(50); }
+  const titles: string[] = [];
+  for (let i = 0; i < 12; i++) { frames.push(await rows(p)); titles.push(await p.evaluate(() => (document.querySelector(".chat-page .chat-title-text") as HTMLElement | null)?.innerText.trim() ?? "")); await p.waitForTimeout(50); }
   await shot("live-7-new-first-frames");
+  console.log(`  new conversation titles: ${[...new Set(titles)].join(" → ")}`);
+  check(titles.includes("pending") && titles.every((t) => t !== ""), "new conversation: the top bar shows `pending` until its title lands, never nothing (TUI c0e3d87f)");
   const fresh = frames.splice(0);
   check(fresh.every((f) => !f.some((r) => /tok\/s/.test(r))), "new conversation: no messages-view metadata in its first frames");
   await sample(3000);
