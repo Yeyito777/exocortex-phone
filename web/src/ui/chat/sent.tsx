@@ -3,8 +3,8 @@
  * the owner (send_user_message), the chat view's metadata row and working
  * row, and a chat send the daemon refused.
  */
-import type { Block, ConversationSummary, MessageMetadata, MessageQuote } from "../../daemon/types";
-import { chronoCallLine, formatChronoProgress, inlineLongSleepStartedAt, isTurnChronoSleep } from "../../daemon/protocol/chrono";
+import type { ConversationSummary, MessageMetadata, MessageQuote } from "../../daemon/types";
+import { inlineLongSleepStartedAt } from "../../daemon/protocol/chrono";
 import type { FailedSend } from "../../state/app";
 import type { Msg, SystemMsg } from "../../state/transcript/model";
 import type { TranscriptStore } from "../../state/transcripts";
@@ -162,53 +162,11 @@ export function FailedSendRow({ failed, sending = false }: { failed: FailedSend;
   );
 }
 
-/** A running Chrono call his turn is asleep in: its `what` and its span. */
-export interface ChatSleep { what: string; startedAt: number; dueAt: number }
-
-const CHRONO_CALL_TASK_PREFIXES = ["chrono:sleep:", "chrono:wait:"];
-
 /**
- * His turn asleep in a long Chrono call (F10, TUI 900b9b2d chatSleepRow):
- * suspended (`pending` false, a turn Chrono sleep in the tasks) or Claude
- * Code sleeping inside the call (`pending`, past the suspension threshold).
- * The turn's own call is the newest chrono call among its latest blocks. Null
- * when it isn't in one.
+ * His live turn asleep inside a long Chrono call (Claude Code sleeping inside
+ * the call). The chat view shows no row for it, not even Working, as for a
+ * turn suspended in one: the sidebar's sleeping marker covers both (TUI 074afb89).
  */
-export function chatSleep(conv: Pick<ConversationSummary, "streaming" | "tasks"> | undefined, pending: readonly Block[] | null, msgs: readonly Msg[]): ChatSleep | null {
-  if (!conv) return null;
-  const inline = pending !== null && inlineLongSleepStartedAt(conv) !== null;
-  const durable = pending === null && !conv.streaming && (conv.tasks ?? []).some(isTurnChronoSleep);
-  if (!inline && !durable) return null;
-  const calls = new Map<string, { startedAt: number; dueAt: number }>();
-  for (const task of conv.tasks ?? []) {
-    if (task.kind !== "chrono" || (task.chronoMode !== "sleep" && task.chronoMode !== "wait") || task.dueAt === undefined) continue;
-    const prefix = CHRONO_CALL_TASK_PREFIXES.find((c) => task.id.startsWith(c));
-    if (prefix) calls.set(task.id.slice(prefix.length), { startedAt: task.startedAt, dueAt: task.dueAt });
-  }
-  if (!calls.size) return null;
-  const blocks: Block[] = pending ? [...pending].reverse() : [];
-  for (let i = msgs.length - 1; i >= 0 && msgs[i]!.kind !== "user"; i--) {
-    const m = msgs[i]!;
-    if (m.kind === "assistant") blocks.push(...[...m.blocks].reverse());
-  }
-  for (const b of blocks) {
-    if (b.type !== "tool_call" || b.toolName !== "chrono") continue;
-    const call = calls.get(b.toolCallId);
-    if (!call) continue;
-    const line = chronoCallLine(b.input, { subject: b.presentation?.subject, progress: { ...call, now: Date.now() } });
-    const what = line?.what.trim() || (b.input.action === "wait" ? "Waiting" : "Sleeping");
-    return { what: `${what.charAt(0).toUpperCase()}${what.slice(1)}`, ...call };
-  }
-  return null;
-}
-
-/** `◉ Waiting for the TA's reply · 1m of 6m`, the glyph in the sidebar's sleeping colour. */
-export function ChatSleepRow({ sleep, rowKey }: { sleep: ChatSleep; rowKey?: string }) {
-  const now = useSecondTick(true);
-  const text = `${sleep.what} · ${formatChronoProgress({ startedAt: sleep.startedAt, dueAt: sleep.dueAt, now })}`;
-  return (
-    <div class="chat-sleep" data-key={rowKey} role="status" aria-label={text}>
-      <span class="chat-sleep-glyph">◉</span> <span>{text}</span>
-    </div>
-  );
+export function chatTurnSleepsInline(conv: Pick<ConversationSummary, "streaming" | "tasks"> | undefined): boolean {
+  return !!conv && inlineLongSleepStartedAt(conv) !== null;
 }

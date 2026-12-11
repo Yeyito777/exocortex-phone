@@ -4,7 +4,7 @@
  * read as one. His bubbles stack; on the agent's side only the last keeps its
  * info line. A message carrying a reply quote starts a group (later ones may
  * join it); any other shown row (a day divider, an error or notice, a relay of
- * his, the long-sleep row) ends one, and so does a relay of his the chat folds
+ * his) ends one, and so does a relay of his the chat folds
  * away. Other rows that don't show don't count.
  */
 import { localDayKey } from "./metadata";

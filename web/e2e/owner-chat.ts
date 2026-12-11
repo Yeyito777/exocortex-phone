@@ -405,18 +405,19 @@ if (finish && sock) {
     await idle();
   }
 
-  // F10: his turn asleep in a long Chrono call: one row with what it waits for and its time.
+  // F10: his turn asleep in a long Chrono call shows no row, not even Working: the sidebar's sleeping marker covers it (TUI 074afb89).
   {
     await send("[S-CHRONOLONG] ping me when the TA answers");
-    let sleepRow: string | null = null;
-    for (let i = 0; i < 60 && !sleepRow; i++) {
+    let asleep = false;
+    for (let i = 0; i < 60 && !asleep; i++) {
       await p.waitForTimeout(500);
-      sleepRow = await p.evaluate(() => (document.querySelector(".chat-sleep") as HTMLElement | null)?.innerText ?? null);
+      asleep = await p.evaluate((id) => ((window as any).__exoApp.sidebar.conversations.value.get(id)?.tasks ?? []).some((t: any) => t.kind === "chrono" && t.chronoMode === "sleep"), convId);
     }
-    console.log(`  sleep row: ${sleepRow}`);
+    await p.waitForTimeout(1500);
+    const tail = (await rows(p)).slice(-4);
+    console.log(`  asleep ${asleep}; bottom rows:\n    ${tail.join("\n    ")}`);
     await shot("finish-chrono-sleep");
-    check(!!sleepRow && /^◉ Waiting for the TA's reply · \d+m of 6m$/.test(sleepRow.trim()), "F10: a long Chrono sleep shows `◉ Waiting for the TA's reply · 0m of 6m`");
-    check((await rows(p)).filter((r) => /Working/.test(r)).length === 0, "F10: no Working row beside it");
+    check(asleep && !(await p.evaluate(() => !!document.querySelector(".chat-sleep"))) && !tail.some((r) => /◉|Working|of 6m/.test(r)), "F10: a long Chrono sleep shows no row and no Working row");
     // His next message wakes it.
     await send("thanks");
     await idle();

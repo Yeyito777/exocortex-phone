@@ -428,8 +428,6 @@
 .new-messages:active { opacity: 0.7; }
 .relay-quote { max-width: 72%; font-style: italic; text-align: right; }
 /* His turn asleep in a long Chrono call (F10): one dim row, the glyph in the sidebar's sleeping colour. */
-.chat-sleep { color: var(--muted); font-size: calc(12.5px * var(--text-scale)); }
-.chat-sleep-glyph { color: var(--warning); }
 /* A history shorter than the pane sits right above the composer: in Chat, and in any view while older
    pages are still to come in above it, so an open draws the newest rows where they stay (F31). */
 .transcript.bottom .history-edge { margin-top: auto; }

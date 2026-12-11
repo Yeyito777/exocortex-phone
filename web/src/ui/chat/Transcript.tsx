@@ -39,9 +39,9 @@ import { openFileLink } from "./filelinks";
 import { closeFoldsOnShowAll, disclosureSet, loadDisclosures } from "./expansion";
 import { useSwipeReply } from "./swipe-reply";
 import { takesReply } from "../../state/chat-reply";
-import { chatReactions, chatTurnMetadata, isReaction, isSentMessage, liveTurnAwaitsOwner, ownerRelay, reactionFor, notificationLabel, ownSubagentIds, planFold, sameFold, sameGutter, sameRun, type GutterEntry, type AssistantFold, type LiveFold, type MergedFold, type OwnSubagent, type RunFold } from "./fold";
+import { chatReactions, chatTurnMetadata, isReaction, isSentMessage, ownerRelay, reactionFor, notificationLabel, ownSubagentIds, planFold, sameFold, sameGutter, sameRun, type GutterEntry, type AssistantFold, type LiveFold, type MergedFold, type OwnSubagent, type RunFold } from "./fold";
 import { isFoldedView } from "../../state/view";
-import { ChatDayRow, ChatSleepRow, chatSleep } from "./sent";
+import { ChatDayRow } from "./sent";
 import { messageGroups, type GroupItem, type GroupPlace, type RowGroup } from "./groups";
 import { textScale } from "../a11y/textsize";
 import "./transcript.css";
@@ -978,9 +978,6 @@ export function Transcript({ store }: { store: TranscriptStore }) {
   const hasOlder = state.window.hasOlder && state.loaded;
   const loading = store.loading.value;
   const visibleRows = rows.slice(lo, hi);
-  // His turn suspended in a long Chrono call: one row where Working would be (F10).
-  const suspended = chat && atEnd && !pending && state.loaded && liveTurnAwaitsOwner(messages, startsTranscript)
-    ? chatSleep(app.sidebar.conversations.value.get(store.convId), null, messages) : null;
   // Scrolled up with messages to him below: `↓ 1 new message` at the bottom edge (F2), else the plain jump button.
   const newCue = chat && jump && unseenOwner > 0 ? `↓ ${unseenOwner} new message${unseenOwner === 1 ? "" : "s"}` : null;
   return (
@@ -1011,7 +1008,6 @@ export function Transcript({ store }: { store: TranscriptStore }) {
               // His messages sent today after a day that ended the chat get today's day row (F3).
               .concat(atEnd && todayRow ? [<ChatDayRow key="__today" rowKey="__today" label={chatDayLabel(Date.now())} />] : [])
               .concat(atEnd && chat ? chatQueued.map((q) => <QueuedRow key={`q:${q.id}`} q={q} delivered group={groupPlace(groups?.get(`q:${q.id}`))} />) : [])
-              .concat(suspended ? [<ChatSleepRow key="__sleep" rowKey="__sleep" sleep={suspended} />] : [])
               .concat(atEnd && showPending ? [<MessageRow key={pending!.key} msg={pendingAsMsg(pending!)} store={store} meta={pendingMeta} live fold={folds.live} chat={chat} />] : [])}
             {atEnd && !chat && orderQueued(collapse ? queued.filter((q) => ownQueued(q, ownSubagent)) : queued).map((q) => <QueuedRow key={`q:${q.id}`} q={q} />)}
           </div>
