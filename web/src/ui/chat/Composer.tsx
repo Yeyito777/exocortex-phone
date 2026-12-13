@@ -225,14 +225,19 @@ export function Composer({ draftId, convId }: { draftId: string; convId: string 
   const stop = () => { if (convId && !stopping) void app.abort(convId); };
 
   // The chat view takes a plain message with the link down; it waits under his bubble as `sending…` (F9).
-  const holds = !isCommand && !!convId && app.viewOf(convId) === "chat";
+  const chatView = !!convId && app.viewOf(convId) === "chat";
+  const holds = !isCommand && chatView;
+  // The chat view sends at once even mid-turn (no queue choice), so its button stays a plain send.
+  const queues = streaming && !isCommand && !chatView;
+  // Chat view mid-turn: one button. Stop while the prompt line is empty; once he types, send takes its place.
+  const sendTakesStop = streaming && chatView && (hasContent || submitting);
   // His reply (Exocortex docs/owner-chat.md "His replies"): one row above the composer, kept with its conversation.
   const reply = convId ? app.chatReplies.value.get(convId) ?? null : null;
   const agentName = (convId ? app.sidebar.conversations.value.get(convId)?.title?.split("\n")[0] : null) || "agent";
   const replyExcerpt = reply ? plainExcerpt(reply.excerpt) || "(earlier message)" : "";
   const canSubmit = hasContent && !submitting && !busy && (ready || holds) && (!isCommand || extCount === 0 || command?.name === "queue");
   const idleTrailing = exts.filter((x) => x.IdleTrailing);
-  const showSend = hasContent || submitting || idleTrailing.length === 0;
+  const showSend = hasContent || submitting || (idleTrailing.length === 0 && !(streaming && chatView));
 
   return (
     <div class="composer-wrap" ref={wrap}>
@@ -287,17 +292,17 @@ export function Composer({ draftId, convId }: { draftId: string; convId: string 
           <div class="composer-actions">
             {showSend ? (
               <button
-                class={`cbtn send${streaming && !isCommand ? " queue" : ""}${isCommand ? " run" : ""}`}
-                aria-label={isCommand ? "Run command" : streaming ? "Choose when to queue message" : "Send message"}
+                class={`cbtn send${queues ? " queue" : ""}${isCommand ? " run" : ""}`}
+                aria-label={isCommand ? "Run command" : queues ? "Choose when to queue message" : "Send message"}
                 disabled={!canSubmit}
                 onPointerDown={(e) => e.preventDefault() /* keep keyboard up */}
                 onMouseDown={(e) => e.preventDefault()}
                 onClick={() => void submit()}
               >
-                <span class="cbtn-face">{submitting ? <span class="spinner" /> : isCommand ? <span class="cbtn-text">Run</span> : streaming ? <IconQueue /> : <IconArrowUp />}</span>
+                <span class="cbtn-face">{submitting ? <span class="spinner" /> : isCommand ? <span class="cbtn-text">Run</span> : queues ? <IconQueue /> : <IconArrowUp />}</span>
               </button>
             ) : idleTrailing.map((x) => (x.IdleTrailing ? <x.IdleTrailing key={x.id} {...slotProps} /> : null))}
-            {streaming && (
+            {streaming && !sendTakesStop && (
               <button class="cbtn stop" aria-label="Stop generation" disabled={stopping} onPointerDown={(e) => e.preventDefault()} onClick={stop}>
                 <span class="cbtn-face">{stopping ? <span class="spinner" /> : <IconStop />}</span>
               </button>
