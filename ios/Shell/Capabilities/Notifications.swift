@@ -117,31 +117,54 @@ final class Notifications: NSObject, UNUserNotificationCenterDelegate {
 
     // MARK: UNUserNotificationCenterDelegate
 
+    // Completion-handler forms, not `async`: Swift's async thunk calls the
+    // handler from a concurrency-pool thread, and for a tap that brings the
+    // app back from the background UIKit's handler updates the app snapshot,
+    // which asserts the main thread ("Call must be made on main thread",
+    // NSInternalInconsistencyException → SIGABRT). Every tap on a banner while
+    // the app was in the background, or not running, crashed it.
+
     nonisolated func userNotificationCenter(
         _ center: UNUserNotificationCenter,
-        willPresent notification: UNNotification
-    ) async -> UNNotificationPresentationOptions {
+        willPresent notification: UNNotification,
+        withCompletionHandler completionHandler: @escaping (UNNotificationPresentationOptions) -> Void
+    ) {
         // The web app decides whether to post; once posted, always show.
         // (Remote payloads reach the page as `push.received` via the app
         // delegate's didReceiveRemoteNotification.)
-        return [.banner, .sound, .list]
+        completionHandler([.banner, .sound, .list])
     }
 
     nonisolated func userNotificationCenter(
         _ center: UNUserNotificationCenter,
-        didReceive response: UNNotificationResponse
-    ) async {
+        didReceive response: UNNotificationResponse,
+        withCompletionHandler completionHandler: @escaping () -> Void
+    ) {
+        let value = Self.tapValue(response)
+        let done = UncheckedSendable(completionHandler)
+        // UIKit delivers this on the main thread; hop there if it ever doesn't.
+        let deliver: @MainActor @Sendable () -> Void = { [weak self] in
+            self?.onTap(value)
+            done.value()
+        }
+        if Thread.isMainThread {
+            MainActor.assumeIsolated { deliver() }
+        } else {
+            DispatchQueue.main.async { MainActor.assumeIsolated { deliver() } }
+        }
+    }
+
+    nonisolated static func tapValue(_ response: UNNotificationResponse) -> JSONValue {
         let request = response.notification.request
         var tap: [String: JSONValue] = ["id": .string(request.identifier)]
         if !request.content.threadIdentifier.isEmpty { tap["threadId"] = .string(request.content.threadIdentifier) }
         let userInfo = request.content.userInfo
-        if let encoded = userInfo[Self.dataKey] as? String, let value = try? JSONValue.parse(Data(encoded.utf8)) {
+        if let encoded = userInfo[dataKey] as? String, let value = try? JSONValue.parse(Data(encoded.utf8)) {
             tap["data"] = value
         } else if request.trigger is UNPushNotificationTrigger {
-            tap["data"] = JSONValue(foundation: Self.plistSafe(userInfo))
+            tap["data"] = JSONValue(foundation: plistSafe(userInfo))
         }
-        let value = JSONValue.object(tap)
-        await MainActor.run { self.onTap(value) }
+        return .object(tap)
     }
 
     // MARK: Helpers

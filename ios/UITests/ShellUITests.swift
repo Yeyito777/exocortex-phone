@@ -334,6 +334,44 @@ final class ShellUITests: XCTestCase {
         attach("after-tap")
     }
 
+    /// The everyday path: the app is in the background (or not running) when
+    /// a notification arrives and he taps its banner. Banners come from the
+    /// host while this runs (`ios/UITests/push-loop.sh`, `simctl push` every
+    /// few seconds, body "Tap me"). Warm taps `TAP_ROUNDS` times (default 3),
+    /// then one cold tap after terminating the app; the app must come up and
+    /// stay in the foreground every time.
+    func testNotificationTapFromBackground() throws {
+        app.launch()
+        XCTAssertTrue(app.staticTexts["Shell harness"].waitForExistence(timeout: 15))
+        let springboard = XCUIApplication(bundleIdentifier: "com.apple.springboard")
+        open("exocortex://harness/run?g=notifications&a=request")
+        if springboard.buttons["Allow"].waitForExistence(timeout: 4) { springboard.buttons["Allow"].tap() }
+        let rounds = Int(ProcessInfo.processInfo.environment["TAP_ROUNDS"] ?? "3") ?? 3
+        for round in 0...rounds {
+            let cold = round == rounds
+            XCUIDevice.shared.press(.home)
+            Thread.sleep(forTimeInterval: Double(ProcessInfo.processInfo.environment["BACKGROUND_SECONDS"] ?? "4") ?? 4)
+            if cold { app.terminate() }
+            let banner = springboard.descendants(matching: .any).matching(NSPredicate(
+                format: "identifier == 'NotificationShortLookView' AND label CONTAINS 'Tap me'")).firstMatch
+            var tapped = false
+            let deadline = Date().addingTimeInterval(20)
+            while !tapped && Date() < deadline {
+                if banner.exists && banner.isHittable {
+                    banner.tap()
+                    tapped = app.wait(for: .runningForeground, timeout: 3)
+                } else {
+                    Thread.sleep(forTimeInterval: 0.2)
+                }
+            }
+            attach("after-tap-\(round)")
+            XCTAssertTrue(tapped, "tapping the banner did not bring the app up (round \(round), cold \(cold))")
+            XCTAssertTrue(app.staticTexts["Shell harness"].waitForExistence(timeout: 15), "page missing after tap (round \(round))")
+            Thread.sleep(forTimeInterval: 4)
+            XCTAssertEqual(app.state, .runningForeground, "app left the foreground after tap (round \(round))")
+        }
+    }
+
     private func attach(_ name: String) {
         let attachment = XCTAttachment(screenshot: XCUIScreen.main.screenshot())
         attachment.name = name
