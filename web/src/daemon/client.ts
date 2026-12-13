@@ -14,6 +14,14 @@ import type { ClientCapabilitiesCommand, ClientCapability, Command, Event } from
 
 export const DAEMON_PORT = 46281;
 
+/**
+ * How long a line that did not parse waits for its channel to close. When a
+ * channel closes mid-line, the shell (ios BridgeChannelSink.closed) hands the
+ * unterminated tail over as one last line just before `channel.closed`; that is
+ * a message cut short by the link, not a bad daemon line.
+ */
+export const UNPARSED_CLOSE_GRACE_MS = 1000;
+
 /** Capabilities this client implements (see ClientCapability in the protocol). */
 export const CLIENT_CAPABILITIES: ClientCapability[] = [
   "targeted-unwind",
@@ -162,7 +170,7 @@ export class DaemonClient {
         if (state.state === "connected" && !this.channelId) this.connectSoon(0);
       }),
       this.bridge.on("channel.lines", (e) => {
-        if (e.channelId === this.channelId) this.receive(e.lines);
+        if (e.channelId === this.channelId) this.receive(e.channelId, e.lines);
       }),
       this.bridge.on("channel.closed", (e) => {
         if (e.channelId === this.channelId) this.handleClosed(e.error ?? "The daemon channel closed.");
@@ -356,6 +364,7 @@ export class DaemonClient {
   }
 
   private handleClosed(error: string, retry = true): void {
+    this.settleUnparsed(true);
     if (!this.channelId && this.statusS.value === "offline") return;
     this.channelId = null;
     this.generation += 1;
@@ -407,7 +416,45 @@ export class DaemonClient {
   /** What came in since the connection opened: total characters and the largest line per event type (startup timing). */
   readonly inbound = { chars: 0, lines: 0, largest: new Map<string, number>() };
 
-  private receive(lines: string[]): void {
+  /** A line that did not parse, until its channel closes (cut short) or the grace ends (a bad line). */
+  private unparsed: { channelId: string; line: string; error: string; timer: ReturnType<typeof setTimeout> } | null = null;
+
+  private holdUnparsed(channelId: string, line: string, err: unknown): void {
+    this.settleUnparsed(false);
+    const timer = setTimeout(() => this.settleUnparsed(false), UNPARSED_CLOSE_GRACE_MS);
+    this.unparsed = { channelId, line, error: errorText(err), timer };
+  }
+
+  /**
+   * `closed`: the channel went away right after the line, so it is the tail of
+   * a message the link cut off; the reconnect's bootstrap resends that state.
+   * Otherwise the daemon line itself was bad: report it and ask again for what
+   * it carried.
+   */
+  private settleUnparsed(closed: boolean): void {
+    const held = this.unparsed;
+    if (!held) return;
+    this.unparsed = null;
+    clearTimeout(held.timer);
+    const { line } = held;
+    const type = /^\{"type":"([^"\\]{1,64})"/.exec(line)?.[1] ?? null;
+    if (closed) {
+      this.log("info", "daemon channel closed mid-line", { type, chars: line.length });
+      return;
+    }
+    this.log("warn", "unparseable daemon line", {
+      type,
+      chars: line.length,
+      error: held.error.slice(0, 160),
+      head: line.slice(0, 200),
+      tail: line.slice(-160),
+      // Where a second message starts inside this one (two lines run together), or -1.
+      embedded: line.indexOf('{"type":"', 1),
+    });
+    if (type === "conversations_list" && this.channelId === held.channelId) this.write({ type: "list_conversations" });
+  }
+
+  private receive(channelId: string, lines: string[]): void {
     this.lastInboundAt = Date.now();
     const t0 = performance.now();
     const events: Event[] = [];
@@ -415,19 +462,31 @@ export class DaemonClient {
       if (!line || line === "\r") continue;
       this.inbound.chars += line.length;
       this.inbound.lines += 1;
+      let parsed: { type?: unknown } | null;
       try {
-        const parsed = JSON.parse(line);
-        if (parsed && typeof parsed.type === "string") {
-          const scope = this.sidebarScope?.() ?? null;
-          const event = scope ? this.sidebarCache.receive(parsed as Event, scope) : (parsed as Event);
-          // A delta this copy cannot rebuild: ask for the whole list.
-          if (event) events.push(event);
-          else this.write({ type: "list_conversations" });
-          if (line.length > (this.inbound.largest.get(parsed.type) ?? 0)) this.inbound.largest.set(parsed.type, line.length);
-        }
-      } catch {
-        this.log("warn", "unparseable daemon line", line.slice(0, 200));
+        parsed = JSON.parse(line);
+      } catch (err) {
+        this.holdUnparsed(channelId, line, err);
+        continue;
       }
+      // Any other line proves the channel was still delivering: a held line was bad, not cut off.
+      this.settleUnparsed(false);
+      if (!parsed || typeof parsed.type !== "string") continue;
+      if (line.length > (this.inbound.largest.get(parsed.type) ?? 0)) this.inbound.largest.set(parsed.type, line.length);
+      let event: Event | null;
+      try {
+        const scope = this.sidebarScope?.() ?? null;
+        event = scope ? this.sidebarCache.receive(parsed as Event, scope) : (parsed as Event);
+      } catch (err) {
+        // The held copy is off: rebuild it from a whole list; a plain event still goes through.
+        this.log("warn", "sidebar copy could not apply an event", { type: parsed.type, error: errorText(err) });
+        const delta = "sidebarBuckets" in parsed && (parsed as { sidebarBuckets?: unknown }).sidebarBuckets;
+        if (!delta) events.push(parsed as Event);
+        event = null;
+      }
+      // A delta this copy cannot rebuild: ask for the whole list.
+      if (event) events.push(event);
+      else this.write({ type: "list_conversations" });
     }
     if (!events.length) return;
     const parseMs = performance.now() - t0;

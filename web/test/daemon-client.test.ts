@@ -1,9 +1,9 @@
 import { afterEach, describe, expect, test } from "bun:test";
 import { FakeBridge } from "../src/bridge/fake";
-import { ConnectionLostError, DaemonClient, DaemonError, RequestTimeoutError } from "../src/daemon/client";
+import { ConnectionLostError, DaemonClient, DaemonError, RequestTimeoutError, UNPARSED_CLOSE_GRACE_MS } from "../src/daemon/client";
 import type { Event } from "../src/daemon/types";
-import { FakeDaemon } from "./fake-daemon";
-import { until } from "./helpers";
+import { FakeDaemon, summary } from "./fake-daemon";
+import { tick, until } from "./helpers";
 
 let client: DaemonClient | null = null;
 afterEach(() => { client?.stop(); client = null; });
@@ -111,5 +111,72 @@ describe("DaemonClient", () => {
     daemon.channel!.push("{not json", "", JSON.stringify({ type: "connectivity_status", online: true, offlineSince: null, nextProbeAt: null }));
     await until(() => seen.includes("connectivity_status"));
     expect(client.status.value).toBe("ready");
+  });
+
+  describe("lines split by the shell's framing", () => {
+    type Logged = { level: string; message: string; data?: unknown };
+    /** A conversations_list of a few hundred KB with multi-byte text, like the real (MB) one. */
+    function bigList(): string {
+      const conversations = Array.from({ length: 1500 }, (_, i) => summary(`conv-${i}`, { title: `chat ${i} — café 🦊 ${"x".repeat(i % 50)}` }));
+      return JSON.stringify({ type: "conversations_list", conversations, folders: [] });
+    }
+    /** Bytes in uneven chunks, cutting through multi-byte characters. */
+    function chunks(bytes: Uint8Array, size = 4093): Uint8Array[] {
+      const out: Uint8Array[] = [];
+      for (let i = 0; i < bytes.length; i += size) out.push(bytes.subarray(i, i + size));
+      return out;
+    }
+    async function setupLogged() {
+      const logs: Logged[] = [];
+      const ctx = await setup({ log: (level, message, data) => logs.push({ level, message, data }) });
+      const lists: number[] = [];
+      ctx.client.onEvents((evs) => { for (const e of evs) if (e.type === "conversations_list") lists.push(e.conversations.length); });
+      ctx.client.start();
+      await until(() => ctx.client.status.value === "ready");
+      return { ...ctx, logs, lists };
+    }
+
+    test("a large line arriving in chunks (UTF-8 split across them) parses whole", async () => {
+      const { daemon, logs, lists } = await setupLogged();
+      const bytes = new TextEncoder().encode(bigList() + "\n" + JSON.stringify({ type: "queue_updated", messages: [] }) + "\n");
+      for (const chunk of chunks(bytes)) daemon.channel!.pushBytes(chunk);
+      await until(() => lists.includes(1500));
+      expect(logs.filter((l) => l.level === "warn")).toEqual([]);
+    });
+
+    test("a channel that closes mid-line: the cut-off tail is not reported as a bad line, and the list comes back on reconnect", async () => {
+      const { daemon, logs, lists, client } = await setupLogged();
+      daemon.on("ping", (cmd, d) => {
+        d.reply(cmd, { type: "pong" });
+        if (d.opens > 1) d.channel!.pushBytes(bigList() + "\n");
+      });
+      const bytes = new TextEncoder().encode(bigList() + "\n");
+      // The link dies a third of the way into the list: the shell hands the held bytes over, then channel.closed.
+      for (const chunk of chunks(bytes.subarray(0, Math.floor(bytes.length / 3)))) daemon.channel!.pushBytes(chunk);
+      daemon.channel!.close("connection reset");
+      await until(() => client.status.value === "ready" && daemon.opens === 2 && lists.includes(1500));
+      expect(logs.filter((l) => l.message === "unparseable daemon line")).toEqual([]);
+      expect(logs.find((l) => l.message === "daemon channel closed mid-line")?.data).toMatchObject({ type: "conversations_list" });
+    });
+
+    test("a bad line on a channel that stays open is reported with its shape, and the list is asked for again", async () => {
+      const { daemon, logs } = await setupLogged();
+      const asked = () => daemon.types().filter((t) => t === "list_conversations").length;
+      const full = bigList();
+      const next = JSON.stringify({ type: "queue_updated", messages: [] });
+      // Two messages run together: the first cut short, the second whole.
+      daemon.channel!.push(full.slice(0, 5000) + next);
+      await until(() => asked() === 1, UNPARSED_CLOSE_GRACE_MS + 1000);
+      const warn = logs.find((l) => l.message === "unparseable daemon line");
+      expect(warn?.level).toBe("warn");
+      expect(warn?.data).toMatchObject({ type: "conversations_list", chars: 5000 + next.length, embedded: 5000 });
+    });
+
+    test("a bad line followed by more lines is reported at once, not held for the grace", async () => {
+      const { daemon, logs } = await setupLogged();
+      daemon.channel!.push(bigList().slice(0, 300), JSON.stringify({ type: "queue_updated", messages: [] }));
+      await tick(20);
+      expect(logs.some((l) => l.message === "unparseable daemon line")).toBe(true);
+    });
   });
 });

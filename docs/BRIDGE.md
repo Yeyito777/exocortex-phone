@@ -128,7 +128,10 @@ Events:
 - `{ type: "channel.lines", channelId, lines: string[] }` — `framing: "lines"`:
   native splits on `\n`, drops the `\n`, decodes UTF-8 and delivers complete
   lines in order (partial trailing data is held). Lines from one coalescing
-  window are delivered together.
+  window are delivered together. When the channel closes with partial data
+  held, that data is delivered as one last line right before `channel.closed`:
+  it was never terminated, so for NDJSON it is a message cut short (the daemon
+  client recognises it by the close that follows, `UNPARSED_CLOSE_GRACE_MS`).
 - `{ type: "channel.data", channelId, base64 }` — `framing: "raw"`.
 - `{ type: "channel.closed", channelId, error? }` — always emitted once per
   channel, including when SSH drops. Web reopens after `ssh.state` connected.

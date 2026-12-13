@@ -10,7 +10,13 @@ export interface FakeChannel {
   readonly written: string[];
   /** Deliver lines to the web app (as `channel.lines`). */
   push(...lines: string[]): void;
-  /** Close from the remote side (emits `channel.closed`). */
+  /**
+   * Deliver raw inbound bytes the way the native shell frames them
+   * (ios LineFramer): split on "\n", the unterminated rest held for the next
+   * chunk, each whole line decoded as UTF-8.
+   */
+  pushBytes(chunk: Uint8Array | string): void;
+  /** Close from the remote side (emits `channel.closed`); like the shell, held unterminated bytes go first as a last line. */
   close(error?: string): void;
   closed: boolean;
 }
@@ -111,14 +117,33 @@ export class FakeBridge extends BaseBridge {
         if (this.ssh.state !== "connected") throw "not_connected: ssh is " + this.ssh.state;
         const channelId = `ch${this.nextChannel++}`;
         const bridge = this;
+        const utf8 = new TextDecoder();
+        let pending = new Uint8Array(0);
         const ch: FakeChannel = {
           channelId,
           port: p.port,
           written: [],
           closed: false,
           push: (...lines) => { if (!ch.closed) bridge.emit({ type: "channel.lines", channelId, lines }); },
+          pushBytes: (chunk) => {
+            if (ch.closed) return;
+            const bytes = typeof chunk === "string" ? new TextEncoder().encode(chunk) : chunk;
+            const joined = new Uint8Array(pending.length + bytes.length);
+            joined.set(pending);
+            joined.set(bytes, pending.length);
+            const lines: string[] = [];
+            let start = 0;
+            for (let nl = joined.indexOf(10, start); nl !== -1; nl = joined.indexOf(10, start)) {
+              lines.push(utf8.decode(joined.subarray(start, nl)));
+              start = nl + 1;
+            }
+            pending = joined.slice(start);
+            if (lines.length) bridge.emit({ type: "channel.lines", channelId, lines });
+          },
           close: (error) => {
             if (ch.closed) return;
+            if (pending.length) bridge.emit({ type: "channel.lines", channelId, lines: [utf8.decode(pending)] });
+            pending = new Uint8Array(0);
             ch.closed = true;
             bridge.channels.delete(channelId);
             bridge.emit(error === undefined ? { type: "channel.closed", channelId } : { type: "channel.closed", channelId, error });
