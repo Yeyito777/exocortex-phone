@@ -54,13 +54,6 @@ import { currentView, flagsForView, isFoldedView, offersChat, type TranscriptVie
 import { reportResume, startup } from "./ops/startup";
 import { startPresence, type PresenceTracker } from "./presence";
 
-/**
- * How the chat view sends while a turn runs (Exocortex tui/src/queue.ts
- * CHAT_SEND_TIMING): at once and without a choice, steering into the running
- * turn at its next boundary, so that turn's end becomes his reply.
- */
-export const CHAT_SEND_TIMING: QueueTiming = "next-turn";
-
 /** A message sent from the chat view that the daemon refused: its bubble stays, marked (TUI failedSends). */
 export interface FailedSend {
   id: string;
@@ -161,7 +154,7 @@ export class App {
   readonly ops: Ops;
   /** Scratchpad contents by hash and open cards (state/scratchpad.ts). */
   readonly scratchpads: ScratchpadStore;
-  readonly ssh = signal<SSHState | null>(null);
+  readonly ssh: ReadonlySignal<SSHState | null>;
   /** SSH + daemon state in the app's one wording (state/connection.ts). */
   readonly connection: ReadonlySignal<ConnectionView>;
   readonly appState = signal<"active" | "inactive" | "background">("active");
@@ -187,6 +180,7 @@ export class App {
         if (level !== "debug") bridge.send("shell.log", { level, message, ...(data !== undefined ? { data } : {}) });
       },
     });
+    this.ssh = this.client.ssh;
     this.settings = new SettingsStore(this.persist);
     this.drafts = new DraftStore(this.persist, bridge);
     this.ui = new UiStore(this.persist, () => [...this.sidebar.expanded.value]);
@@ -210,7 +204,16 @@ export class App {
     });
     this.ops = new Ops(this);
     this.scratchpads = new ScratchpadStore(this.persist);
-    this.client.capabilityExtras = () => ({ scratchpadHashes: this.scratchpads.hashes() });
+    this.client.capabilityExtras = () => {
+      const open = this.ui.openConvId.peek();
+      return {
+        scratchpadHashes: this.scratchpads.hashes(),
+        sidebarView: {
+          folderView: "tree", currentFolderId: null, expandedFolderIds: [...this.sidebar.expanded.peek()],
+          scrollOffset: 0, rows: Math.ceil((globalThis.innerHeight || 844) / 40), conversationIds: open ? [open] : [],
+        },
+      };
+    };
     this.connection = computed(() => connectionView(this.client.status.value, this.ssh.value, this.client.lastError.value));
   }
 
@@ -275,6 +278,7 @@ export class App {
     let lastSavedRev = -1;
     this.sidebarActions.start();
     this.disposers.push(
+      this.queueOps.watchDeliveries(),
       this.client.onEvents((events) => {
         const t0 = performance.now();
         batch(() => { for (const e of events) this.handleEvent(e); });
@@ -282,7 +286,6 @@ export class App {
         if (ms > 16) dlog(`[app] slow event batch ${ms.toFixed(1)} ms`, events.map((e) => e.type).join(","));
       }),
       this.client.onConnected((ctx) => this.onConnected(ctx)),
-      this.bridge.on("ssh.state", (s) => { const { type: _t, ...st } = s; this.ssh.value = st; }),
       this.bridge.on("app.state", (e) => this.onAppState(e.state)),
       this.bridge.on("keyboard", (e) => { const { type: _t, ...k } = e; this.ui.keyboard.value = k; }),
       this.bridge.on("notifications.tapped", (e) => this.onNotificationTap(e.tap.data, e.tap.threadId)),
@@ -339,7 +342,6 @@ export class App {
         this.ui.save();
       }),
     );
-    void this.bridge.call("ssh.status").then((s) => { this.ssh.value = s; }, () => {});
     void this.bridge.call("identity.get").then((id) => { this.identity.value = id; }, () => {});
     const generationLoaded = this.generation.load().catch(() => {});
     const draftsLoaded = this.drafts.load().then(() => {
@@ -373,7 +375,7 @@ export class App {
     // Prefetch the lazy renderers so math/code never flash as raw text on first sight (PAR-155).
     setTimeout(() => { void loadKatex().catch(() => {}); void loadHighlight().catch(() => {}); }, 1200);
     // Warm the rest of the transcript cache in the background.
-    setTimeout(() => void this.transcripts.loadCacheIndex().then((ids) => this.transcripts.hydrateFromCache(ids.filter((id) => !this.transcripts.peek(id)))), 1500);
+    this.disposers.push(this.transcripts.warmRecent());
   }
 
   /**
@@ -544,16 +546,33 @@ export class App {
   // ── event routing ─────────────────────────────────────────────────
 
   handleEvent(e: Event): void {
+    if (e.type === "conversations_list" && e.sidebarPartial) {
+      // The rest is in flight. No deletion reconciliation, badge persistence
+      // or pending edit acknowledgement against an incomplete membership.
+      if (!this.sidebar.loaded.peek() && !this.sidebar.pending.size) {
+        this.sidebar.replaceAll(e.conversations, e.folders, true);
+        this.sidebar.firstPageCounts.value = e.sidebarPartial.folderConversationCounts;
+        startup.mark("sidebarFirstPage");
+      }
+      return;
+    }
     if (this.turns.suppresses(e)) return;
     const convId = (e as { convId?: string }).convId;
     if (this.ops.observe(e, e.type === "conversation_updated" ? this.sidebar.conversations.value.get(e.summary.id) : undefined)) return;
     switch (e.type) {
+      case "chat_preview": {
+        if (e.convId !== this.ui.openConvId.peek() || this.viewOf(e.convId) !== "chat") break;
+        const store = this.transcripts.peek(e.convId);
+        store?.showPreview(e);
+        if (store?.preview.peek()) startup.mark("chatPreview");
+        break;
+      }
       case "conversation_loaded": {
         const store = this.transcripts.peek(e.convId);
         if (!store) return;
-        // Loads of one conversation are answered in wire order, so every answer is a
-        // fresh snapshot for this store (stores are per conversation; a chat we left
-        // cannot leak into another). Never drop one: the newer request may fail.
+        // An A → B → A switch can have two opens in flight. An older page
+        // cannot finish the latest spinner or replace its render-only preview.
+        if (e.reqId && store.loadReqId && e.reqId !== store.loadReqId) return;
         dlog("[app] conversation_loaded", e.reqId, "latest", store.loadReqId, "entries", e.entries.length);
         store.dispatch(e);
         store.loading.value = false;
@@ -564,13 +583,13 @@ export class App {
           store.loadingOlder.value = true;
           store.olderError.value = null;
         }
-        this.afterLoaded(store.convId, e);
+        if (e.convId === this.ui.openConvId.peek() && e.reqId === store.loadReqId) this.afterLoaded(store.convId, e);
         this.transcripts.saveSoon(e.convId);
         break;
       }
       case "conversation_history_loaded": {
         const store = this.transcripts.peek(e.convId);
-        if (!store || (store.historyReqId && e.reqId !== store.historyReqId)) return;
+        if (!store || (e.reqId && e.reqId !== store.historyReqId)) return;
         store.dispatch(e);
         store.loadingOlder.value = false;
         store.historyReqId = null;
@@ -627,7 +646,7 @@ export class App {
           if (store && (e.type === "message_complete" || e.type === "streaming_stopped" || e.type === "history_updated")) {
             this.transcripts.saveSoon(convId);
           }
-          if (store?.current.needsReload) this.requestLoad(convId);
+          if (store?.current.needsReload && !store.loading.peek() && convId === this.ui.openConvId.peek()) this.requestLoad(convId);
         }
     }
   }
@@ -635,14 +654,22 @@ export class App {
   private afterLoaded(convId: string, e: ConversationLoadedEvent): void {
     const store = this.transcripts.peek(convId);
     if (!store) return;
+    // Chat already requests enough visible rows. Transcript asks near the
+    // top (including sparse first screens); hidden work loads when revealed.
+    if (this.viewOf(convId) === "chat") return;
     // Pre-buffer one more page so the first upward scroll never waits (an older daemon did not push it).
     const visible = store.current.messages.length;
     if (e.hasOlderHistory && visible < 24) this.loadOlder(convId, "initial-backfill");
     if (!this.foldedLoads()) return;
     // Folded: fetch the newest screen's work in the background, so opening the newest fold or
     // Show all work at the bottom needs no round trip (TUI: prefetchBottomScreen).
-    const { rows, cols } = historyViewport();
-    void this.elided.fill(convId, (msgs, skip) => bottomScreenRefs(msgs, rows, Math.max(20, cols - 6), skip), { maxBytes: PREFETCH_SCREEN_BYTES, perBlock: true });
+    // Let the immediately following page land first so a short opening
+    // window can prefetch the whole screen with one request.
+    setTimeout(() => {
+      if (this.ui.openConvId.peek() !== convId || store.loadReqId !== e.reqId || !this.foldedLoads() || this.viewOf(convId) === "chat") return;
+      const { rows, cols } = historyViewport();
+      void this.elided.fill(convId, (msgs, skip) => bottomScreenRefs(msgs, rows, Math.max(20, cols - 6), skip), { maxBytes: PREFETCH_SCREEN_BYTES, perBlock: true });
+    }, 0);
   }
 
   /**
@@ -697,7 +724,11 @@ export class App {
     this.ui.save();
     // Detail is per conversation (the TUI's Ctrl+Shift+I), Chat/Messages/Work are saved.
     if (prev !== convId) this.ui.toolOutput.value = false;
-    if (prev && prev !== convId) this.client.send({ type: "unsubscribe", convId: prev });
+    if (prev && prev !== convId) {
+      const old = this.transcripts.peek(prev);
+      if (old) old.preview.value = null;
+      this.client.send({ type: "unsubscribe", convId: prev });
+    }
     if (!convId) return;
     this.bridge.send("notifications.remove", { threadId: convId });
     const store = this.transcripts.get(convId);
@@ -711,23 +742,44 @@ export class App {
     const store = this.transcripts.get(convId);
     const reqId = this.client.newReqId("load");
     dlog("[app] requestLoad", convId, reqId, ctx ? "handshake" : "request");
+    store.preview.value = null;
+    store.loadError.value = null;
     store.loadReqId = reqId;
     store.historyReqId = null;
     store.loadingOlder.value = false;
     store.loading.value = true;
+    // Before the channel opens, onConnected will request only the final
+    // selection. A second request queued for "ready" would reopen old tabs.
+    const status = this.client.status.peek();
+    if (!ctx && status !== "ready" && status !== "handshaking") {
+      void this.client.waitForReady().catch(() => {
+        if (store.loadReqId !== reqId || this.ui.openConvId.peek() !== convId) return;
+        store.loading.value = false;
+        store.loadError.value = "Waiting for a connection. Your draft is safe.";
+      });
+      return;
+    }
     const { rows, cols } = historyViewport();
     // Folded turns are a few rows each, so the daemon sends more of them (PAR-403), and
     // without the work they hide (history-folded-elision; fetched when shown).
     const folded = this.foldedLoads();
-    // The next older page follows from the same snapshot: opening is one round trip.
-    const initialBackfill = { reqId: this.client.newReqId("hist"), turns: INITIAL_BACKFILL_TURNS };
-    // The chat view (with folded): for an owner chat the daemon sizes the window by what Chat shows, so one
-    // round trip fills the screen (Exocortex 68bbfa9f; cold opens since 6fc6ce5c); other conversations ignore it.
     const chat = folded && currentView(this.viewFlags(), true) === "chat";
-    const cmd = { type: "load_conversation" as const, reqId, convId, requestedAt: Date.now(), turns: 10, viewport: { rows, cols, ...(folded ? { folded } : {}), ...(chat ? { chat } : {}) }, initialBackfill };
-    const req = ctx ? ctx.request(cmd, { accept: (e) => e.type === "conversation_loaded" }) : this.client.request(cmd, { accept: (e) => e.type === "conversation_loaded" });
+    const ownerChat = chat && this.viewOf(convId) === "chat";
+    const historyBase = store.historyBase;
+    const preview = ownerChat && !historyBase && !store.current.loaded && !store.current.messages.length;
+    // Preview and initialBackfill are mutually exclusive on the wire. Chat
+    // pages by proximity to the top. Other views keep their speculative page.
+    const cmd = {
+      type: "load_conversation" as const, reqId, convId, requestedAt: Date.now(), turns: 10,
+      viewport: { rows, cols, ...(folded ? { folded } : {}), ...(chat ? { chat } : {}) },
+      ...(preview ? { chatPreview: true as const } : {}),
+      ...(!ownerChat && !historyBase ? { initialBackfill: { reqId: this.client.newReqId("hist"), turns: INITIAL_BACKFILL_TURNS } } : {}),
+    };
+    const options = { historyBase: historyBase ?? undefined, accept: (e: Event) => e.type === "conversation_loaded", waitForReady: false };
+    const req = ctx ? ctx.request(cmd, options) : this.client.request(cmd, options);
     req.catch((err: unknown) => {
       if (store.loadReqId !== reqId) return;
+      store.preview.value = null;
       store.loading.value = false;
       store.loadError.value = err instanceof DaemonError ? err.message : "The conversation did not respond. Retry to resync; your draft is safe.";
     });
@@ -816,7 +868,7 @@ export class App {
   isStreaming(convId: string | null): boolean {
     if (!convId) return false;
     const store = this.transcripts.peek(convId);
-    return !!store?.current.pending || !!this.sidebar.conversations.value.get(convId)?.streaming;
+    return !!store?.streaming.value || !!this.sidebar.conversations.value.get(convId)?.streaming;
   }
 
   /**
@@ -872,7 +924,7 @@ export class App {
     if (this.isStreaming(convId)) {
       // The chat sends like a messaging app: no choice, the bubble shows as delivered.
       const chat = this.viewOf(convId) === "chat";
-      return this.queueMessage(convId, body, timing ?? (chat ? CHAT_SEND_TIMING : "message-end"), images, { ...origin, ...(chat ? { fromChat: true } : {}) }, reply);
+      return this.queueMessage(convId, body, this.queueOps.timingFor(convId, timing), images, { ...origin, ...(chat ? { fromChat: true } : {}) }, reply);
     }
     return this.sendMessage(convId, body, images, origin, reply);
   }

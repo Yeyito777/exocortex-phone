@@ -319,6 +319,23 @@ function latestStep(blocks: readonly Block[]): number {
   return -1;
 }
 
+/**
+ * All live-block inputs to planFolded. A chunk extending the same visible
+ * step leaves the history plan intact. Replacements (streaming_sync) can
+ * change the step and counts without changing the number of blocks.
+ */
+export function liveFoldShape(blocks: readonly Block[]): string {
+  const step = latestStep(blocks);
+  let calls = 0, texts = 0;
+  for (let i = 0; i < blocks.length; i++) {
+    if (i === step) continue;
+    const block = blocks[i]!;
+    if (block.type === "tool_call") calls++;
+    else if (hasText(block)) texts++;
+  }
+  return `${blocks.length}:${step}:${calls}:${texts}`;
+}
+
 export const turnKey = (head: Msg): string => `turn:${head.key}`;
 
 /** An informational transcript notice (TUI: isInformationalNotice): it folds with its turn's work. */
@@ -877,6 +894,7 @@ export function sameRun(a: RunFold | null | undefined, b: RunFold | null | undef
 export function sameFold(a: AssistantFold | LiveFold | null | undefined, b: AssistantFold | LiveFold | null | undefined): boolean {
   if (a === b) return true;
   if (!a || !b || a.summary !== b.summary || a.turn !== b.turn || a.open !== b.open) return false;
+  if (("metaHidden" in a ? !!a.metaHidden : false) !== ("metaHidden" in b ? !!b.metaHidden : false)) return false;
   if (("chat" in a ? a.chat : undefined) !== ("chat" in b ? b.chat : undefined)) return false;
   const ra = "revealed" in a ? a.revealed : null, rb = "revealed" in b ? b.revealed : null;
   if (ra?.msg !== rb?.msg || ra?.block !== rb?.block) return false;

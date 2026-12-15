@@ -413,7 +413,7 @@ if (args.has("--live")) {
   await check("live: drag to reorder within a folder", async () => {
     // Two unpinned chats in `sub`: B (top) and C. Drag C above B.
     await reveal(p, `c:${C}`);
-    const order = () => appEval<string[]>(p, `return app.sidebar.rows.value.filter((r) => r.kind === "conv" && r.conv.folderId === ${JSON.stringify(sub)}).map((r) => r.conv.id);`);
+    const order = () => appEval<string[]>(p, `return app.sidebar.rows.value.filter((r) => r.kind === "conv" && app.sidebar.conversations.peek().get(r.id)?.folderId === ${JSON.stringify(sub)}).map((r) => r.id);`);
     const before = await order();
     const top = before[0]!;
     const moving = before[1]!;

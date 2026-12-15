@@ -3,6 +3,9 @@ import { afterEach, describe, expect, test } from "bun:test";
 import { FakeBridge, fakeWAV } from "../src/bridge/fake";
 import type { DisplayEntry, Event, ImageAttachment } from "../src/daemon/types";
 import { App } from "../src/state/app";
+import { queueTimingOptions } from "../src/state/queue-ops";
+import { PROVIDER_IDS } from "../src/daemon/protocol/messages";
+import { LONG_CHRONO_SLEEP_THRESHOLD_MS } from "../src/daemon/protocol/chrono";
 import {
   ATTACH_ERRORS, MAX_DOCUMENT_TEXT, fileEnvelope, fromMediaFile, resolveText, splitEnvelopes, type FileItem,
 } from "../src/state/attachments";
@@ -296,6 +299,69 @@ describe("voice", () => {
 
 describe("queue", () => {
   const entry = (id: string, extra: Record<string, unknown> = {}) => ({ id, convId: "c1", text: `text ${id}`, timing: "message-end" as const, source: "daemon" as const, createdAt: 1, ...extra });
+
+  test("Chat takes the first option, only OpenAI steers, and explicit timings survive", async () => {
+    const { app, daemon } = await ready();
+    daemon.on("queue_message", (cmd, d) => d.reply(cmd, { type: "ack" }));
+    const last = () => daemon.received.filter((c) => c.type === "queue_message").at(-1);
+    for (const provider of [...PROVIDER_IDS, undefined]) {
+      expect(queueTimingOptions(provider)).toEqual(provider === "openai"
+        ? ["steer", "next-turn", "message-end"] : ["next-turn", "message-end"]);
+      if (!provider) continue;
+      app.sidebar.patch("c1", { provider, streaming: true, ownerChat: true });
+      expect(app.queueOps.asksTiming("c1")).toBe(false);
+      app.voice.insert("c1", "more");
+      expect(await app.submit(app.drafts.get("c1"))).toBe(true);
+      expect(last()).toMatchObject({ timing: provider === "openai" ? "steer" : "next-turn", text: "more" });
+    }
+    app.sidebar.patch("c1", { provider: "openai", ownerChat: undefined });
+    expect(app.queueOps.asksTiming("c1")).toBe(true);
+    for (const timing of queueTimingOptions("openai")) {
+      expect(await app.submit("also", { timing })).toBe(true);
+      expect(last()).toMatchObject({ timing });
+    }
+    app.sidebar.patch("c1", { provider: "gemini" });
+    expect(await app.submit("stale menu", { timing: "steer" })).toBe(true);
+    expect(last()).toMatchObject({ timing: "next-turn" });
+  });
+
+  test("Chrono short waits wake only for personal steers, long waits also for next-turn, never message-end", async () => {
+    const { app, daemon } = await ready();
+    const task = { id: "chrono:wait:c1", kind: "chrono", chronoMode: "wait", title: "wait", startedAt: 0, dueAt: LONG_CHRONO_SLEEP_THRESHOLD_MS } as const;
+    app.sidebar.patch("c1", { streaming: true, provider: "openai", tasks: [task] });
+    expect(app.queueOps.asksTiming("c1")).toBe(true);
+    daemon.push({ type: "queue_updated", messages: [
+      entry("s", { timing: "steer" }), entry("n", { timing: "next-turn" }), entry("a", { timing: "next-turn", automation: { kind: "chrono_wake" } }),
+      entry("end"), entry("auto-end", { automation: { kind: "chrono_wake" } }), entry("global", { source: "global-idle" }),
+    ] });
+    await until(() => app.sidebar.queue.value.length === 6);
+    expect([...app.queueOps.delivering.value]).toEqual(["s"]);
+    app.sidebar.patch("c1", { tasks: [{ ...task, dueAt: task.dueAt + 1 }] });
+    expect([...app.queueOps.delivering.value]).toEqual(["s", "n", "a"]);
+    expect(app.queueOps.asksTiming("c1")).toBe(false);
+    expect(app.queueOps.timingFor("c1")).toBe("steer");
+    app.sidebar.patch("c1", { provider: "anthropic" });
+    expect(app.queueOps.timingFor("c1")).toBe("next-turn");
+    expect(app.queueOps.timingFor("c1", "message-end")).toBe("message-end");
+    app.sidebar.patch("c1", { tasks: [] });
+    expect([...app.queueOps.delivering.value]).toEqual(["s", "n", "a"]);
+    daemon.push({ type: "queue_updated", messages: [] });
+    await until(() => !app.sidebar.queue.value.length);
+    expect(app.queueOps.delivering.value.size).toBe(0);
+  });
+
+  test("editing a queued message can steer only an OpenAI conversation", async () => {
+    const { app, daemon } = await ready();
+    daemon.push({ type: "queue_updated", messages: [entry("q"), entry("idle", { source: "global-idle" })] });
+    await until(() => app.sidebar.queue.value.length === 2);
+    daemon.on("update_queued_message", (cmd, d) => d.reply(cmd, { type: "ack" }));
+    await app.queueOps.update("q", "first", "steer");
+    app.sidebar.patch("c1", { provider: "openai" });
+    await app.queueOps.update("q", "second", "steer");
+    await app.queueOps.update("idle", "third", "steer");
+    expect(daemon.received.filter((c) => c.type === "update_queued_message").map((c) => c.timing))
+      .toEqual(["next-turn", "steer", "message-end"]);
+  });
 
   test("unqueue keeps the row until acknowledged; a rejection keeps it and shows the error", async () => {
     const { app, daemon } = await ready();

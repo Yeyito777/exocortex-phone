@@ -12,9 +12,7 @@
 import { batch, computed, signal, type ReadonlySignal } from "@preact/signals";
 import type { ConversationSummary, Event, FolderSummary, QueuedMessageInfo, SidebarItemRef } from "../daemon/types";
 import {
-  addToFolderActivity,
   compareSidebarOrder,
-  conversationActivity,
   convKey,
   emptyFolderActivity,
   folderKey,
@@ -23,6 +21,7 @@ import {
   type FolderActivity,
   type ItemKey,
 } from "./sidebar-model";
+import { ActivityIndex } from "./sidebar-activity";
 import { PendingEdits } from "./sidebar-pending";
 
 export { conversationActivity } from "./sidebar-model";
@@ -30,24 +29,24 @@ export type { ActivityKind, ConvActivity, FolderActivity } from "./sidebar-model
 
 export type SidebarItem =
   | { type: "folder"; id: string; folder: FolderSummary }
-  | { type: "conversation"; id: string; conv: ConversationSummary };
+  | { type: "conversation"; id: string; pinned: boolean; sortOrder: number };
 
 export type SidebarRow =
   | { kind: "header"; key: string; label: string; count?: number }
   | { kind: "divider"; key: string; depth: number }
   | { kind: "folder"; key: string; folder: FolderSummary; depth: number; open: boolean }
-  | { kind: "conv"; key: string; conv: ConversationSummary; depth: number };
+  | { kind: "conv"; key: string; id: string; depth: number };
 
 function itemPinned(i: SidebarItem): boolean {
-  return i.type === "folder" ? i.folder.pinned : i.conv.pinned;
+  return i.type === "folder" ? i.folder.pinned : i.pinned;
 }
 
 function compareItems(a: SidebarItem, b: SidebarItem): number {
   const pa = itemPinned(a);
   const pb = itemPinned(b);
   if (pa !== pb) return pa ? -1 : 1;
-  const oa = a.type === "folder" ? a.folder.sortOrder : a.conv.sortOrder;
-  const ob = b.type === "folder" ? b.folder.sortOrder : b.conv.sortOrder;
+  const oa = a.type === "folder" ? a.folder.sortOrder : a.sortOrder;
+  const ob = b.type === "folder" ? b.folder.sortOrder : b.sortOrder;
   if (oa !== ob) return oa - ob;
   if (a.type !== b.type) return a.type === "conversation" ? -1 : 1;
   return a.id < b.id ? -1 : a.id > b.id ? 1 : 0;
@@ -66,6 +65,11 @@ export class SidebarStore {
   readonly pending = new PendingEdits();
   /** Bumps on structural (non-live) sidebar changes: placement, titles, flags, membership. */
   readonly structureRev = signal(0);
+  // Layout depends only on membership/placement. Rows resolve live content by id.
+  private readonly layoutRev = signal(0);
+  private readonly titleRev = signal(0);
+  private readonly index = new ActivityIndex();
+  private projected = false;
   /** An authoritative list arrived from the daemon this session. */
   readonly loaded = signal(false);
   readonly fromCache = signal(false);
@@ -73,6 +77,7 @@ export class SidebarStore {
    * Folder totals saved with the first-paint cache, which holds only the rows
    * the sidebar shows at once: shown until a whole list (stored or live) is in.
    */
+  readonly firstPageCounts = signal<Record<string, number> | null>(null);
   readonly cachedFolderActivity = signal<ReadonlyMap<string, FolderActivity> | null>(null);
   readonly search = signal("");
   readonly expanded = signal<ReadonlySet<string>>(new Set());
@@ -147,7 +152,8 @@ export class SidebarStore {
         else byParent.set(key, [item]);
       };
       for (const f of folders.values()) push(f.parentId, { type: "folder", id: f.id, folder: f });
-      for (const c of this.conversations.value.values()) push(c.folderId, { type: "conversation", id: c.id, conv: c });
+      void this.layoutRev.value;
+      for (const c of this.conversations.peek().values()) push(c.folderId, { type: "conversation", id: c.id, pinned: c.pinned, sortOrder: c.sortOrder });
       for (const list of byParent.values()) list.sort(compareItems);
       return byParent;
     });
@@ -165,76 +171,58 @@ export class SidebarStore {
       return out;
     });
 
-    // Per-row results are reused while their inputs are identical (a live update recomputes one row).
-    const memo = new WeakMap<ConversationSummary, { q: readonly QueuedMessageInfo[] | undefined; local: boolean; muted: boolean; a: ConvActivity }>();
-    this.activity = computed(() => {
-      const out = new Map<string, ConvActivity>();
-      const q = this.queueByConv.value;
-      const local = this.localStreaming.value;
-      const muted = this.mutedFolders.value;
-      for (const c of this.conversations.value.values()) {
-        const cq = q.get(c.id);
-        const isLocal = c.id === local;
-        const isMuted = !!c.folderId && muted.has(c.folderId);
-        const hit = memo.get(c);
-        if (hit && hit.q === cq && hit.local === isLocal && hit.muted === isMuted) { out.set(c.id, hit.a); continue; }
-        const a = conversationActivity(c, cq ?? [], isLocal, isMuted);
-        memo.set(c, { q: cq, local: isLocal, muted: isMuted, a });
-        out.set(c.id, a);
-      }
-      return out;
-    });
-
+    const activity = computed(() => this.index.read(
+      this.conversations.value, this.folders.value, this.mutedFolders.value,
+      this.queueByConv.value, this.localStreaming.value,
+    ));
+    this.activity = computed(() => activity.value.rows);
+    this.totals = computed(() => activity.value.totals);
     this.folderActivity = computed(() => {
-      const folders = this.folders.value;
-      const q = this.queueByConv.value;
-      const local = this.localStreaming.value;
-      const out = new Map<string, FolderActivity>();
-      const cached = this.cachedFolderActivity.value;
-      if (cached) {
-        for (const id of folders.keys()) out.set(id, { ...emptyFolderActivity(), ...cached.get(id) });
+      const counts = this.firstPageCounts.value;
+      if (counts) {
+        const out = new Map<string, FolderActivity>();
+        for (const [id, a] of activity.value.folders) out.set(id, { ...a, count: counts[id] ?? a.count });
         return out;
       }
-      for (const id of folders.keys()) out.set(id, emptyFolderActivity());
-      const mutedFolders = this.mutedFolders.value;
-      for (const c of this.conversations.value.values()) {
-        const folderMuted = !!c.folderId && mutedFolders.has(c.folderId);
-        let fid = c.folderId ?? null;
-        const seen = new Set<string>();
-        while (fid && !seen.has(fid)) {
-          seen.add(fid);
-          const agg = out.get(fid);
-          if (!agg) break;
-          addToFolderActivity(agg, c, q.get(c.id) ?? [], c.id === local, folderMuted);
-          fid = folders.get(fid)?.parentId ?? null;
-        }
-      }
+      const cached = this.cachedFolderActivity.value;
+      if (!cached) return activity.value.folders;
+      const out = new Map<string, FolderActivity>();
+      for (const id of this.folders.value.keys()) out.set(id, { ...emptyFolderActivity(), ...cached.get(id) });
       return out;
     });
 
-    this.totals = computed(() => {
-      let streaming = 0, unread = 0, messages = 0;
-      for (const a of this.activity.value.values()) {
-        if (a.kind === "streaming") streaming += 1;
-        else if (a.kind === "unread") unread += 1;
-        messages += a.messages;
-      }
-      return { streaming, unread, messages };
+    // Build the flat order only on first search. Keystrokes scan normalized
+    // labels and count every match but retain only the first screenfuls.
+    const searchOrder = computed(() => [...this.children.value.values()].flat().sort(compareItems));
+    const searchIndex = computed(() => {
+      void this.titleRev.value;
+      const convs = this.conversations.peek();
+      return searchOrder.value.map((item) => {
+        const title = item.type === "folder" ? item.folder.name || "Folder" : searchTitle(convs.get(item.id)!);
+        return { item, label: title.toLowerCase() };
+      });
     });
-
     const searchHits = computed(() => {
-      const query = this.search.value.trim();
-      return query ? this.searchItems(query) : null;
+      const query = this.search.value.trim().toLowerCase();
+      if (!query) return null;
+      let count = 0;
+      const items: SidebarItem[] = [];
+      for (const { item, label } of searchIndex.value) {
+        if (!label.includes(query)) continue;
+        count++;
+        if (count <= SEARCH_LIMIT) items.push(item);
+      }
+      return { items, count };
     });
-    this.searchCount = computed(() => searchHits.value?.length ?? null);
+    this.searchCount = computed(() => searchHits.value?.count ?? null);
     this.rows = computed(() => {
       const hits = searchHits.value;
       if (!hits) return this.treeRows();
-      const rows: SidebarRow[] = [{ kind: "header", key: "h:search", label: "Search results", count: hits.length }];
-      for (const i of hits.slice(0, SEARCH_LIMIT)) {
+      const rows: SidebarRow[] = [{ kind: "header", key: "h:search", label: "Search results", count: hits.count }];
+      for (const i of hits.items) {
         rows.push(i.type === "folder"
           ? { kind: "folder", key: `f:${i.id}`, folder: i.folder, depth: 0, open: false }
-          : { kind: "conv", key: `c:${i.id}`, conv: i.conv, depth: 0 });
+          : { kind: "conv", key: `c:${i.id}`, id: i.id, depth: 0 });
       }
       return rows;
     });
@@ -260,7 +248,7 @@ export class SidebarStore {
             walk(item.id, depth + 1);
           }
         } else {
-          rows.push({ kind: "conv", key: `c:${item.id}`, conv: item.conv, depth });
+          rows.push({ kind: "conv", key: `c:${item.id}`, id: item.id, depth });
         }
       });
     };
@@ -268,22 +256,30 @@ export class SidebarStore {
     return rows;
   }
 
-  /** Flat search results across all folders: titles (marks stripped) and folder names, pinned first. */
-  private searchItems(query: string): SidebarItem[] {
-    const q = query.toLowerCase();
-    const out: SidebarItem[] = [];
-    for (const f of this.folders.value.values()) if ((f.name || "Folder").toLowerCase().includes(q)) out.push({ type: "folder", id: f.id, folder: f });
-    for (const c of this.conversations.value.values()) if (searchTitle(c).toLowerCase().includes(q)) out.push({ type: "conversation", id: c.id, conv: c });
-    return out.sort(compareItems);
-  }
-
   // ── authoritative ingest ──────────────────────────────────────────
 
   /** Re-derive the displayed maps (authoritative + unsettled edits). */
-  private publish(structural = true): void {
+  private publish(structural = true, changed?: readonly string[]): void {
     const shown = this.pending.overlay(this.authConversations.peek(), this.authFolders.peek());
     batch(() => {
-      if (shown.conversations !== this.conversations.peek()) this.conversations.value = shown.conversations;
+      const prev = this.conversations.peek();
+      if (shown.conversations !== prev) {
+        // An optimistic overlay can change several unrelated rows as edits
+        // settle. Only apply deltas between two unprojected maps.
+        if (changed && shown.conversations === this.authConversations.peek() && !this.projected) {
+          for (const id of changed) {
+            this.index.change(id);
+            const a = prev.get(id), b = shown.conversations.get(id);
+            if (!a || !b || a.folderId !== b.folderId || a.pinned !== b.pinned || a.sortOrder !== b.sortOrder) this.layoutRev.value++;
+            else if (a.title !== b.title) this.titleRev.value++;
+          }
+        } else {
+          this.index.reset();
+          this.layoutRev.value++;
+        }
+        this.projected = shown.conversations !== this.authConversations.peek();
+        this.conversations.value = shown.conversations;
+      }
       if (shown.folders !== this.folders.peek()) this.folders.value = shown.folders;
       if (structural) this.structureRev.value += 1;
     });
@@ -317,11 +313,17 @@ export class SidebarStore {
     const prevC = this.authConversations.peek();
     const prevF = this.authFolders.peek();
     let same = true;
+    // A reconnect can return the same membership with just a few live changes.
+    let changed: string[] | undefined = prevC.size === conversations.length ? [] : undefined;
     const nextC = new Map<string, ConversationSummary>();
     for (const c of conversations) {
       const old = prevC.get(c.id);
       const keep = old && shallowEqual(old, c) ? old : c;
-      if (keep !== old) same = false;
+      if (keep !== old) {
+        same = false;
+        if (!old) changed = undefined;
+        else changed?.push(c.id);
+      }
       nextC.set(c.id, keep);
       this.optimisticConvs.delete(c.id);
     }
@@ -344,11 +346,12 @@ export class SidebarStore {
       if (sameF) nextF = null;
     }
     batch(() => {
+      this.firstPageCounts.value = null;
       if (!partial) this.cachedFolderActivity.value = null;
       this.setAuth(same ? null : nextC, nextF);
       if (!fromCache) this.loaded.value = true;
       this.fromCache.value = fromCache;
-      this.publish(!same || !!nextF);
+      this.publish(!same || !!nextF, nextC.size === prevC.size ? changed : undefined);
     });
   }
 
@@ -362,7 +365,7 @@ export class SidebarStore {
     const next = new Map(this.authConversations.peek());
     next.set(summary.id, summary);
     this.setAuth(next, null, e);
-    this.publish(!prev || isStructuralChange(prev, summary));
+    this.publish(!prev || isStructuralChange(prev, summary), [summary.id]);
   }
 
   /** A chat being created: shown at once, kept until the daemon lists it or the creation fails. */
@@ -477,7 +480,7 @@ export class SidebarStore {
           for (const f of e.folders ?? []) folders.set(f.id, f);
         }
         this.setAuth(convs, folders, e);
-        this.publish();
+        this.publish(true, [...(e.removedConversationIds ?? []), ...(e.conversations ?? []).map((c) => c.id)]);
         return true;
       }
       case "queue_updated": {
@@ -501,7 +504,7 @@ export class SidebarStore {
     const next = new Map(this.authConversations.peek());
     next.set(id, { ...prev, ...fields });
     this.setAuth(next, null, e);
-    this.publish();
+    this.publish(true, [id]);
   }
 
   // ── queries ───────────────────────────────────────────────────────
@@ -563,6 +566,7 @@ function isStructuralChange(a: ConversationSummary, b: ConversationSummary): boo
 }
 
 function shallowEqual(a: object, b: object): boolean {
+  if (a === b) return true;
   const ka = Object.keys(a);
   if (ka.length !== Object.keys(b).length) return false;
   for (const k of ka) {

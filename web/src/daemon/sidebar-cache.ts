@@ -78,7 +78,7 @@ export function sha256Hex(bytes: Uint8Array): string {
 
 const encoder = new TextEncoder();
 
-async function hashText(text: string): Promise<string> {
+export async function digestHex(text: string): Promise<string> {
   const bytes = encoder.encode(text);
   const subtle = typeof crypto !== "undefined" ? crypto.subtle : undefined;
   if (subtle) {
@@ -86,10 +86,14 @@ async function hashText(text: string): Promise<string> {
       const d = new Uint8Array(await subtle.digest("SHA-256", bytes));
       let hex = "";
       for (const x of d) hex += x.toString(16).padStart(2, "0");
-      return hex.slice(0, 16);
+      return hex;
     } catch { /* not a secure context: fall through */ }
   }
-  return sha256Hex(bytes).slice(0, 16);
+  return sha256Hex(bytes);
+}
+
+async function hashText(text: string): Promise<string> {
+  return (await digestHex(text)).slice(0, 16);
 }
 
 /** Digest rows given as id → JSON.stringify(summary) (shared computeSidebarDigest). */

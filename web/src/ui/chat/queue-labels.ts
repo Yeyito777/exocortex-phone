@@ -1,5 +1,5 @@
 /** Queued-message labels and display order, exactly as tui/src/queue.ts (PAR-143). */
-import type { QueuedMessageInfo } from "../../daemon/types";
+import type { QueuedMessageInfo, QueueTiming } from "../../daemon/types";
 
 /** Wall-clock send time: `14:05`, or `Oct 10 14:05` when it is not today. */
 export function formatQueueDueTime(dueAt: number, now = Date.now(), withSeconds = false): string {
@@ -9,8 +9,13 @@ export function formatQueueDueTime(dueAt: number, now = Date.now(), withSeconds 
   return `${due.toLocaleDateString("en-US", { month: "short", day: "numeric" })} ${time}`;
 }
 
-/** "queued: steer" (a person's next-turn message on a steering provider), "queued: next turn", … */
-export function queueLabel(q: QueuedMessageInfo, provider: string | undefined, now = Date.now()): string {
+export const QUEUE_CHOICES: Record<QueueTiming, { label: string; detail: string }> = {
+  steer: { label: "Steer now", detail: "Interrupt this reply immediately" },
+  "next-turn": { label: "Next tool call", detail: "Join at the next tool call, or after the reply if there’s no call" },
+  "message-end": { label: "After reply", detail: "Start a new turn when this reply finishes" },
+};
+
+export function queueLabel(q: QueuedMessageInfo, now = Date.now()): string {
   if (q.source === "global-idle") {
     const w = q.waitTarget ?? { type: "global" as const };
     if (w.type === "delay") return `queued: at ${formatQueueDueTime((q.createdAt ?? now) + w.delayMs, now, w.delayMs < 3_600_000)}`;
@@ -18,14 +23,18 @@ export function queueLabel(q: QueuedMessageInfo, provider: string | undefined, n
     if (w.type === "folder") return `queued: after folder ${w.label}`;
     return "queued: global idle";
   }
-  if (q.timing !== "next-turn") return "queued: message end";
-  return q.automation || provider === "anthropic" ? "queued: next turn" : "queued: steer";
+  if (q.timing === "steer") return "queued: steer";
+  return q.timing === "next-turn" ? "queued: next turn" : "queued: message end";
 }
 
-/** next turn, message end, specific idle target, global idle; daemon (FIFO) order within each. */
+/** Steer, next turn, message end, specific idle target, global idle. FIFO within each. */
 export function orderQueued(list: readonly QueuedMessageInfo[]): QueuedMessageInfo[] {
-  const bucket = (q: QueuedMessageInfo) => q.source !== "global-idle" ? (q.timing === "next-turn" ? 0 : 1) : (q.waitTarget ?? { type: "global" }).type === "global" ? 3 : 2;
-  const b: QueuedMessageInfo[][] = [[], [], [], []];
-  for (const q of list) b[bucket(q)]!.push(q);
-  return b.flat();
+  const buckets: QueuedMessageInfo[][] = [[], [], [], [], []];
+  for (const q of list) {
+    const bucket = q.source === "global-idle"
+      ? (!q.waitTarget || q.waitTarget.type === "global" ? 4 : 3)
+      : q.timing === "steer" ? 0 : q.timing === "next-turn" ? 1 : 2;
+    buckets[bucket]!.push(q);
+  }
+  return buckets.flat();
 }

@@ -69,6 +69,7 @@ export function QueuedRow({ q, delivered = false, group = null }: { q: QueuedMes
   const why = automated
     ? notificationBubble(q.text, q.automation, AUTOMATION_LABELS[q.automation!.kind] ?? q.automation!.kind, (id) => app.sidebar.conversations.value.get(id)?.title?.split("\n")[0]).label
     : null;
+  const waking = app.queueOps.delivering.value.has(q.id);
   if (delivered) {
     // His reply (queue_message.replyTo): the quote he picked, else the message its id names.
     const quote = q.replyTo ? app.queuedReplies.get(q.id) ?? quoteFor(app.transcripts.peek(q.convId)?.current.messages ?? [], q.replyTo) : null;
@@ -87,8 +88,9 @@ export function QueuedRow({ q, delivered = false, group = null }: { q: QueuedMes
       </div>
     );
   }
+  const label = [why, waking ? null : tuiQueueLabel(q), q.command?.name].filter(Boolean).join(" · ");
   return (
-    <div class={`row-user queued${automated ? " automated" : ""}${removing ? " removing" : ""}`} data-key={`q:${q.id}`}>
+    <div class={`row-user ${waking ? "delivered" : "queued"}${automated ? " automated" : ""}${removing ? " removing" : ""}`} data-key={`q:${q.id}`}>
       <button class="queued-hit" aria-label={automated ? `Queued automated message, ${why!.replace(/^⚙ /, "")}: actions` : "Queued message actions"} onClick={() => openQueuedActions(app, q)} onContextMenu={onLong}>
         <div class="bubble">
           {text && <div class="bubble-text">{text}</div>}
@@ -97,10 +99,12 @@ export function QueuedRow({ q, delivered = false, group = null }: { q: QueuedMes
         </div>
       </button>
       {q.images?.length ? <ImageStrip images={q.images} convId={q.convId} /> : null}
-      <div class={`queued-label meta${error ? " error-text" : ""}`}>
-        {(optimistic || removing) && <span class="spinner queued-spin" />}
-        {removing ? "Removing…" : error ? error : `${why ? `${why} · ` : ""}${tuiQueueLabel(q, app.sidebar.conversations.value.get(q.convId)?.provider)}${q.command ? ` · ${q.command.name}` : ""}`}
-      </div>
+      {(removing || error || label) && (
+        <div class={`queued-label meta${error ? " error-text" : ""}`}>
+          {((optimistic && !waking) || removing) && <span class="spinner queued-spin" />}
+          {removing ? "Removing…" : error || label}
+        </div>
+      )}
     </div>
   );
 }

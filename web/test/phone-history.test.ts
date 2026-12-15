@@ -1,0 +1,170 @@
+import { afterEach, expect, test } from "bun:test";
+import { createHash } from "node:crypto";
+import { FakeBridge } from "../src/bridge/fake";
+import type { ConversationLoadedEvent, DisplayEntry, LoadConversationCommand } from "../src/daemon/types";
+import { App } from "../src/state/app";
+import { TranscriptStore } from "../src/state/transcripts";
+import { FakeDaemon, summary } from "./fake-daemon";
+import { until } from "./helpers";
+
+const original: DisplayEntry = { type: "ai", blocks: [{ type: "text", text: "answer 🙂".repeat(600) }], metadata: null };
+const hash = createHash("sha256").update(JSON.stringify(original)).digest("hex");
+const fresh: DisplayEntry = { type: "user", text: "new question" };
+function page(entries: DisplayEntry[], extra: Partial<ConversationLoadedEvent> = {}): ConversationLoadedEvent {
+  return { type: "conversation_loaded", convId: "a", entries, provider: "anthropic", model: "m", effort: "low",
+    fastMode: false, contextTokens: 42, toolOutputsIncluded: false, ...extra };
+}
+
+let running: App | undefined;
+afterEach(() => { running?.dispose(); running = undefined; });
+
+async function setup() {
+  const bridge = new FakeBridge();
+  await bridge.start();
+  const daemon = new FakeDaemon(bridge);
+  const app = running = new App(bridge);
+  await app.hydrate();
+  const chats = ["a", "b"].map((id) => summary(id, { ownerChat: true }));
+  app.sidebar.replaceAll(chats, []);
+  daemon.on("ping", (cmd, d) => {
+    d.reply(cmd, { type: "pong" });
+    d.push({ type: "conversations_list", conversations: chats, folders: [] });
+  });
+  const loads = () => daemon.received.filter((c): c is LoadConversationCommand => c.type === "load_conversation");
+  return { app, daemon, loads };
+}
+
+test("opening before the channel connects requests only the last selection, once", async () => {
+  const { app, daemon, loads } = await setup();
+  app.openConversation("b");
+  app.openConversation("a");
+  app.start();
+  await until(() => app.client.status.peek() === "ready");
+  await app.client.probe();
+  expect(loads().map((c) => c.convId)).toEqual(["a"]);
+  expect(loads()[0]?.chatPreview).toBe(true);
+  expect(loads()[0]?.initialBackfill).toBeUndefined();
+  expect(daemon.types().indexOf("load_conversation")).toBeLessThan(daemon.types().indexOf("ping"));
+});
+
+test("only the matching live preview paints, never entering history or storage", async () => {
+  const { app, daemon, loads } = await setup();
+  app.start();
+  await until(() => app.client.status.peek() === "ready");
+  app.openConversation("a");
+  await until(() => !!loads()[0]);
+  const store = app.transcripts.get("a");
+  const preview = { type: "chat_preview" as const, reqId: loads()[0]!.reqId!, convId: "a", entries: [fresh], hasOlderHistory: true };
+  app.handleEvent({ ...preview, reqId: "obsolete" });
+  expect(store.preview.peek()).toBeNull();
+  daemon.push(preview);
+  await until(() => !!store.preview.peek());
+  expect(store.current.messages).toHaveLength(0);
+  expect(store.loading.peek()).toBe(true);
+  expect(store.toCache()).toBeNull();
+  expect(store.historyBase).toBeNull();
+  app.openConversation("b");
+  expect(store.preview.peek()).toBeNull();
+  app.openConversation("a");
+  await until(() => loads().length === 3);
+  app.handleEvent(preview);
+  expect(store.preview.peek()).toBeNull();
+  daemon.reply(loads()[2]!, preview);
+  await until(() => !!store.preview.peek());
+  app.handleEvent({ ...page([fresh]), reqId: loads()[0]!.reqId });
+  expect(store.preview.peek()).toBeTruthy();
+  expect(store.loading.peek()).toBe(true);
+  daemon.reply(loads()[2]!, page([original], { hasOlderHistory: true, historyStartIndex: 50 }));
+  await until(() => store.current.loaded);
+  expect(store.preview.peek()).toBeNull();
+  expect(store.current.messages[0]?.kind).toBe("assistant");
+  expect(store.current.window.startIndex).toBe(50);
+  expect(daemon.types()).not.toContain("load_conversation_history");
+});
+
+test("warm requests reuse exact immutable entries, keep fresh metadata and retry a broken delta in full", async () => {
+  const { app, daemon, loads } = await setup();
+  const store = app.transcripts.get("a");
+  store.dispatch(page([original]));
+  await until(() => !!store.historyBase);
+  app.openConversation("a");
+  app.start();
+  await until(() => !!loads()[0]);
+  expect(loads()[0]?.cachedEntryHashes).toEqual([hash]);
+  daemon.reply(loads()[0]!, page([fresh], { entryOrder: [-1, 0], contextTokens: 99 }));
+  await until(() => store.current.contextTokens === 99);
+  expect(store.current.messages.map((m) => m.kind)).toEqual(["assistant", "user"]);
+  app.requestLoad("a");
+  await until(() => loads().length === 2);
+  daemon.reply(loads()[1]!, page([], { entryOrder: [-1000] }));
+  await until(() => loads().length === 3);
+  expect(loads()[2]?.cachedEntryHashes).toBeUndefined();
+  expect(store.current.contextTokens).toBe(99);
+  daemon.reply(loads()[2]!, page([fresh]));
+  await until(() => store.current.contextTokens === 42);
+  expect(store.current.messages).toHaveLength(1);
+});
+
+test("disk cache reconstructs hash candidates and keeps a contiguous bounded tail", async () => {
+  const store = new TranscriptStore("a");
+  store.dispatch(page([{ type: "system_instructions", text: "instructions" }, { type: "user", text: "x".repeat(910000) }, original]));
+  const saved = store.toCache()!;
+  expect(saved.state.messages.map((m) => m.kind)).toEqual(["instructions", "assistant"]);
+  expect(saved.state.window.hasOlder).toBe(true);
+  const reopened = new TranscriptStore("a");
+  reopened.dispatch({ type: "hydrate_cache", state: JSON.parse(JSON.stringify(saved.state)) });
+  await until(() => !!reopened.historyBase);
+  expect(reopened.historyBase!.hashes).toEqual([hash]);
+  expect(reopened.current.loaded).toBe(false);
+});
+
+test("partial bootstrap paints visible rows and folder totals without committing an incomplete digest", async () => {
+  const bridge = new FakeBridge();
+  await bridge.start();
+  const daemon = new FakeDaemon(bridge);
+  const app = running = new App(bridge);
+  await app.hydrate();
+  const f = { id: "f", name: "folder", parentId: null, pinned: false, sortOrder: 0, createdAt: 1, updatedAt: 1 };
+  daemon.on("ping", (cmd, d) => {
+    d.reply(cmd, { type: "pong" });
+    d.push({ type: "conversations_list", conversations: [summary("a", { folderId: "f", streaming: true })], folders: [f],
+      sidebarPartial: { remaining: 1, folderConversationCounts: { f: 2 } } });
+  });
+  app.start();
+  await until(() => !!app.sidebar.firstPageCounts.peek());
+  expect(bridge.calls.filter((c) => c.method === "ssh.status")).toHaveLength(1);
+  expect(daemon.received[0]).toMatchObject({ sidebarView: { folderView: "tree" } });
+  expect(app.sidebar.loaded.peek()).toBe(false);
+  expect(app.client.sidebarCache.size).toBe(0);
+  expect(app.sidebar.folderActivity.peek().get("f")).toMatchObject({ count: 2, streaming: 1 });
+  daemon.push({ type: "conversations_list", conversations: [summary("b", { folderId: "f" })], sidebarRest: true });
+  await until(() => app.sidebar.loaded.peek());
+  expect(app.client.sidebarCache.size).toBe(2);
+  expect(app.sidebar.firstPageCounts.peek()).toBeNull();
+  expect([...app.sidebar.conversations.peek().keys()]).toEqual(["a", "b"]);
+  expect(app.sidebar.folderActivity.peek().get("f")).toMatchObject({ count: 2, streaming: 1 });
+  daemon.push({ type: "conversations_list", conversations: [], sidebarRest: true });
+  await until(() => daemon.types().includes("list_conversations"));
+  expect(app.client.sidebarCache.size).toBe(2);
+});
+
+test("a load error clears the transient view and allows a normal retry", async () => {
+  const { app, daemon, loads } = await setup();
+  app.start();
+  await until(() => app.client.status.peek() === "ready");
+  app.openConversation("a");
+  const store = app.transcripts.get("a");
+  await until(() => !!loads()[0]);
+  daemon.push({ type: "chat_preview", convId: "a", reqId: loads()[0]!.reqId!, entries: [fresh], hasOlderHistory: false });
+  await until(() => !!store.preview.peek());
+  daemon.reply(loads()[0]!, { type: "error", message: "read failed" });
+  await until(() => !!store.loadError.peek());
+  expect(store.preview.peek()).toBeNull();
+  expect(store.current.loaded).toBe(false);
+  app.requestLoad("a");
+  expect(store.loadError.peek()).toBeNull();
+  await until(() => loads().length === 2);
+  daemon.reply(loads()[1]!, page([fresh]));
+  await until(() => store.current.loaded);
+  expect(store.current.messages).toHaveLength(1);
+});

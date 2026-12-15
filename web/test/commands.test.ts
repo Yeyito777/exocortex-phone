@@ -88,6 +88,13 @@ describe("prompt syntax (PAR-199, 203, 204, 235)", () => {
     const c = completionContext(t, t.length)!;
     expect(t.slice(c.start, c.end)).toBe("/go");
   });
+  test("completion after a long pasted token scans only the current word for paths", () => {
+    const paste = "A".repeat(20_000) + "\u00a0";
+    expect(completionContext(paste + "z")).toBeNull();
+    expect(completionContext(paste + "~")).toMatchObject({ kind: "path", start: paste.length, query: "~" });
+    expect(completionContext(paste + "~/file", paste.length + 3)).toMatchObject({ kind: "path", start: paste.length, end: paste.length + 6, query: "~/f" });
+    expect(completionContext(paste + "/mo")).toMatchObject({ kind: "slash", start: paste.length, leading: false });
+  });
   test("path tokens", () => {
     expect(completionContext("look at ~/", 10)).toMatchObject({ kind: "path", query: "~/", start: 8 });
     expect(completionContext("cat /etc/ho", 11)).toMatchObject({ kind: "path", query: "/etc/ho" });

@@ -9,6 +9,8 @@
  * Return null to hide a block.
  */
 import { formatVideoDuration } from "../../daemon/protocol/video";
+import { memo } from "preact/compat";
+import { useComputed } from "@preact/signals";
 import type { ComponentChildren, VNode } from "preact";
 import type { Block, ImageAttachment, ImageRef, ThinkingBlock, ToolCallBlock, ToolResultBlock } from "../../daemon/types";
 import type { App } from "../../state/app";
@@ -45,10 +47,19 @@ export function registerBlockRenderer<B extends Block>(type: B["type"] | string,
   renderers.set(type, renderer);
 }
 
-export function BlockView({ block, ctx }: { block: Block; ctx: BlockContext }) {
+export const BlockView = memo(function BlockView({ block, ctx }: { block: Block; ctx: BlockContext }) {
   const R = renderers.get(block.type);
   return R ? <R block={block} ctx={ctx} /> : null;
-}
+}, ({ block, ctx }, next) => {
+  // The tail recreates contexts, but a settled block only needs its own
+  // content and pairing. A later result must still update the earlier call.
+  const other = next.ctx;
+  if (block !== next.block || ctx.live !== other.live || ctx.growing !== other.growing ||
+      ctx.key !== other.key || ctx.store !== other.store || ctx.app !== other.app) return false;
+  if (block.type === "tool_call") return ctx.results.get(block.toolCallId) === other.results.get(block.toolCallId);
+  if (block.type === "tool_result") return ctx.calls.has(block.toolCallId) === other.calls.has(block.toolCallId);
+  return block.type === "thinking" || block.type === "text";
+});
 
 // ── text ────────────────────────────────────────────────────────────
 
@@ -66,7 +77,7 @@ registerBlockRenderer<ThinkingBlock>("thinking", ({ block, ctx }) => {
   const text = block.text.replace(/^\n+|\n+$/g, "");
   if (!text.trim() && !ctx.growing) return null;
   const open = isExpanded(ctx.convId, ctx.key, ctx.app.settings.value.value.expandThinking);
-  const lastLine = ctx.growing && !open ? text.split("\n").filter(Boolean).pop() ?? "" : "";
+  const lastLine = ctx.growing && !open ? text.slice(text.lastIndexOf("\n") + 1) : "";
   return (
     <div class={`blk-disclosure blk-thinking${open ? " open" : ""}`}>
       <div class="disc-row">
@@ -95,6 +106,7 @@ function toolColor(d: ToolCallDisplay): string {
 
 /** Output of a tool result: inline (live/included) or lazily loaded via load_tool_outputs. */
 export function useToolOutput(ctx: BlockContext, toolCallId: string, result: ToolResultBlock | undefined): { output: string | null; loading: boolean; error: string | null } {
+  const included = useComputed(() => ctx.store.current.toolOutputsIncluded);
   const loaded = ctx.store.toolOutputs.value.get(toolCallId);
   const loading = ctx.store.toolOutputsLoading.value.has(toolCallId);
   const error = ctx.store.toolOutputErrors.value.get(toolCallId) ?? null;
@@ -102,7 +114,7 @@ export function useToolOutput(ctx: BlockContext, toolCallId: string, result: Too
   if (result.output) return { output: result.output, loading: false, error: null };
   if (loaded !== undefined) return { output: loaded, loading: false, error: null };
   // An empty string is a valid output once the daemon says outputs are included (or it came live).
-  if (ctx.store.state.value!.toolOutputsIncluded || ctx.live) return { output: "", loading: false, error: null };
+  if (ctx.live || included.value) return { output: "", loading: false, error: null };
   return { output: null, loading, error };
 }
 

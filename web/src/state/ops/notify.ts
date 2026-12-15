@@ -160,6 +160,7 @@ export class CompletionNotifier {
   private badge = -1;
   private badgeTimer: ReturnType<typeof setTimeout> | null = null;
   private pushRequested = false;
+  private canPeek: Promise<boolean> | null = null;
 
   constructor(private readonly app: App) {}
 
@@ -178,6 +179,17 @@ export class CompletionNotifier {
         void app.persist.setJSON("push/token", v);
       }),
       b.on("push.error", (e) => { this.pushError.value = e.error; }),
+      // Older daemons ignore peek and mark the chat read. Check once per
+      // connection when notifications are enabled, before any snippet reads.
+      effect(() => {
+        if (app.client.status.value !== "ready" || !this.enabled) {
+          this.canPeek = null;
+          return;
+        }
+        this.canPeek ??= app.client.request({ type: "get_history_revisions", convIds: [] }, {
+          timeoutMs: SNIPPET_TIMEOUT_MS, waitForReady: false, accept: (e) => e.type === "history_revisions",
+        }).then(() => true, () => false);
+      }),
       // Retry a pending notification tap whenever the sidebar changes.
       effect(() => {
         const convs = app.sidebar.conversations.value;
@@ -315,7 +327,7 @@ export class CompletionNotifier {
   private async snippet(convId: string, kind: PingKind = "finished"): Promise<string | null> {
     const { app } = this;
     const store = app.transcripts.peek(convId);
-    const s = store?.current;
+    const s = app.ui.openConvId.peek() === convId ? store?.current : undefined;
     if (kind === "error" && s?.loaded) {
       for (let i = s.messages.length - 1; i >= 0; i--) {
         const m = s.messages[i]!;
@@ -350,12 +362,13 @@ export class CompletionNotifier {
         }
       }
     }
-    if (app.client.status.value !== "ready") return null;
+    const check = this.canPeek;
+    if (!check || !(await check) || check !== this.canPeek || app.client.status.peek() !== "ready") return null;
     const reqId = `${SNIPPET_REQ_PREFIX}${app.client.newReqId("load")}`;
     try {
       const e = await app.client.request<ConversationLoadedEvent>(
-        { type: "load_conversation", reqId, convId, requestedAt: Date.now(), turns: kind === "finished" ? 1 : 3, ...(kind === "error" ? { peek: true as const } : {}) },
-        { timeoutMs: SNIPPET_TIMEOUT_MS, accept: (ev) => ev.type === "conversation_loaded" },
+        { type: "load_conversation", reqId, convId, requestedAt: Date.now(), turns: kind === "finished" ? 1 : 3, peek: true },
+        { timeoutMs: SNIPPET_TIMEOUT_MS, waitForReady: false, accept: (ev) => ev.type === "conversation_loaded" },
       );
       if (kind === "sent") return snippetFromText(lastSentText(e.entries));
       if (kind === "reply") return snippetFromText(lastReplyText(e.entries));
@@ -363,9 +376,6 @@ export class CompletionNotifier {
       return snippetFromText(lastAssistantText(e.entries, e.pendingAI));
     } catch {
       return null;
-    } finally {
-      // load_conversation subscribes; release it unless the user is in that chat.
-      if (app.ui.openConvId.value !== convId) app.client.send({ type: "unsubscribe", convId });
     }
   }
 

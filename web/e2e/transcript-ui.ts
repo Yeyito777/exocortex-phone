@@ -90,6 +90,7 @@ await check("every block and message kind renders (TUI tool titles/colours, syst
       automation: q(".row-notification .automation-label").map((e) => e.textContent).join(),
       divider: q(".row-divider").map((e) => e.textContent).join(),
       notices: q(".row-system").length, hidden: q(".row-hidden").length,
+      leakedHost: document.querySelector(".vrows")?.textContent?.includes("client host: macbook"),
       metas: q(".meta-line").map((e) => e.textContent),
       err: q(".tool-err").length, more: q(".tool-more").map((e) => e.textContent).join(),
       context: q(".blk-context").length, tasks: q(".task").map((e) => e.getAttribute("aria-label")).join(),
@@ -105,8 +106,11 @@ await check("every block and message kind renders (TUI tool titles/colours, syst
   assert(r.file === "Quarterly report.pdf" && r.truncated === 1, `file chip ${r.file}`);
   assert(r.automation.startsWith("⚙ Chrono"), r.automation);
   assert(r.divider === "Compaction finished", r.divider);
-  assert(r.hidden === 1 && r.notices === 2, `notices ${r.notices}, hidden ${r.hidden}`);
-  assert(r.metas.length === 2 && /^Opus-5\.5 \| \d+\.\d tok\/s \| \d+s$/.test(r.metas[0]!.trim()), `meta: ${r.metas.join(" / ")}`);
+  assert(!r.leakedHost, "model-only client host text was mounted");
+  assert(r.hidden === 0 && r.notices === 2, `notices ${r.notices}, hidden ${r.hidden}`);
+  // Completed responses show their local finish clock, with a date for older days.
+  const footer = /^Opus-5\.5 \| \d+\.\d tok\/s \| (?:yesterday |[A-Z][a-z]{2} \d{1,2} (?:\d{4} )?)?\d{1,2}:\d{2}(am|pm)$/;
+  assert(r.metas.length === 2 && r.metas.every((line) => footer.test(line!.trim())), `meta: ${r.metas.join(" / ")}`);
   assert(r.err === 1, "ERR badge");
   assert(/… \+\d+ more lines/.test(r.more), `subagent collapse: ${r.more}`);
   assert(r.context === 1 && r.tasks === "Completed task,Incomplete task" && r.table === 1 && r.code === "ts", JSON.stringify(r));

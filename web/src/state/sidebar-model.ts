@@ -169,19 +169,24 @@ export function emptyFolderActivity(): FolderActivity {
 
 /**
  * Add one conversation to the aggregate of every folder above it (buildFolderAggregates).
- * muted = the conversation's own or an ancestor folder's mute: it adds no count.
+ * Track warnings as a count internally so subtracting a child preserves siblings'
+ * warnings. A provider wait affects the individual row only.
  */
-export function addToFolderActivity(agg: FolderActivity, conv: ConversationSummary, queued: readonly QueuedMessageInfo[], localStreaming: boolean, muted = false): void {
+export function addToFolderActivity(
+  agg: FolderActivity, conv: ConversationSummary, queued: readonly QueuedMessageInfo[],
+  localStreaming: boolean, activity: ConvActivity, direction: 1 | -1, warnings: number,
+): number {
   const sleep = sleepState(conv);
-  const work = workCounts(conv);
-  agg.count += 1;
-  if ((conv.streaming || localStreaming) && !sleep.inline) agg.streaming += 1;
-  if (sleep.long || queued.some((q) => q.source === "global-idle")) agg.warning = true;
-  if (conv.unread && !(sleep.modelWork || localStreaming)) agg.unread += 1;
-  if (!muted && conv.muted !== true && conv.notificationsMuted !== true) agg.unreadMessages += unreadMessageCount(conv);
-  agg.agents += work.agents;
-  agg.commands += work.commands;
-  agg.chrono += work.chrono;
+  agg.count += direction;
+  if ((conv.streaming || localStreaming) && !sleep.inline) agg.streaming += direction;
+  if (sleep.long || queued.some((q) => q.source === "global-idle")) warnings += direction;
+  agg.warning = warnings > 0;
+  if (conv.unread && !(sleep.modelWork || localStreaming)) agg.unread += direction;
+  agg.unreadMessages += direction * activity.messages;
+  agg.agents += direction * activity.agents;
+  agg.commands += direction * activity.commands;
+  agg.chrono += direction * activity.chrono;
+  return warnings;
 }
 
 /** The folder's single indicator: accent with a count, else warning, else unread when not muted. */

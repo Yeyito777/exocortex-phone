@@ -127,7 +127,7 @@ export function endDrag(): void {
   // "After X" = before X's next sibling in the same pinned group, else the bottom of that group.
   const siblings = (sb.children.peek().get(parentId) ?? []).filter((i) => `${i.type === "folder" ? "f" : "c"}:${i.id}` !== d.key);
   const idx = siblings.findIndex((i) => `${i.type === "folder" ? "f" : "c"}:${i.id}` === t.key);
-  const pinned = (i: (typeof siblings)[number]) => (i.type === "folder" ? i.folder.pinned : i.conv.pinned);
+  const pinned = (i: (typeof siblings)[number]) => (i.type === "folder" ? i.folder.pinned : i.pinned);
   const next = idx >= 0 ? siblings[idx + 1] : undefined;
   if (next && pinned(next) === pinned(siblings[idx]!)) {
     void app.sidebarActions.moveItems([d.key], parentId, { type: next.type, id: next.id }, { preservePinned: true });

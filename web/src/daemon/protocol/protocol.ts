@@ -346,6 +346,9 @@ export interface PrewarmConversationCommand {
  * folded client hides (see ElidedBlockRef); the client fetches it with
  * load_display_blocks before showing it.
  *
+ * queue-image-reuse: the TUI gets its queue from queue_updated alone.
+ * Unchanged attachments can reference the last snapshot on this connection.
+ *
  * history-revisions: the daemon pushes history_revisions whenever what a
  * conversation's history pages show may have changed (see HistoryRevisionsEvent),
  * so a client that keeps opened pages can tell a current copy from a stale one.
@@ -356,7 +359,7 @@ export interface PrewarmConversationCommand {
  * and against the client's liveBase, and leaves the blocks out of a streaming
  * conversation's subscription catch-up (the loaded event has them).
  */
-export type ClientCapability = "targeted-unwind" | "sidebar-reorder-delta" | "sidebar-state-patch" | "history-block-pagination" | "token-stats-on-demand" | "sidebar-digest-sync" | "update-status-push" | "sidebar-incremental" | "client-exec-alive" | "history-folded-elision" | "history-revisions" | "history-push" | "turn-catchup" | "machine-resources" | "scratchpad";
+export type ClientCapability = "queue-image-reuse" | "targeted-unwind" | "sidebar-reorder-delta" | "sidebar-state-patch" | "history-block-pagination" | "token-stats-on-demand" | "sidebar-digest-sync" | "update-status-push" | "sidebar-incremental" | "client-exec-alive" | "history-folded-elision" | "history-revisions" | "history-push" | "turn-catchup" | "machine-resources" | "scratchpad";
 
 /** Answered with token_stats carrying the same reqId. Older daemons answer with an Unknown command error. */
 export interface GetTokenStatsCommand {
@@ -453,12 +456,32 @@ export interface ListConversationsCommand {
   reqId?: string;
 }
 
+/** Read one conversation without loading its history, subscribing or changing unread state. */
+export interface GetConversationInfoCommand {
+  type: "get_conversation_info";
+  reqId?: string;
+  convId: string;
+}
+
 /** Opt-in to incremental history responses. SHA-256 (lowercase hex) of each
  * JSON.stringify(displayEntry), in cache order; at most 2048 entries. The client
  * must retain these exact immutable entries until this request completes.
  * Omitted/invalid hashes receive the normal full response. */
 export interface CachedHistoryRequest {
   cachedEntryHashes?: string[];
+}
+
+/** The client's history viewport, in terminal cells. */
+export interface HistoryViewport {
+  rows: number;
+  cols: number;
+  /** The client folds each turn's work and every notification to one row. */
+  folded?: boolean;
+  /**
+   * When folded, count only rows visible in the owner chat.
+   */
+  chat?: boolean;
+  imageCell?: import("./history-images").CellSize;
 }
 
 export interface LoadConversationCommand extends CachedHistoryRequest {
@@ -486,9 +509,10 @@ export interface LoadConversationCommand extends CachedHistoryRequest {
    * which leaves quiet work out whole: for an owner chat, rows are estimated
    * as it shows them, automated prompts it shows nothing of do not count
    * toward the 100, and the window may take four pages' bytes (its quiet
-   * work still travels but shows nothing).
+   * work still travels but shows nothing). With inline thumbnails, imageCell
+   * gives the pixel dimensions of a terminal cell for estimating strip heights.
    */
-  viewport?: { rows: number; cols: number; folded?: boolean; chat?: boolean };
+  viewport?: HistoryViewport;
   /**
    * The history page the client would request next (older than the opening
    * window): the daemon sends it right after this conversation_loaded, as the
@@ -506,6 +530,8 @@ export interface LoadConversationCommand extends CachedHistoryRequest {
    * flag and opens the conversation.
    */
   peek?: true;
+  /** On a cold folded Chat open, accept a transient picture before the normal page. */
+  chatPreview?: true;
   /**
    * With history-push: the client keeps these pages (and the live part), and
    * the daemon keeps them current with history_push until it says otherwise.
@@ -1068,14 +1094,16 @@ export interface RedoDeleteCommand {
 
 /**
  * When a queued message is delivered to a streaming conversation.
- * - "next-turn": joins the active turn. A person's message steers it now: the
- *   response being generated is preempted (its streamed part is kept) and a
- *   backgroundable running tool is moved to the background. Automated entries
- *   wait for the next tool boundary. Claude Code takes every entry in at its
- *   own next tool boundary instead, without preempting.
- * - "message-end": starts a new turn after the active one ends.
+ * - "steer": interrupt an OpenAI turn immediately, preserving streamed output.
+ * - "next-turn": join at the next tool boundary, or follow the response if
+ *   the model finishes without calling another tool.
+ * - "message-end": start a new turn once the active response finishes.
  */
-export type QueueTiming = "next-turn" | "message-end";
+export type QueueTiming = "steer" | "next-turn" | "message-end";
+
+export function isQueueTiming(value: unknown): value is QueueTiming {
+  return value === "steer" || value === "next-turn" || value === "message-end";
+}
 
 export type QueueWaitTarget =
   | { type: "global" }
@@ -1103,7 +1131,7 @@ export interface QueuedMessageInfo {
   command?: QueuedCommandInvocation;
   timing: QueueTiming;
   images?: ImageAttachment[];
-  /** Ordinary stream queues are delivered next-turn/message-end; global-idle entries wait. */
+  /** Stream queues follow their timing. Global-idle entries wait for their target. */
   source: "daemon" | "global-idle";
   /** Present when this queued prompt was authored by Exocortex automation rather than a user/client. */
   automation?: UserMessageAutomation;
@@ -1386,12 +1414,29 @@ export interface AccountCommand {
   /**
    * Anthropic only: `add` registers Claude account `target` (a Claude Code
    * config directory to sign in to), `remove` unregisters it. Claude accounts
-   * are chosen per conversation automatically, never switched globally.
+   * are chosen per conversation automatically, never switched globally; these
+   * change how (docs/claude-accounts.md, "Changing routing"), at once and kept
+   * across restarts: `route` sets the routing mode (`mode`; `prefer` names its
+   * account in `target`), `ends` sets account `target`'s subscription end
+   * (`endsAt`; null clears it), `pause` keeps account `target` out of new work
+   * and `resume` lets it back.
    */
-  action?: "add" | "remove";
+  action?: "add" | "remove" | "route" | "ends" | "pause" | "resume";
   /** Anthropic `add`: the config directory (default `~/.claude-<target>`). */
   configDir?: string;
+  /** Anthropic `route`: the routing mode. */
+  mode?: ClaudeRoutingMode["kind"];
+  /** Anthropic `ends`: when the subscription ends (ISO 8601; a bare date is the end of that day, local time), null to clear. */
+  endsAt?: string | null;
 }
+
+/**
+ * How new Claude work picks an account. `pace` (default): the account
+ * furthest behind its weekly pace. `order`: the first account in order
+ * (`main`, then as added). `prefer`: `account` while it can take new work,
+ * else by pace. Conversations stay where their cache is warm in every mode.
+ */
+export type ClaudeRoutingMode = { kind: "pace" } | { kind: "order" } | { kind: "prefer"; account: string };
 
 /**
  * The Accounts screen's data: every Claude and OpenAI account as structured
@@ -1434,7 +1479,9 @@ export type ClaudeAccountState =
   /** Signed in, but not with a Claude subscription (`stateDetail` names the method). */
   | "not_subscription"
   /** Not checked yet. */
-  | "unchecked";
+  | "unchecked"
+  /** Its subscription has ended (`subscriptionEndsAt`): out of routing, whatever its login. */
+  | "ended";
 
 export interface AccountConversationInfo {
   convId: string;
@@ -1476,6 +1523,10 @@ export interface ClaudeAccountInfo {
   webSession?: ClaudeWebSessionProblem | null;
   /** Its long-lived token (`claude setup-token`), when it has one: when the year it was issued for ends, and why it is not in use if Anthropic refused it. */
   token?: { expiresAt: number; problem?: string } | null;
+  /** When its subscription ends (ms), when one is set (`/account claude ends`). */
+  subscriptionEndsAt?: number | null;
+  /** Kept out of new work (`/account claude pause`); its conversations stay while their cache is warm. */
+  paused?: boolean;
 }
 
 export type ClaudeWebSessionProblem = "missing" | "expired" | "other_account";
@@ -1508,6 +1559,8 @@ export interface ClaudeRoutingInfo {
   coldMoveRatio: number;
   /** New Fable work needs at least this much of the account's Fable allowance left (percent points). Omitted by older daemons. */
   fableFloor?: number;
+  /** How new work picks an account. Omitted by older daemons (pace). */
+  mode?: ClaudeRoutingMode;
 }
 
 export interface ClaudeAccountsInfo {
@@ -1728,6 +1781,7 @@ export type Command =
   | SubscribeCommand
   | UnsubscribeCommand
   | ListConversationsCommand
+  | GetConversationInfoCommand
   | LoadConversationCommand
   | LoadConversationHistoryCommand
   | GetHistoryRevisionsCommand
@@ -2359,6 +2413,24 @@ export interface CachedHistoryResponse {
   baseCopy?: number;
 }
 
+export interface ConversationInfoEvent extends
+  Pick<ConversationLoadedEvent, "reqId" | "convId" | "provider" | "model" | "effort" | "fastMode" | "contextTokens" | "queuedMessages">,
+  Pick<ConversationSummary, "title" | "pinned" | "marked" | "streaming" | "createdAt" | "updatedAt"> {
+  type: "conversation_info";
+  /** Committed display entries excluding pinned instructions, after folding tool rounds. */
+  messageCount: number;
+}
+
+/** A render-only prefix to conversation_loaded. No cursors, cache or subscription changes. */
+export interface ChatPreviewEvent {
+  type: "chat_preview";
+  reqId: string;
+  convId: string;
+  entries: DisplayEntry[];
+  hasOlderHistory: boolean;
+  pendingMetadata?: MessageMetadata | null;
+}
+
 export interface ConversationLoadedEvent extends CachedHistoryResponse {
   type: "conversation_loaded";
   reqId?: string;
@@ -2627,6 +2699,9 @@ export interface UserMessageEvent {
 export interface QueueUpdatedEvent {
   type: "queue_updated";
   messages: QueuedMessageInfo[];
+  /** Only on the wire with queue-image-reuse. Copy these entries' base64 fields
+   * by image index from the preceding queue snapshot on this socket. */
+  reuseImageIds?: string[];
   /**
    * Queue ids conclusively touched for the requesting client. Enqueues settle
    * regardless of presence (an absent id may already be delivered/rejected);
@@ -3308,7 +3383,9 @@ export type Event =
   | UsageResetResultEvent
   | TokenStatsEvent
   | ConversationsListEvent
+  | ChatPreviewEvent
   | ConversationLoadedEvent
+  | ConversationInfoEvent
   | ConversationHistoryLoadedEvent
   | HistoryRevisionsEvent
   | HistoryPushEvent

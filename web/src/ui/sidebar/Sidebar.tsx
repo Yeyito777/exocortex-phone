@@ -4,7 +4,8 @@
  * Rows live in rows.tsx, menus in menus.tsx / MenuHost.tsx, sheets in sheets.tsx,
  * mutations in state/sidebar-actions.ts.
  */
-import { useEffect, useRef, useState } from "preact/hooks";
+import { useComputed } from "@preact/signals";
+import { useEffect, useLayoutEffect, useRef, useState } from "preact/hooks";
 import type { SidebarRow } from "../../state/sidebar";
 import { itemRef, type ItemKey } from "../../state/sidebar-model";
 import { useApp } from "../context";
@@ -38,10 +39,21 @@ export function Sidebar() {
   // Search cleared elsewhere (a folder hit opened in place): clear the field too.
   useEffect(() => app.sidebar.search.subscribe((v) => { if (!v && searchRef.current?.value) setQuery(""); }), []);
 
+  // Enter a filter at the first match, then return to the original tree
+  // position on clear. Live updates to the same query preserve the viewport.
+  const treeTop = useRef(0);
+  const previousQuery = useRef(activeQuery);
+  useLayoutEffect(() => {
+    if (previousQuery.current === activeQuery) return;
+    previousQuery.current = activeQuery;
+    if (listRef.current) listRef.current.scrollTop = activeQuery ? 0 : treeTop.current;
+  }, [activeQuery]);
+  useEffect(() => () => { if (searchTimer.current) clearTimeout(searchTimer.current); }, []);
+
   const onQuery = (v: string) => {
     setQuery(v);
     if (searchTimer.current) clearTimeout(searchTimer.current);
-    searchTimer.current = setTimeout(() => { app.sidebar.search.value = v; }, v ? 160 : 0);
+    searchTimer.current = setTimeout(() => { app.sidebar.search.value = v; }, v ? 80 : 0);
   };
 
   // Scroll a revealed item into view (restore, clone, move, new folder).
@@ -76,7 +88,7 @@ export function Sidebar() {
   });
 
   const loaded = app.sidebar.loaded.value || app.sidebar.fromCache.value;
-  const empty = app.sidebar.conversations.value.size === 0 && app.sidebar.folders.value.size === 0;
+  const empty = useComputed(() => app.sidebar.conversations.value.size === 0 && app.sidebar.folders.value.size === 0).value;
   const searchEmpty = !!activeQuery && app.sidebar.searchCount.value === 0;
 
   return (
@@ -131,6 +143,7 @@ export function Sidebar() {
               keyOf={(r: SidebarRow) => r.key}
               render={(r: SidebarRow) => <Row row={r} query={activeQuery} listRef={listRef} />}
               footer={<SidebarFooter />}
+              onScroll={(el) => { if (!activeQuery) treeTop.current = el.scrollTop; }}
               onTouchStart={pull.onTouchStart}
               onTouchMove={pull.onTouchMove}
               onTouchEnd={pull.onTouchEnd}

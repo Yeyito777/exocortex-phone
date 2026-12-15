@@ -158,7 +158,8 @@ export class GenerationStore {
   /** The selection of an open conversation (sidebar summary first, then the loaded transcript). */
   forConversation(convId: string): ResolvedGeneration {
     const s = this.summaries().get(convId);
-    const t = this.transcriptSelection(convId);
+    // Do not subscribe a complete sidebar selection to each streamed chunk.
+    const t = s?.provider && s.model && s.effort != null && s.fastMode != null ? undefined : this.transcriptSelection(convId);
     const provider = s?.provider ?? t?.provider;
     const model = s?.model || t?.model;
     return { provider, model, effort: s?.effort ?? t?.effort, fastMode: s?.fastMode ?? t?.fastMode ?? false, inherited: false, unknown: !model };

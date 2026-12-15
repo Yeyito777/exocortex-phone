@@ -28,6 +28,7 @@ async function ready(opts: { convs?: ConversationSummary[]; hello?: Partial<Hell
     d.reply(cmd, { type: "pong" });
     if (!(cmd as { updateStatusOnly?: boolean }).updateStatusOnly) d.push({ type: "conversations_list", conversations: convs, folders: [] } as Event);
   });
+  daemon.on("get_history_revisions", (cmd, d) => d.reply(cmd, { type: "history_revisions", revs: {} }));
   daemon.on("load_conversation", (cmd, d) => d.reply(cmd, loaded((cmd as { convId: string }).convId)));
   app.start();
   await until(() => app!.client.status.value === "ready" && app!.sidebar.loaded.value);
@@ -37,7 +38,7 @@ async function ready(opts: { convs?: ConversationSummary[]; hello?: Partial<Hell
 const calls = (b: FakeBridge, method: string) => b.calls.filter((c) => c.method === method).map((c) => c.params as Record<string, any>);
 
 describe("completion notifications (§16)", () => {
-  test("opt-in asks permission; any conversation notifies with title + first line; unsubscribes after reading it", async () => {
+  test("opt-in asks permission; a notification reads the first line without subscribing or clearing unread", async () => {
     const { app, bridge, daemon } = await ready();
     expect(app.settings.value.value.notifyOnComplete).toBe(false);
     expect(await app.ops.notify.setEnabled(true)).toBe(true);
@@ -55,7 +56,8 @@ describe("completion notifications (§16)", () => {
     expect(post).toMatchObject({ title: "Other chat", body: "All tests pass.", threadId: "c2", data: { convId: "c2" } });
     const load = daemon.received.find((c) => c.type === "load_conversation" && (c as { convId: string }).convId === "c2") as { turns: number };
     expect(load.turns).toBe(1);
-    await until(() => daemon.received.some((c) => c.type === "unsubscribe" && (c as { convId: string }).convId === "c2"));
+    expect(load).toMatchObject({ peek: true });
+    expect(daemon.types()).not.toContain("unsubscribe");
     // The snippet load never reaches a transcript store.
     expect(app.transcripts.peek("c2")?.current.loaded ?? false).toBe(false);
   });

@@ -26,7 +26,6 @@ export interface VirtualListProps<T> {
 export function VirtualList<T>(props: VirtualListProps<T>) {
   const inner = useRef<HTMLDivElement>(null);
   const [view, setView] = useState({ top: 0, height: typeof innerHeight === "number" ? innerHeight : 800 });
-  const frame = useRef(0);
 
   const offsets = useMemo(() => {
     const out = new Float64Array(props.items.length + 1);
@@ -45,26 +44,33 @@ export function VirtualList<T>(props: VirtualListProps<T>) {
   useLayoutEffect(() => {
     const el = inner.current;
     if (!el) return;
-    setView({ top: el.scrollTop, height: el.clientHeight || view.height });
-    const ro = new ResizeObserver(() => setView((v) => ({ ...v, height: el.clientHeight })));
+    const measure = () => {
+      const height = el.clientHeight;
+      const top = el.scrollTop;
+      setView((v) => !height || (v.height === height && v.top === top) ? v : { height, top });
+    };
+    measure();
+    const ro = new ResizeObserver(measure);
     ro.observe(el);
     return () => ro.disconnect();
   }, []);
 
+  const overscan = props.overscanPx ?? 700;
+  // When filtering/collapsing a long list WebKit clamps scrollTop after
+  // layout. Cover the new end immediately, even before its scroll event.
+  const top = Math.min(view.top, Math.max(0, total - view.height));
   const onScroll = () => {
     const el = inner.current;
     if (!el) return;
     props.onScroll?.(el);
-    if (frame.current) return;
-    frame.current = requestAnimationFrame(() => {
-      frame.current = 0;
-      setView({ top: el.scrollTop, height: el.clientHeight });
-    });
+    // Let native scrolling consume half the spare rows before reconciling.
+    // Keep the other half for momentum, and follow a large jump immediately.
+    const next = Math.max(0, el.scrollTop);
+    if (Math.abs(next - view.top) > overscan / 2) setView({ top: next, height: view.height });
   };
 
-  const overscan = props.overscanPx ?? 700;
-  const lo = Math.max(0, view.top - overscan);
-  const hi = view.top + view.height + overscan;
+  const lo = Math.max(0, top - overscan);
+  const hi = top + view.height + overscan;
   // Binary search for the first row ending after `lo`.
   let a = 0, b = props.items.length;
   while (a < b) {

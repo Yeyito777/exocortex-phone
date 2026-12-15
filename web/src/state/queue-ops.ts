@@ -8,8 +8,9 @@
  *   and a rejection keeps the row and shows the error (PAR-259);
  * - editing is unavailable for optimistic entries the daemon has not seen.
  */
-import { signal } from "@preact/signals";
-import type { ImageAttachment, QueuedCommandInvocation, QueuedMessageInfo, QueueTiming, QueueWaitTarget } from "../daemon/types";
+import { effect, signal } from "@preact/signals";
+import { inlineLongSleepStartedAt, queuedInputEndsChronoSleep } from "../daemon/protocol/chrono";
+import type { ProviderId, ImageAttachment, QueuedCommandInvocation, QueuedMessageInfo, QueueTiming, QueueWaitTarget } from "../daemon/types";
 import { showNotice } from "../commands/run";
 import { newConversationId, uuid } from "../util/id";
 import type { App, SendOrigin } from "./app";
@@ -17,13 +18,52 @@ import { fromImageAttachments, splitEnvelopes } from "./attachments";
 
 export const QUEUE_TIMEOUT_MS = 20_000;
 
+const STANDARD_TIMINGS = ["next-turn", "message-end"] as const;
+const OPENAI_TIMINGS = ["steer", ...STANDARD_TIMINGS] as const;
+
+/** The first option is also the Chat and long Chrono sleep default (TUI queue.ts). */
+export function queueTimingOptions(provider: ProviderId | undefined) {
+  return provider === "openai" ? OPENAI_TIMINGS : STANDARD_TIMINGS;
+}
+
 export class QueueOps {
   /** Queue ids with an unqueue in flight. */
   readonly removing = signal<ReadonlySet<string>>(new Set());
   /** Last error per queue id (rejected removal/edit/move). */
   readonly errors = signal<ReadonlyMap<string, string>>(new Map());
 
+  /** Entries waking a Chrono call stay visually delivered until the daemon echoes them. */
+  readonly delivering = signal<ReadonlySet<string>>(new Set());
+
   constructor(private readonly app: App) {}
+
+  watchDeliveries(): () => void {
+    return effect(() => {
+      const queue = this.app.sidebar.queue.value;
+      const before = this.delivering.peek();
+      if (!queue.length && !before.size) return;
+      const next = new Set<string>();
+      for (const q of queue) {
+        if (q.source === "global-idle" || q.timing === "message-end") continue;
+        const conversation = this.app.sidebar.conversations.value.get(q.convId);
+        if (before.has(q.id) || (conversation && queuedInputEndsChronoSleep(conversation, q))) next.add(q.id);
+      }
+      if (next.size !== before.size || [...next].some((id) => !before.has(id))) this.delivering.value = next;
+    });
+  }
+
+  asksTiming(convId: string): boolean {
+    if (this.app.viewOf(convId) === "chat") return false;
+    const conversation = this.app.sidebar.conversations.value.get(convId);
+    return !conversation || inlineLongSleepStartedAt(conversation) === null;
+  }
+
+  timingFor(convId: string, selected?: QueueTiming): QueueTiming {
+    // Recheck the provider in case it changed while the sheet was open.
+    if (selected && selected !== "steer") return selected;
+    if (!selected && this.asksTiming(convId)) return "message-end";
+    return queueTimingOptions(this.app.generation.forConversation(convId).provider)[0];
+  }
 
   entry(queueId: string): QueuedMessageInfo | undefined {
     return this.app.sidebar.queue.value.find((q) => q.id === queueId);
@@ -70,6 +110,9 @@ export class QueueOps {
 
   async update(queueId: string, text: string, timing: QueueTiming, images?: ImageAttachment[]): Promise<void> {
     this.setError(queueId, null);
+    const q = this.entry(queueId);
+    if (q?.source === "global-idle") timing = "message-end";
+    else if (timing === "steer") timing = q && !q.automation ? this.timingFor(q.convId, timing) : "next-turn";
     await this.app.client.request({ type: "update_queued_message", queueId, text, timing, ...(images ? { images } : {}) }, { timeoutMs: QUEUE_TIMEOUT_MS, accept: (e) => e.type === "ack" });
     this.app.haptic("light");
   }
@@ -147,5 +190,6 @@ export function queueLabel(q: QueuedMessageInfo): string {
     if (t?.type === "folder") return `after 📁 ${t.label}`;
     return "when idle";
   }
-  return q.timing === "next-turn" ? "next turn" : "message end";
+  if (q.timing === "steer") return "immediately";
+  return q.timing === "next-turn" ? "at the next tool call" : "after this reply";
 }

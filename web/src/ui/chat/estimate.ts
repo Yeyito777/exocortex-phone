@@ -48,3 +48,18 @@ function estimate(m: Msg, width: number, scale: number, fold: AssistantFold | nu
     }
   }
 }
+
+/**
+ * Sum the spacer on either side of a virtual window. Between history or
+ * width changes only rows crossing that boundary can gain a measurement.
+ * Scrolling by one row costs one lookup, independent of history length.
+ */
+export function spacerSum(start: number, estimate: (index: number) => number) {
+  let boundary = start, height = 0;
+  return (next: number) => {
+    const sign = start === 0 ? 1 : -1;
+    while (boundary < next) height += sign * estimate(boundary++);
+    while (boundary > next) height -= sign * estimate(--boundary);
+    return Math.max(0, height);
+  };
+}

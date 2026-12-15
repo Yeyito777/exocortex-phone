@@ -6,7 +6,7 @@
  *
  * Keys: `diag/log` LogEntry[] (≤ 60), `diag/boots` BootRecord[] (≤ 30).
  */
-import { signal } from "@preact/signals";
+import { signal, type ReadonlySignal } from "@preact/signals";
 import type { Bridge, LogLevel, NetworkInfo, SSHState } from "../../bridge/types";
 import type { Persist } from "../persist";
 
@@ -47,7 +47,7 @@ export class DiagnosticsStore {
   private lastSsh: SSHState["state"] | null = null;
   private readonly disposers: (() => void)[] = [];
 
-  constructor(private readonly bridge: Bridge, private readonly persist: Persist) {
+  constructor(private readonly bridge: Bridge, private readonly persist: Persist, private readonly ssh: ReadonlySignal<SSHState | null>) {
     this.tapShellLog();
   }
 
@@ -84,10 +84,9 @@ export class DiagnosticsStore {
   /** Load persisted history and record this boot. */
   async start(boot: { version: string; source: string; shellBuild: number; rolledBackFrom?: string }): Promise<void> {
     this.disposers.push(
-      this.bridge.on("ssh.state", (s) => this.onSsh(s)),
+      this.ssh.subscribe((s) => { if (s) this.onSsh(s); }),
       this.bridge.on("network", (e) => { const { type: _t, ...n } = e; this.network.value = { ...n, at: Date.now() }; }),
     );
-    void this.bridge.call("ssh.status").then((s) => { if (this.lastSsh === null) this.onSsh(s); }, () => {});
     const v = await this.persist.getManyJSON(["diag/log", "diag/boots"]);
     const log = Array.isArray(v["diag/log"]) ? (v["diag/log"] as LogEntry[]) : [];
     // Entries recorded before storage answered come after the persisted ones.

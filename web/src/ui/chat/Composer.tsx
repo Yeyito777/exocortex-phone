@@ -7,6 +7,10 @@
  * idle-trailing mic, tray, above-island bars, row replacement while
  * recording) instead of editing this file. The editor is never unmounted.
  */
+import { useComputed } from "@preact/signals";
+import type { QueueTiming } from "../../daemon/types";
+import { queueTimingOptions } from "../../state/queue-ops";
+import { QUEUE_CHOICES } from "./queue-labels";
 import { plainExcerpt } from "../../state/chat-reply";
 import { transcriptControl } from "./control";
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "preact/hooks";
@@ -51,8 +55,13 @@ export function Composer({ draftId, convId }: { draftId: string; convId: string 
   const stopping = !!convId && app.turns.stopping.value.has(convId);
   const inFlight = useRef(false);
 
-  const env = slashEnvSignal(app, { convId, draftId }).value;
-  const streaming = app.isStreaming(convId);
+  // A running turn changes the transcript on every chunk. Plain text only
+  // needs its streaming flag, not the full command / model catalog.
+  const catalog = slashEnvSignal(app, { convId, draftId });
+  const env = edit.text.includes("/") ? catalog.value : null;
+  const streaming = useComputed(() => app.isStreaming(convId)).value;
+  const chatView = useComputed(() => !!convId && app.viewOf(convId) === "chat").value;
+  const asksTiming = useComputed(() => !!convId && app.queueOps.asksTiming(convId)).value;
   const ready = app.client.status.value === "ready";
   const submitting = app.composer.submitting.value.has(draftId);
   const error = composerError(app, draftId);
@@ -69,24 +78,24 @@ export function Composer({ draftId, convId }: { draftId: string; convId: string 
   const hasContent = hasText || extCount > 0;
 
   // ── command state ───────────────────────────────────────────────
-  const inv = useMemo(() => invocation(text, env.macros), [text, env]);
+  const inv = useMemo(() => env && invocation(text, env.macros), [text, env]);
   const command = inv ? getCommand(inv.name) : undefined;
   const isCommand = !!inv && !command?.isModifier?.(text) && !(INLINE_NAMES.has(inv.name) && !command);
   const unknownCommand = !!inv && !command && !INLINE_NAMES.has(inv.name);
 
   // ── completion ──────────────────────────────────────────────────
   const ctx: CompletionContext | null = edit.composing ? null : completionContext(text, edit.caret, edit.selectionEnd);
-  const slashItems = useMemo<SlashCompletion[]>(() => (ctx?.kind === "slash" ? suggestionsFor(env, ctx) : []), [env, ctx?.kind, ctx?.query, ctx?.leading]);
+  const slashItems = useMemo<SlashCompletion[]>(() => (env && ctx?.kind === "slash" ? suggestionsFor(env, ctx) : []), [env, ctx?.kind, ctx?.query, ctx?.leading]);
   const pathItems = ctx?.kind === "path" ? app.paths.matches(ctx.query) : null;
   const items: readonly CompletionItem[] = ctx?.kind === "path" ? pathItems ?? [] : slashItems;
   const split = useMemo(() => {
-    if (ctx?.kind !== "slash") return { commands: [] as CompletionItem[], macros: [] as CompletionItem[] };
+    if (!env || ctx?.kind !== "slash") return { commands: [] as CompletionItem[], macros: [] as CompletionItem[] };
     const commands: CompletionItem[] = [];
     const macros: CompletionItem[] = [];
     for (const it of slashItems) (isCommandSuggestion(env, it) ? commands : macros).push(it);
     return { commands, macros };
   }, [slashItems, env]);
-  const heading = ctx ? completionHeading(env, ctx, { commands: split.commands.length, macros: split.macros.length }) : { title: "Commands", prefix: "" };
+  const heading = ctx ? completionHeading(env ?? catalog.peek(), ctx, { commands: split.commands.length, macros: split.macros.length }) : { title: "Commands", prefix: "" };
 
   const hint = useMemo(() => {
     if (error || !inv || !isCommand) return null;
@@ -102,11 +111,13 @@ export function Composer({ draftId, convId }: { draftId: string; convId: string 
   const headH = Math.max(HEAD_H, Math.ceil(12 * 1.5 * scale + 8));
   const desired = (items.length ? headH + Math.min(items.length, 3) * rowH : headH) + (hint ? hintHeight(hint.text, scale) : 0);
   const pickerHeight = Math.min(avail, MAX_PICKER_H * Math.max(1, Math.min(scale, 1.6)), desired);
-  const pickerOpen = edit.focused && pageVisible && !replacing && !edit.composing && edit.caret === edit.selectionEnd
-    && dismissedFor !== text && (items.length > 0 || !!hint || (ctx?.kind === "path" && pathItems === null)) && pickerHeight >= MIN_PICKER_H;
+  const pickerWanted = edit.focused && pageVisible && !replacing && !edit.composing && edit.caret === edit.selectionEnd
+    && dismissedFor !== text && (items.length > 0 || !!hint || (ctx?.kind === "path" && pathItems === null));
+  const pickerOpen = pickerWanted && pickerHeight >= MIN_PICKER_H;
 
   // Space between the header and the island + error label (the picker never covers them).
   useLayoutEffect(() => {
+    if (!pickerWanted) return;
     const a0 = anchor.current;
     const header = a0?.closest(".chat-page")?.querySelector(".topbar");
     if (!a0 || !header) return;
@@ -115,7 +126,7 @@ export function Composer({ draftId, convId }: { draftId: string; convId: string 
   });
 
   useEffect(() => { if (!pickerOpen) setShowMacros(false); }, [pickerOpen]);
-  useEffect(() => { editor.current?.repaint(); }, [env]);
+  useEffect(() => { if (env) editor.current?.repaint(); }, [env]);
 
   // Picking a message to reply to puts him in the composer.
   const replyId = convId ? app.chatReplies.value.get(convId)?.id ?? null : null;
@@ -179,11 +190,11 @@ export function Composer({ draftId, convId }: { draftId: string; convId: string 
     // Leave argument choices open; a finished command/macro needs no exact-match menu.
     const next = e.state();
     const nc = completionContext(next.text, next.caret, next.selectionEnd);
-    const more = nc ? (nc.kind === "path" ? app.paths.matches(nc.query) ?? [{ name: "", desc: "" }] : suggestionsFor(env, nc)) : [];
+    const more = nc ? (nc.kind === "path" ? app.paths.matches(nc.query) ?? [{ name: "", desc: "" }] : suggestionsFor(catalog.peek(), nc)) : [];
     setDismissedFor(more.length ? null : next.text);
   };
 
-  const submit = async (timing?: "next-turn" | "message-end") => {
+  const submit = async (timing?: QueueTiming) => {
     const cur = editor.current?.state().text ?? text;
     if (inFlight.current || !(cur.trim() || extensionContentCount(app, draftId))) return;
     if (new TextEncoder().encode(cur).length > MAX_MESSAGE_BYTES) {
@@ -191,15 +202,16 @@ export function Composer({ draftId, convId }: { draftId: string; convId: string 
       return;
     }
     const nowStreaming = app.isStreaming(convId);
-    // The chat view sends at once, as delivered (App.deliver: CHAT_SEND_TIMING); Messages and deeper ask.
-    if (nowStreaming && !timing && !isCommand && app.viewOf(convId) !== "chat") {
-      const steer = app.generation.forConversation(convId!).provider !== "anthropic";
+    // Chat and long Chrono sleeps use the first option automatically.
+    if (nowStreaming && convId && !timing && !isCommand && app.queueOps.asksTiming(convId)) {
+      const options = queueTimingOptions(app.generation.forConversation(convId).provider);
       openActionSheet({
         title: "Deliver message",
-        actions: [
-          { label: steer ? "Steer now" : "Next turn", detail: "Before the next tool round", icon: <IconBolt />, run: () => void confirmQueue("next-turn") },
-          { label: "Message end", detail: "After this response finishes", icon: <IconClock />, run: () => void confirmQueue("message-end") },
-        ],
+        actions: options.map((t) => ({
+          ...QUEUE_CHOICES[t],
+          icon: t === "steer" ? <IconBolt /> : t === "next-turn" ? <IconQueue /> : <IconClock />,
+          run: () => void confirmQueue(t),
+        })),
       });
       return;
     }
@@ -216,7 +228,7 @@ export function Composer({ draftId, convId }: { draftId: string; convId: string 
   };
 
   // The turn may have ended (or the text gone) while the menu was open.
-  const confirmQueue = async (timing: "next-turn" | "message-end") => {
+  const confirmQueue = async (timing: QueueTiming) => {
     const cur = editor.current?.state().text ?? "";
     if (!cur.trim() && !extensionContentCount(app, draftId)) return;
     await submit(app.isStreaming(convId) ? timing : undefined);
@@ -225,15 +237,14 @@ export function Composer({ draftId, convId }: { draftId: string; convId: string 
   const stop = () => { if (convId && !stopping) void app.abort(convId); };
 
   // The chat view takes a plain message with the link down; it waits under his bubble as `sending…` (F9).
-  const chatView = !!convId && app.viewOf(convId) === "chat";
   const holds = !isCommand && chatView;
   // The chat view sends at once even mid-turn (no queue choice), so its button stays a plain send.
-  const queues = streaming && !isCommand && !chatView;
+  const queues = streaming && !isCommand && asksTiming;
   // Chat view mid-turn: one button. Stop while the prompt line is empty; once he types, send takes its place.
   const sendTakesStop = streaming && chatView && (hasContent || submitting);
   // His reply (Exocortex docs/owner-chat.md "His replies"): one row above the composer, kept with its conversation.
   const reply = convId ? app.chatReplies.value.get(convId) ?? null : null;
-  const agentName = (convId ? app.sidebar.conversations.value.get(convId)?.title?.split("\n")[0] : null) || "agent";
+  const agentName = (reply && convId ? app.sidebar.conversations.value.get(convId)?.title?.split("\n")[0] : null) || "agent";
   const replyExcerpt = reply ? plainExcerpt(reply.excerpt) || "(earlier message)" : "";
   const canSubmit = hasContent && !submitting && !busy && (ready || holds) && (!isCommand || extCount === 0 || command?.name === "queue");
   const idleTrailing = exts.filter((x) => x.IdleTrailing);
@@ -282,7 +293,7 @@ export function Composer({ draftId, convId }: { draftId: string; convId: string 
             api={editor}
             draft={draft}
             placeholder="Message"
-            highlight={(t) => highlightSpans(env, t)}
+            highlight={(t) => highlightSpans(catalog.peek(), t)}
             onText={onText}
             onState={onState}
             onFocusChange={onFocusChange}

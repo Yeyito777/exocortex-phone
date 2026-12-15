@@ -39,7 +39,7 @@ interface Props {
   draft: Signal<string>;
   placeholder: string;
   hidden?: boolean;
-  /** Highlight spans for a text (memoised by the caller). */
+  /** Highlight spans for a text. Call repaint when the catalog changes. */
   highlight(text: string): Span[];
   onText(text: string): void;
   onState(state: EditorState): void;
@@ -56,7 +56,7 @@ export function Editor(props: Props) {
   const grow = useRef<HTMLDivElement>(null);
   const live = useRef(props);
   live.current = props;
-  const st = useRef({ composing: false, touching: false, lastTouchEnd: 0, lastUserScroll: 0, selfScroll: false, revealQueued: false, emitQueued: false, slash: false, painted: "" });
+  const st = useRef({ composing: false, touching: false, lastTouchEnd: 0, lastUserScroll: 0, selfScroll: false, revealQueued: false, emitQueued: false, slash: false, painted: null as string | null });
 
   const state = (): EditorState => {
     const el = ta.current;
@@ -82,11 +82,11 @@ export function Editor(props: Props) {
   const paint = (text: string) => {
     const m = mirror.current;
     const g = grow.current;
-    if (!m || !g) return;
+    // The draft subscriber and the input event see the same keystroke. Only
+    // highlight once, even for long prompts with slash commands.
+    if (!m || !g || st.current.painted === text) return;
     const spans = text.includes("/") ? live.current.highlight(text) : [];
-    const key = `${text}\u0000${spans.map((s) => `${s.start}:${s.end}`).join(",")}`;
-    if (st.current.painted === key) return;
-    st.current.painted = key;
+    st.current.painted = text;
     if (!spans.length) {
       m.textContent = `${text} `;
     } else {
@@ -210,7 +210,7 @@ export function Editor(props: Props) {
     },
     state,
     repaint() {
-      st.current.painted = "";
+      st.current.painted = null;
       if (ta.current) paint(ta.current.value);
     },
   };

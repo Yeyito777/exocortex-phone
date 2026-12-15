@@ -411,9 +411,10 @@
 /* A sent message reads apart from whatever follows it, unless more of its group follows. */
 .transcript.chat .row-sent { padding-bottom: 10px; }
 .transcript.chat .row-sent.grp-open { padding-bottom: 0; }
-/* Message groups (Discord's): his bubbles stack, the agent's messages sit close with one info line at the end. */
+/* Message groups (Discord's): his bubbles stack, one blank text line between agent messages, one info line at the end. */
 .transcript.chat .vrows > .row-user.grp-cont { margin-top: -10px; }
-.transcript.chat .vrows > .row-assistant.grp-cont { margin-top: -6px; }
+.transcript.chat .vrows > .row-assistant.grp-cont,
+.transcript.chat .vrows > .gutter-host:has(> .row-assistant.grp-cont) { margin-top: calc(1lh - 14px); }
 /* An error ending his turn: a centred dim system row, red only on the ✗; his own stop all dim. */
 .chat-notice { align-self: center; max-width: 88%; text-align: center; font-size: calc(12.5px * var(--text-scale)); color: var(--muted); overflow-wrap: anywhere; }
 .chat-notice-mark { color: var(--error); }

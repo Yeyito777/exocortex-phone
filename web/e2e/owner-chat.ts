@@ -304,7 +304,7 @@ if (finish && sock) {
   }
 
   // Message groups (Discord's): the two sent messages, seconds apart, read as one group with one
-  // info line at its end, close together. Today's info line is a bare clock.
+  // info line at its end, separated by one text line. Today's info line is a bare clock.
   {
     await idle();
     const g = await p.evaluate(() => {
@@ -314,11 +314,11 @@ if (finish && sock) {
       const one = find("First update: Copa"), two = find("Second update: holding");
       if (!one || !two) return null;
       const info = (r: HTMLElement) => (r.querySelector(".sent-line, .chat-meta") as HTMLElement | null)?.innerText ?? null;
-      return { lines: [info(one), info(two)], classes: [one.className, two.className], gap: two.getBoundingClientRect().top - one.getBoundingClientRect().bottom };
+      return { lines: [info(one), info(two)], classes: [one.className, two.className], line: parseFloat(getComputedStyle(two).lineHeight), gap: two.getBoundingClientRect().top - one.getBoundingClientRect().bottom };
     });
     console.log(`  group ${JSON.stringify(g)}`);
     check(g && g.lines[0] === null && g.lines[1] !== null, "groups: only the group's last message keeps the info line");
-    check(g && g.gap < 14, "groups: the agent's messages in a group sit closer than separate ones");
+    check(g && Math.abs(g.gap - g.line) < 1, "groups: one blank line between the agent's grouped messages");
     check(g && /\| \d{1,2}:\d\d(am|pm)( \| phone( failed)?)?$/.test(g.lines[1] ?? ""), "info line: today's clock is bare (`9:14am`)");
     // His two quick messages stack: the second (sent while the first's turn works, shown at once) joins the first
     // and keeps its place when it is delivered.

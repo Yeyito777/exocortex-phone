@@ -1,4 +1,5 @@
 /** Chat page: header (title, model/effort, live status), transcript, composer. */
+import { useComputed } from "@preact/signals";
 import { newDraftId } from "../../state/drafts";
 import { useApp } from "../context";
 import { TopBar } from "../common/TopBar";
@@ -21,7 +22,7 @@ export function ChatScreen() {
   const draftId = convId ?? newDraftId(folderId);
   return (
     <div class="chat-page">
-      <ChatHeader convId={convId} />
+      <ChatHeader key={draftId} convId={convId} />
       <ChatOverlays convId={convId} />
       <div class="chat-body">
         {convId ? <Transcript key={convId} store={app.transcripts.get(convId)} /> : <NewChatEmpty folderId={folderId} />}
@@ -51,11 +52,14 @@ function NewChatEmpty({ folderId }: { folderId: string | null }) {
 
 function ChatHeader({ convId }: { convId: string | null }) {
   const app = useApp();
-  const summary = convId ? app.sidebar.conversations.value.get(convId) : undefined;
+  const summary = useComputed(() => convId ? app.sidebar.conversations.value.get(convId) : undefined).value;
   const store = convId ? app.transcripts.peek(convId) : undefined;
-  const state = store?.state.value;
+  const retrying = useComputed(() => !!store?.current.retry).value;
+  const waiting = useComputed(() => !!store?.current.connectionWait).value;
+  const ctx = useComputed(() => store?.current.contextTokens).value;
+  const goal = useComputed(() => store?.current.goal).value ?? summary?.goal ?? null;
   const conn = app.connection.value;
-  const streaming = app.isStreaming(convId);
+  const streaming = useComputed(() => app.isStreaming(convId)).value;
   const draftId = convId ?? newDraftId(app.ui.newChatFolderId.value);
   const g = app.generation.resolve(convId, draftId);
   const effort = g.effort;
@@ -68,12 +72,10 @@ function ChatHeader({ convId }: { convId: string | null }) {
   let dot: "accent" | "warning" | "error" | null = null;
   if (!conn.connected) { subtitle = conn.label; dot = conn.phase === "failed" ? "error" : "warning"; }
   else if (store?.loadError.value) { subtitle = "Couldn't load · Retry in menu"; dot = "error"; }
-  else if (state?.retry) { subtitle = `Retrying · ${label}`; dot = "warning"; }
-  else if (summary?.providerWaiting || state?.connectionWait) { subtitle = `Waiting · ${label}`; dot = "warning"; }
+  else if (retrying) { subtitle = `Retrying · ${label}`; dot = "warning"; }
+  else if (summary?.providerWaiting || waiting) { subtitle = `Waiting · ${label}`; dot = "warning"; }
   else if (streaming) { subtitle = `Working · ${label}`; dot = "accent"; }
-  else if (store?.loading.value && !state?.loaded) { subtitle = "Syncing…"; dot = "accent"; }
-  const ctx = state?.contextTokens;
-  const goal = state?.goal ?? summary?.goal ?? null;
+  else if (store?.loading.value) { subtitle = "Syncing…"; dot = "accent"; }
   if (goal && goal.status !== "complete" && dot !== "error" && conn.connected) subtitle += ` · goal ${goal.status}`;
 
   const menu = () => {

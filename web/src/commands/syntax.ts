@@ -72,10 +72,15 @@ export function pathToken(token: string): boolean {
 export function completionContext(text: string, caret: number = text.length, selectionEnd: number = caret): CompletionContext | null {
   if (selectionEnd !== caret || caret < 0 || caret > text.length) return null;
   const prefix = text.slice(0, caret);
+  // Every completion contains a slash except a standalone ~.
+  if (!prefix.includes("/") && !prefix.endsWith("~")) return null;
   let end = caret;
   if (caret > 0 && !/\s/.test(prefix[caret - 1]!)) while (end < text.length && !/\s/.test(text[end]!)) end++;
   // Path token: the whitespace-delimited word ending at the caret.
-  const wordStart = prefix.search(/\S*$/);
+  // Search from the caret. A forward suffix regex retries from every offset in
+  // a long pasted word followed by whitespace, blocking every subsequent key.
+  let wordStart = caret;
+  while (wordStart > 0 && !/\s/.test(prefix[wordStart - 1]!)) wordStart--;
   const word = prefix.slice(wordStart);
   if (pathToken(word)) {
     return { start: wordStart, end, query: word, leading: !/\S/.test(text.slice(0, wordStart)), kind: "path" };

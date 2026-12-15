@@ -2,8 +2,9 @@
  * Sidebar rows (OA:SidebarItemRow.swift, TUI:sidebar/render.ts): conversation
  * and folder rows with activity, badges, mute, selection, drag/drop states.
  */
+import { useComputed } from "@preact/signals";
 import { memo } from "preact/compat";
-import type { ConversationSummary, FolderSummary } from "../../daemon/types";
+import type { FolderSummary } from "../../daemon/types";
 import { convKey, displayTitle, folderIndicator, folderKey, markPrefix, type ActivityKind, type ItemKey } from "../../state/sidebar-model";
 import type { SidebarRow } from "../../state/sidebar";
 import { currentView } from "../../state/view";
@@ -51,7 +52,7 @@ export function Row({ row, query, listRef }: { row: SidebarRow; query: string; l
     case "folder":
       return <FolderRow folder={row.folder} depth={row.depth} open={row.open} searching={!!query} listRef={listRef} />;
     case "conv":
-      return <ConvRow conv={row.conv} depth={row.depth} query={query} listRef={listRef} />;
+      return <ConvRow id={row.id} depth={row.depth} query={query} listRef={listRef} />;
   }
 }
 
@@ -116,29 +117,32 @@ function chatViewOn(app: ReturnType<typeof useApp>): boolean {
   return currentView(app.viewFlags(), true) === "chat";
 }
 
-const ConvRow = memo(function ConvRow({ conv, depth, query, listRef }: { conv: ConversationSummary; depth: number; query: string; listRef: { current: HTMLElement | null } }) {
+const ConvRow = memo(function ConvRow({ id, depth, query, listRef }: { id: string; depth: number; query: string; listRef: { current: HTMLElement | null } }) {
   const app = useApp();
-  const key = convKey(conv.id);
-  const act = app.sidebar.activity.value.get(conv.id);
-  const open = app.ui.openConvId.value === conv.id;
+  const conv = useComputed(() => app.sidebar.conversations.value.get(id)).value;
+  const act = useComputed(() => app.sidebar.activity.value.get(id)).value;
+  const key = convKey(id);
+  const open = app.ui.openConvId.value === id;
   const now = minuteClock.value;
   const sel = app.sidebarActions.selection.value;
   const d = drag.value;
   const lifted = menu.value?.sourceKey === key || d?.key === key;
   const edge = d?.target?.kind === "reorder" && d.target.key === key ? d.target.edge : null;
   const flash = app.sidebarActions.reveal.value;
-  const title = displayTitle(conv);
-  const mark = markPrefix(conv.title);
+  const title = conv ? displayTitle(conv) : "";
+
   const press = useRowPress(key, title, () => {
     app.haptic("light");
-    app.openConversation(conv.id);
-  }, (el) => openConversationMenu(app, conv.id, rectOf(el)), listRef);
+    app.openConversation(id);
+  }, (el) => openConversationMenu(app, id, rectOf(el)), listRef);
+  if (!conv) return null;
+  const mark = markPrefix(conv.title);
   const subagents = (conv.tasks ?? []).filter((t) => t.kind === "subagent");
   const openAgents = subagents.length ? () => {
     if (subagents.length === 1) { app.openConversation(subagents[0]!.id); return; }
     openActionSheet({ title: "Subagents", actions: subagents.map((t) => ({ label: t.title || t.id, icon: <IconChat />, run: () => app.openConversation(t.id) })) });
   } : undefined;
-  // Chat view: his unread messages as a red count replace the activity dot (TUI 1a9c2694).
+  // In Chat a red count replaces the unread dot. Working stays visible alongside it.
   const chat = chatViewOn(app);
   const messages = chat ? act?.messages ?? 0 : 0;
   const meta = `${formatAgo(conv.updatedAt, now)} · ${conv.messageCount.toLocaleString("en-US")} ${conv.messageCount === 1 ? "message" : "messages"}${act?.queued ? ` · ${act.queued} queued` : ""}`;
@@ -148,7 +152,7 @@ const ConvRow = memo(function ConvRow({ conv, depth, query, listRef }: { conv: C
       style={{ paddingLeft: `${12 + depth * INDENT}px` }}
       data-sb-key={key}
       role="button"
-      aria-label={`${conv.pinned ? "Pinned, " : ""}${conv.marked ? "Marked, " : ""}${title}, ${meta}${messages ? `, ${messages} unread message${messages === 1 ? "" : "s"}` : act?.kind === "unread" ? ", unread" : act?.kind === "streaming" ? ", working" : ""}`}
+      aria-label={`${conv.pinned ? "Pinned, " : ""}${conv.marked ? "Marked, " : ""}${title}, ${meta}${messages ? `, ${messages} unread message${messages === 1 ? "" : "s"}` : act?.kind === "unread" ? ", unread" : ""}${act?.kind === "streaming" ? ", working" : ""}`}
       {...(sel ? { "aria-pressed": sel.has(key) } : {})}
       {...press}
       key={flash?.flash && flash.key === key ? `flash-${flash.seq}` : "row"}
@@ -165,7 +169,7 @@ const ConvRow = memo(function ConvRow({ conv, depth, query, listRef }: { conv: C
         <span class="meta">{meta}</span>
       </span>
       <span class="sb-trail">
-        {!chat && <ActivityDot kind={act?.kind ?? null} />}
+        {(!chat || act?.kind === "streaming") && <ActivityDot kind={act?.kind ?? null} />}
         {act && <TaskBadges agents={act.agents} chrono={act.chrono} commands={act.commands} onAgents={sel ? undefined : openAgents} />}
         {chat && messages > 0 && <span class="sb-badge" aria-hidden="true">{badgeCount(messages)}</span>}
       </span>
@@ -177,7 +181,7 @@ const ConvRow = memo(function ConvRow({ conv, depth, query, listRef }: { conv: C
 const FolderRow = memo(function FolderRow({ folder, depth, open, searching, listRef }: { folder: FolderSummary; depth: number; open: boolean; searching: boolean; listRef: { current: HTMLElement | null } }) {
   const app = useApp();
   const key = folderKey(folder.id);
-  const act = app.sidebar.folderActivity.value.get(folder.id);
+  const act = useComputed(() => app.sidebar.folderActivity.value.get(folder.id)).value;
   const muted = app.sidebar.mutedFolders.value.has(folder.id);
   const sel = app.sidebarActions.selection.value;
   const d = drag.value;
@@ -186,9 +190,9 @@ const FolderRow = memo(function FolderRow({ folder, depth, open, searching, list
   const flash = app.sidebarActions.reveal.value;
   // An open folder's children list their own badges right below (TUI): no aggregate then.
   const showAggregate = !open || searching;
-  // Chat view: the sum of his unread messages in its unmuted children replaces dot and conversation count.
+  // Chat shows streaming and unread message totals independently.
   const chat = chatViewOn(app);
-  const ind = showAggregate && !chat ? folderIndicator(act, muted) : null;
+  const ind = showAggregate && (!chat || act?.streaming) ? folderIndicator(act, muted) : null;
   const unread = showAggregate && !muted ? (chat ? act?.unreadMessages ?? 0 : act?.unread ?? 0) : 0;
   const press = useRowPress(key, folder.name, () => {
     app.haptic("selection");

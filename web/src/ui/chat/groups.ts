@@ -30,9 +30,16 @@ export interface GroupPlace {
 /** A row's place in its group for rendering: null alone (or outside the Chat view). */
 export type RowGroup = "first" | "mid" | "last" | null;
 
-/** Classes for a grouped row: `grp-cont` joins the one above (tight gap), `grp-open` has more below (no info line). */
+/** Classes for a grouped row: `grp-cont` joins the one above (a tight stack for his bubbles, a blank line for the agent), `grp-open` has more below (no info line). */
 export function groupClass(g: RowGroup | undefined): string {
   return g === "first" ? " grp-open" : g === "mid" ? " grp-cont grp-open" : g === "last" ? " grp-cont" : "";
+}
+
+/** The phone's local day is available directly. Reserve Intl for explicit zones. */
+export function groupDay(ms: number, timeZone?: string): string {
+  if (timeZone) return localDayKey(ms, timeZone);
+  const date = new Date(ms);
+  return `${date.getFullYear()}-${date.getMonth() + 1}-${date.getDate()}`;
 }
 
 /** Each member's place in its group; a message alone is first and last. */
@@ -52,5 +59,5 @@ export function messageGroups(items: readonly GroupItem[], timeZone?: string): M
 
 function joinsInTime(before: number | null, at: number | null, timeZone?: string): boolean {
   if (before === null || at === null) return false;
-  return at - before <= GROUP_GAP_MS && localDayKey(before, timeZone) === localDayKey(at, timeZone);
+  return at - before <= GROUP_GAP_MS && groupDay(before, timeZone) === groupDay(at, timeZone);
 }

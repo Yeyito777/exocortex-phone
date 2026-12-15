@@ -3,6 +3,7 @@
  * the owner (send_user_message), the chat view's metadata row and working
  * row, and a chat send the daemon refused.
  */
+import { useComputed } from "@preact/signals";
 import type { ConversationSummary, MessageMetadata, MessageQuote } from "../../daemon/types";
 import { inlineLongSleepStartedAt } from "../../daemon/protocol/chrono";
 import type { FailedSend } from "../../state/app";
@@ -31,8 +32,10 @@ export function SentRow({ msg, store, chat, group = null }: { msg: SystemMsg; st
   const agentName = useAgentName(store.convId);
   const ctx = { app, store, convId: store.convId };
   const meta = msg.metadata;
-  const line = chat && meta
-    ? chatMetadataText(meta, { now: Date.now(), sent: { route: meta.sent?.route, pushFailed: meta.sent?.pushFailed, workStartedAt: workStart(store, msg) } })
+  const showLine = !chat || (group !== "first" && group !== "mid");
+  const workStartedAt = useWorkStart(store, msg, showLine && chat);
+  const line = !showLine ? "" : chat && meta
+    ? chatMetadataText(meta, { now: Date.now(), sent: { route: meta.sent?.route, pushFailed: meta.sent?.pushFailed, workStartedAt } })
     : sentMessageLine(meta, Date.now());
   return (
     <div class={`row-assistant row-sent${groupClass(group)}`} data-key={msg.key}>
@@ -40,7 +43,7 @@ export function SentRow({ msg, store, chat, group = null }: { msg: SystemMsg; st
       <div class="blk-text selectable"><Markdown text={msg.text} /></div>
       {images.length > 0 && <ImageStrip images={images} convId={store.convId} />}
       {/* In a message group only the last keeps its info line. */}
-      {!(chat && (group === "first" || group === "mid")) && <button class="meta-line sent-line" aria-label={`Sent to you${meta?.sent?.route === "phone" ? ", also to your phone" : meta?.sent?.pushFailed ? ", the push to your phone failed" : ""}. ${line.replace(/^↗ /, "")}`} aria-description="Double tap for message actions" onClick={() => openMessageActions(msg, ctx)}>
+      {showLine && <button class="meta-line sent-line" aria-label={`Sent to you${meta?.sent?.route === "phone" ? ", also to your phone" : meta?.sent?.pushFailed ? ", the push to your phone failed" : ""}. ${line.replace(/^↗ /, "")}`} aria-description="Double tap for message actions" onClick={() => openMessageActions(msg, ctx)}>
         <span class="meta-rest">{line}</span>
       </button>}
     </div>
@@ -62,9 +65,10 @@ export function AgentMessageRow({ msg, store, chat }: { msg: SystemMsg; store: T
   const meta = msg.metadata;
   const id = meta?.agentMessage?.to ?? "";
   const to = (id && app.sidebar.conversations.value.get(id)?.title?.split("\n")[0]?.replace(/\s+/g, " ").trim()) || id || "another conversation";
+  const workStartedAt = useWorkStart(store, msg, chat);
   // `→ <title>` gives way first (ellipsis), so the model, time and clock always show.
   const line = chat && meta
-    ? chatMetadataText(meta, { now: Date.now(), sent: { workStartedAt: workStart(store, msg) }, to })
+    ? chatMetadataText(meta, { now: Date.now(), sent: { workStartedAt }, to })
     : agentMessageLine(meta, to, Date.now());
   const rest = line.slice(`→ ${to}`.length);
   return (
@@ -118,17 +122,23 @@ export function QuoteRow({ quote, agent, mine = false }: { quote: MessageQuote; 
 /** The agent's name in a quote: its conversation's title (first line). */
 export function useAgentName(convId: string): string {
   const app = useApp();
-  return app.sidebar.conversations.value.get(convId)?.title?.split("\n")[0] || "agent";
+  return useComputed(() => app.sidebar.conversations.value.get(convId)?.title?.split("\n")[0] || "agent").value;
 }
 
 /** When the sent message's turn started: from the loaded history, or the running turn's start. */
-function workStart(store: TranscriptStore, msg: Msg): number | null {
-  const s = store.current;
-  const all = s.tail.length ? [...s.messages, ...s.tail] : s.messages;
+function useWorkStart(store: TranscriptStore, msg: Msg, enabled: boolean): number | null {
+  // Recompute on a history change or turn boundary, never on a token.
+  const tail = useComputed(() => store.current.tail);
+  const liveStart = useComputed(() => store.pending.value?.metadata.startedAt);
+  if (!enabled) return null;
+  const preview = store.preview.value;
+  const messages = preview?.messages ?? store.messages.value;
+  const notices = preview?.tail ?? tail.value;
+  const all = notices.length ? [...messages, ...notices] : messages;
   const at = all.indexOf(msg);
   if (at < 0) return null;
   // From its turn's start, or his message when that came later (he joined the turn; TUI ee0e0af3).
-  const start = sentWorkStartedAt(all, at) ?? s.pending?.metadata.startedAt ?? null;
+  const start = sentWorkStartedAt(all, at) ?? preview?.cachedRun?.startedAt ?? liveStart.value ?? null;
   const since = ownerWaitingSince(all, at);
   return start === null ? since : since === null ? start : Math.max(start, since);
 }
@@ -150,13 +160,14 @@ export function ChatMetaLine({ meta, onTap }: { meta: MessageMetadata; onTap?: (
  * call is being retried (F14).
  */
 export function ChatWorkingRow({ startedAt, retrying = false }: { startedAt: number; retrying?: boolean }) {
-  const now = useSecondTick(true);
-  const time = formatDuration(Math.max(0, now - startedAt));
+  // A preview/cache may know the turn is live before its start time arrives.
+  const now = useSecondTick(startedAt > 0);
+  const time = startedAt > 0 ? formatDuration(Math.max(0, now - startedAt)) : null;
   return (
-    <div class="turn-fold working-row chat-working" role="status" aria-label={`Working${retrying ? ", retrying" : ""}, ${time}`}>
+    <div class="turn-fold working-row chat-working" role="status" aria-label={`Working${retrying ? ", retrying" : ""}${time ? `, ${time}` : ""}`}>
       <span class="spinner mini" />
       <span class="eyebrow shimmer">Working</span>
-      <span class="eyebrow turn-fold-label">{retrying ? `· retrying · ${time}` : `· ${time}`}</span>
+      {(retrying || time) && <span class="eyebrow turn-fold-label">{[retrying && "retrying", time].filter(Boolean).map((part) => `· ${part}`).join(" ")}</span>}
     </div>
   );
 }

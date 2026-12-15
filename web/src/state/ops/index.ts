@@ -63,7 +63,7 @@ export class Ops {
     this.usage = new UsageStore(app);
     this.accounts = new AccountsStore(app);
     this.notify = new CompletionNotifier(app);
-    this.diagnostics = new DiagnosticsStore(app.bridge, app.persist);
+    this.diagnostics = new DiagnosticsStore(app.bridge, app.persist, app.client.ssh);
     this.btw = new BtwStore({
       send: (cmd) => app.client.send(cmd),
       uuid: () => uuid().toLowerCase(),

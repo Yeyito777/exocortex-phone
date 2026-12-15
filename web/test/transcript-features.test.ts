@@ -210,20 +210,20 @@ describe("copy / export (PAR-142, PAR-333)", () => {
 describe("queued rows (PAR-143, tui/src/queue.ts)", () => {
   const q = (o: Partial<QueuedMessageInfo>): QueuedMessageInfo => ({ id: "q", convId: "c", text: "t", timing: "message-end", source: "daemon", createdAt: 1000, ...o });
   test("labels", () => {
-    expect(queueLabel(q({ timing: "next-turn" }), "openai")).toBe("queued: steer");
-    expect(queueLabel(q({ timing: "next-turn" }), "anthropic")).toBe("queued: next turn");
-    expect(queueLabel(q({ timing: "next-turn", automation: { kind: "chrono_wake" } }), "openai")).toBe("queued: next turn");
-    expect(queueLabel(q({}), "openai")).toBe("queued: message end");
-    expect(queueLabel(q({ source: "global-idle" }), "openai")).toBe("queued: global idle");
-    expect(queueLabel(q({ source: "global-idle", waitTarget: { type: "conversation", convId: "x", label: "Build" } }), "openai")).toBe("queued: after Build");
-    expect(queueLabel(q({ source: "global-idle", waitTarget: { type: "folder", folderId: "f", label: "Work" } }), "openai")).toBe("queued: after folder Work");
+    expect(queueLabel(q({ timing: "steer" }))).toBe("queued: steer");
+    expect(queueLabel(q({ timing: "next-turn" }))).toBe("queued: next turn");
+    expect(queueLabel(q({ timing: "next-turn", automation: { kind: "chrono_wake" } }))).toBe("queued: next turn");
+    expect(queueLabel(q({}))).toBe("queued: message end");
+    expect(queueLabel(q({ source: "global-idle" }))).toBe("queued: global idle");
+    expect(queueLabel(q({ source: "global-idle", waitTarget: { type: "conversation", convId: "x", label: "Build" } }))).toBe("queued: after Build");
+    expect(queueLabel(q({ source: "global-idle", waitTarget: { type: "folder", folderId: "f", label: "Work" } }))).toBe("queued: after folder Work");
   });
-  test("grouping: next turn, message end, specific target, global idle; FIFO within", () => {
+  test("grouping: steer, next turn, message end, specific target, global idle; FIFO within", () => {
     const list = [
-      q({ id: "g", source: "global-idle" }), q({ id: "m1" }), q({ id: "n", timing: "next-turn" }),
-      q({ id: "t", source: "global-idle", waitTarget: { type: "folder", folderId: "f", label: "W" } }), q({ id: "m2" }),
+      q({ id: "g", source: "global-idle" }), q({ id: "s1", timing: "steer" }), q({ id: "m1" }), q({ id: "n", timing: "next-turn" }),
+      q({ id: "t", source: "global-idle", waitTarget: { type: "folder", folderId: "f", label: "W" } }), q({ id: "m2" }), q({ id: "s2", timing: "steer" }),
     ];
-    expect(orderQueued(list).map((x) => x.id)).toEqual(["n", "m1", "m2", "t", "g"]);
+    expect(orderQueued(list).map((x) => x.id)).toEqual(["s1", "s2", "n", "m1", "m2", "t", "g"]);
   });
 });
 

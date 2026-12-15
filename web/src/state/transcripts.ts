@@ -4,8 +4,9 @@
  */
 import { dlog } from "../util/debug";
 import { batch, computed, signal, type ReadonlySignal } from "@preact/signals";
-import type { Event, ToolOutputsLoadedEvent } from "../daemon/types";
-import { emptyTranscript, type Msg, type TranscriptState } from "./transcript/model";
+import { historyBase, type HistoryBase } from "../daemon/history-cache";
+import type { ChatPreviewEvent, DisplayEntry, Event, ToolOutputsLoadedEvent } from "../daemon/types";
+import { emptyTranscript, entriesToMsgs, type Msg, type TranscriptState } from "./transcript/model";
 import { reduceTranscript, type TranscriptInput } from "./transcript/reducer";
 import { keySegment, type Persist } from "./persist";
 
@@ -22,7 +23,47 @@ const CACHE_MAX_CONVERSATIONS = 8;
 const CACHE_MAX_AGE_MS = 7 * 24 * 3600_000;
 const MEMORY_MAX = 10;
 
+/** Cache hydration has messages, not the original wire entries. Only exact
+ * SHA-256 matches are reused, so different field order or unfolded work is safe. */
+function cachedEntries(messages: Msg[]): DisplayEntry[] {
+  return messages.map((m): DisplayEntry => {
+    switch (m.kind) {
+      case "assistant": return { type: "ai", blocks: m.blocks, metadata: m.metadata };
+      case "user": return { type: "user", text: m.text, images: m.images, metadata: m.metadata ?? undefined,
+        contextCheckpoint: m.contextCheckpoint, unwindFingerprint: m.unwindFingerprint };
+      case "instructions": return { type: "system_instructions", text: m.text };
+      case "system": return { type: "system", text: m.text, color: m.color, metadata: m.metadata };
+    }
+  });
+}
+
 export class TranscriptStore {
+  readonly preview = signal<TranscriptState | null>(null);
+  historyBase: HistoryBase | null = null;
+  private baseRevision = 0;
+
+  /** A server preview is only for painting. No history cursor, cache or send state. */
+  showPreview(e: ChatPreviewEvent): void {
+    const s = this.current;
+    if (this.loadReqId !== e.reqId || !this.loading.peek() || s.loaded || s.messages.length || s.pending || s.tail.length) return;
+    const { instructions, msgs } = entriesToMsgs(e.entries, 0);
+    this.preview.value = {
+      ...s, messages: instructions ? [instructions, ...msgs] : msgs,
+      window: { ...s.window, hasOlder: e.hasOlderHistory },
+      cachedRun: e.pendingMetadata ? { key: "live:preview", startedAt: e.pendingMetadata.startedAt, model: e.pendingMetadata.model } : null,
+    };
+  }
+
+  private prepareBase(entries: DisplayEntry[]): void {
+    const revision = ++this.baseRevision;
+    setTimeout(() => {
+      if (revision !== this.baseRevision) return;
+      void historyBase(this.convId, entries).then((base) => {
+        if (revision === this.baseRevision) this.historyBase = base;
+      }).catch(() => {}); // Optional optimization. Keep the last verified base.
+    }, 0);
+  }
+
   readonly state = signal<TranscriptState>();
   /** Lazily loaded tool outputs (compact history carries output ""). */
   readonly toolOutputs = signal<ReadonlyMap<string, string>>(new Map());
@@ -59,7 +100,11 @@ export class TranscriptStore {
 
   dispatch(input: TranscriptInput): void {
     const next = reduceTranscript(this.state.value!, input);
-    if (next !== this.state.value) this.state.value = next;
+    if (next === this.state.value) return;
+    this.preview.value = null;
+    this.state.value = next;
+    if (input.type === "conversation_loaded" || input.type === "history_updated") this.prepareBase(input.entries);
+    if (input.type === "hydrate_cache") this.prepareBase(cachedEntries(next.messages));
   }
 
   applyToolOutputs(e: ToolOutputsLoadedEvent, requested: readonly string[]): void {
@@ -86,16 +131,23 @@ export class TranscriptStore {
       dlog("[cache] not loaded", this.convId, s.fromCache, s.messages.length);
       return null;
     }
-    let messages = s.messages.filter((m) => !(m.kind === "user" && m.optimistic));
-    const instructions = messages.find((m) => m.kind === "instructions");
-    let body = messages.filter((m) => m.kind !== "instructions").slice(-CACHE_MAX_MESSAGES);
-    let json = JSON.stringify(body);
-    while (json.length > CACHE_MAX_BYTES && body.length > 1) {
-      body = body.slice(Math.ceil(body.length / 4));
-      json = JSON.stringify(body);
+    // Walk only the suffix we can keep. Never repeatedly stringify an
+    // oversized page, or drop the middle of a response to fit the budget.
+    const body: Msg[] = [];
+    let budget = CACHE_MAX_BYTES - 2;
+    for (let i = s.messages.length - 1; i >= 0 && body.length < CACHE_MAX_MESSAGES; i--) {
+      const m = s.messages[i]!;
+      if (m.kind === "instructions" || (m.kind === "user" && m.optimistic)) continue;
+      budget -= JSON.stringify(m).length + 1;
+      if (budget < 0) {
+        if (!body.length) return null;
+        break;
+      }
+      body.push(m);
     }
-    if (json.length > CACHE_MAX_BYTES) return null;
-    messages = instructions ? [instructions, ...body] : body;
+    body.reverse();
+    const instructions = s.messages[0]?.kind === "instructions" ? s.messages[0] : null;
+    const messages = instructions ? [instructions, ...body] : body;
     const first = body.find((m) => m.idx !== undefined);
     const startIndex = first?.idx ?? s.window.startIndex;
     return {
@@ -156,8 +208,24 @@ export class Transcripts {
 
   private cacheIndex: string[] = [];
 
-  async loadCacheIndex(): Promise<string[]> {
-    return this.setCacheIndex(await this.persist.getJSON<string[]>("cache/convIndex"));
+  /** One native read per idle slice. Do not transfer and parse up to eight
+   * transcripts in one frame, or overwrite a newer index from storage. */
+  warmRecent(): () => void {
+    const ids = this.cacheIndex.slice();
+    let stopped = false;
+    const next = () => {
+      if (stopped || !ids.length || this.stores.size >= MEMORY_MAX) return;
+      const id = ids.shift()!;
+      if (this.stores.has(id) || !this.cacheIndex.includes(id)) schedule();
+      else void this.hydrateFromCache([id], true).then(schedule);
+    };
+    const schedule = () => {
+      if (stopped || !ids.length) return;
+      if (typeof requestIdleCallback === "function") requestIdleCallback(next);
+      else setTimeout(next, 80);
+    };
+    schedule();
+    return () => { stopped = true; };
   }
 
   /** The index as read with the rest of the boot keys (saves a storage round trip). */
@@ -167,13 +235,18 @@ export class Transcripts {
   }
 
   /** Hydrate stores for cached transcripts (all at once: one getMany). */
-  async hydrateFromCache(convIds: string[]): Promise<void> {
+  async hydrateFromCache(convIds: string[], warming = false): Promise<void> {
     const keys = convIds.map((id) => `cache/conv/${keySegment(id)}`);
+    const before = convIds.map((id) => this.stores.get(id));
     const values = await this.persist.getManyJSON(keys);
     convIds.forEach((id, i) => {
       const c = values[keys[i]!] as CachedTranscript | undefined;
       if (!c || c.v !== CACHE_VERSION || Date.now() - c.savedAt > CACHE_MAX_AGE_MS || c.state?.convId !== id) return;
-      const store = this.stores.get(id) ?? new TranscriptStore(id);
+      const existing = this.stores.get(id);
+      if (existing !== before[i] || (warming && !this.cacheIndex.includes(id))) return;
+      if (existing && (existing.current.loaded || existing.current.messages.length || existing.current.pending || existing.current.tail.length || existing.preview.peek())) return;
+      if (!existing && this.stores.size >= MEMORY_MAX) return;
+      const store = existing ?? new TranscriptStore(id);
       if (!this.stores.has(id)) {
         this.stores.set(id, store);
         this.recent.push(id);

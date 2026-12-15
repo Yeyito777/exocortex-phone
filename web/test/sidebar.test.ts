@@ -178,6 +178,69 @@ describe("SidebarStore", () => {
     expect(s.totals.value.messages).toBe(128);
   });
 
+  test("live updates retain layout, search and unrelated activity, placement and titles invalidate them", () => {
+    const s = new SidebarStore();
+    const chats = Array.from({ length: 1200 }, (_, i) => summary(String(i), { sortOrder: 1200 - i }));
+    s.replaceAll(chats, []);
+    const tree = s.children.value, layout = s.rows.value, counts = s.activity.value;
+    s.patch("1", { messageCount: 4, updatedAt: 5 });
+    expect(s.rows.value).toBe(layout);
+    expect(s.activity.value).toBe(counts);
+    s.search.value = "chat";
+    const hits = s.rows.value;
+    expect(hits).toHaveLength(501);
+    expect(s.searchCount.value).toBe(1200);
+    expect(hits[1]?.key).toBe("c:1199");
+    s.patch("1", { streaming: true, unread: true });
+    expect(s.rows.value).toBe(hits);
+    expect(s.activity.value.get("1")?.kind).toBe("streaming");
+    expect(s.activity.value.get("2")).toBe(counts.get("2"));
+    expect(counts.get("1")?.kind).toBeNull();
+    s.replaceAll(chats, []);
+    expect(s.rows.value).toBe(hits);
+    expect(s.totals.value.streaming).toBe(0);
+    s.patch("1199", { title: "other" });
+    expect(s.children.value).toBe(tree);
+    expect(s.searchCount.value).toBe(1199);
+    expect(s.rows.value[1]?.key).toBe("c:1198");
+    s.patch("1", { pinned: true });
+    expect(s.rows.value[1]?.key).toBe("c:1");
+    s.search.value = "";
+    expect(s.rows.value.slice(0, 3).map((r) => r.key)).toEqual(["h:pinned", "c:1", "d:root"]);
+  });
+
+  test("activity deltas preserve siblings, previous snapshots and nested counts across batched changes", () => {
+    const s = new SidebarStore();
+    s.replaceAll([
+      summary("a", { folderId: "child", unread: true, unreadCount: 5 }),
+      summary("b", { folderId: "child", unread: true }),
+    ], [folder("root"), folder("child", { parentId: "root" }), folder("other", { muted: true })]);
+    const first = s.folderActivity.value;
+    const initialTotals = s.totals.value;
+    s.queue.value = [q("a", { source: "global-idle" }), q("b", { source: "global-idle" })];
+    expect(s.folderActivity.value.get("root")?.warning).toBe(true);
+    s.queue.value = [q("b", { source: "global-idle" })];
+    s.localStreaming.value = "a";
+    s.patch("a", { unreadCount: 3 });
+    s.patch("a", { subagentCount: 2, unreadCount: 2 });
+    const during = s.folderActivity.value;
+    expect(during.get("root")).toMatchObject({ streaming: 1, warning: true, unread: 1, agents: 2, unreadMessages: 3 });
+    expect(during.get("other")).toBe(first.get("other"));
+    expect(first.get("root")).toMatchObject({ streaming: 0, warning: false, unread: 2, agents: 0, unreadMessages: 6 });
+    expect(initialTotals).toEqual({ streaming: 0, unread: 2, messages: 6 });
+    s.localStreaming.value = "b";
+    s.queue.value = [];
+    s.patch("a", { folderId: "other" });
+    expect(s.folderActivity.value.get("child")).toMatchObject({ streaming: 1, warning: false, count: 1, agents: 0, unreadMessages: 1 });
+    expect(s.folderActivity.value.get("other")).toMatchObject({ count: 1, agents: 2, unreadMessages: 0 });
+    expect(s.totals.value).toEqual({ streaming: 1, unread: 0, messages: 1 });
+    s.apply({ type: "sidebar_state_patched", removedConversationIds: ["b"], conversations: [summary("new", { folderId: "child", unread: true })] });
+    expect(s.totals.value).toEqual({ streaming: 0, unread: 1, messages: 1 });
+    expect(s.folderActivity.value.get("root")).toMatchObject({ count: 1, unread: 1, streaming: 0 });
+    s.apply({ type: "sidebar_state_patched", folders: [folder("root", { muted: true })] });
+    expect(s.totals.value.messages).toBe(0);
+  });
+
   test("sidebar_state_patched upserts/removes; reordered patches sortOrder; identical lists keep identity", () => {
     const s = new SidebarStore();
     s.replaceAll([summary("a"), summary("b", { sortOrder: 1 })], [folder("f")]);

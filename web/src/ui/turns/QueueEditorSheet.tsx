@@ -3,8 +3,11 @@
  * entry's text, delivery timing and images (`update_queued_message` carries
  * `images`, so entries with images are editable, unlike the old app).
  */
+import { useComputed } from "@preact/signals";
 import { useEffect, useRef, useState } from "preact/hooks";
 import type { ImageAttachment, QueueTiming } from "../../daemon/types";
+import { queueTimingOptions } from "../../state/queue-ops";
+import { QUEUE_CHOICES } from "../chat/queue-labels";
 import { useApp } from "../context";
 import { IconClose } from "../icons";
 import { openSheet } from "../overlay/overlay";
@@ -31,9 +34,12 @@ function QueueEditor({ queueId, onDone, setBusy }: { queueId: string; onDone: ()
   useEffect(() => { setTimeout(() => ta.current?.focus({ preventScroll: true }), 320); }, []);
   const gone = !entry;
   const q = entry ?? initial.current;
+  const provider = useComputed(() => q && app.generation.forConversation(q.convId).provider).value;
   if (!q) return <div class="sheet-form"><div class="sheet-note">This entry is no longer queued.</div></div>;
   const imagesIncomplete = images.some((img) => !img.base64);
   const idle = q.source === "global-idle";
+  const options = queueTimingOptions(provider);
+  const selected = timing === "steer" ? options[0] : timing;
   const canSave = !busy && !gone && !imagesIncomplete && (text.trim().length > 0 || images.length > 0);
   const save = async () => {
     if (!canSave) return;
@@ -41,7 +47,7 @@ function QueueEditor({ queueId, onDone, setBusy }: { queueId: string; onDone: ()
     setBusyState(true);
     setError(null);
     try {
-      await app.queueOps.update(queueId, text, idle ? "message-end" : timing, images);
+      await app.queueOps.update(queueId, text, idle ? "message-end" : selected, images);
       setBusy(false);
       onDone();
     } catch (err) {
@@ -62,9 +68,9 @@ function QueueEditor({ queueId, onDone, setBusy }: { queueId: string; onDone: ()
       <textarea ref={ta} class="sheet-textarea" rows={6} value={text} onInput={(e) => setText((e.target as HTMLTextAreaElement).value)} aria-label="Queued message text" />
       {!idle && !q.command && (
         <div class="seg fill" role="radiogroup" aria-label="Delivery">
-          {(["next-turn", "message-end"] as const).map((t) => (
-            <button role="radio" aria-checked={timing === t} class={timing === t ? "on" : ""} onClick={() => { app.haptic("selection"); setTiming(t); }}>
-              {t === "next-turn" ? "Next turn" : "Message end"}
+          {options.map((t) => (
+            <button key={t} role="radio" aria-checked={selected === t} class={selected === t ? "on" : ""} onClick={() => { app.haptic("selection"); setTiming(t); }}>
+              {QUEUE_CHOICES[t].label}
             </button>
           ))}
         </div>

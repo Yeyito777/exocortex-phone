@@ -20,7 +20,7 @@
  * by the same amount): the visible text never moves.
  */
 import { DEBUG, dlog } from "../../util/debug";
-import { computed, type ReadonlySignal } from "@preact/signals";
+import { computed, useComputed, type ReadonlySignal } from "@preact/signals";
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "preact/hooks";
 import { ownerRelayedText, type MessageMetadata, type QueuedMessageInfo } from "../../daemon/types";
 import type { Msg, PendingAI, SystemMsg, TranscriptState, UserMsg } from "../../state/transcript/model";
@@ -28,8 +28,8 @@ import type { FailedSend } from "../../state/app";
 import type { TranscriptStore } from "../../state/transcripts";
 import { useApp } from "../context";
 import { IconArrowDown } from "../icons";
-import { estimateRowHeight } from "./estimate";
-import { chatDayLabel, footerMetadata, isTerminalNotice, localDayKey, segmentMetadata } from "./metadata";
+import { estimateRowHeight, spacerSum } from "./estimate";
+import { chatDayLabel, footerMetadata, isTerminalNotice, segmentMetadata } from "./metadata";
 import { isHiddenMsg, MessageRow, pendingAsMsg } from "./messages";
 import { useLocalDay } from "../time";
 import { orderQueued, QueuedRow } from "../turns/QueuedRow";
@@ -39,11 +39,11 @@ import { openFileLink } from "./filelinks";
 import { closeFoldsOnShowAll, disclosureSet, loadDisclosures } from "./expansion";
 import { useSwipeReply } from "./swipe-reply";
 import { takesReply } from "../../state/chat-reply";
-import { chatReactions, chatTurnMetadata, isReaction, isSentMessage, ownerRelay, reactionFor, notificationLabel, ownSubagentIds, planFold, sameFold, sameGutter, sameRun, type GutterEntry, type AssistantFold, type LiveFold, type MergedFold, type OwnSubagent, type RunFold } from "./fold";
+import { chatReactions, chatTurnMetadata, isReaction, isAgentMessage, isSentMessage, ownerRelay, reactionFor, notificationLabel, ownSubagentIds, liveFoldShape, planFold, sameFold, sameGutter, sameRun, type GutterEntry, type AssistantFold, type LiveFold, type MergedFold, type OwnSubagent, type RunFold } from "./fold";
 import { isFoldedView } from "../../state/view";
 import { ChatDayRow } from "./sent";
 import { chatDisplayOrder, mergeTail, ownerSentAt, splitWaitingSends } from "./chat-order";
-import { messageGroups, type GroupItem, type GroupPlace, type RowGroup } from "./groups";
+import { groupDay, messageGroups, type GroupItem, type GroupPlace, type RowGroup } from "./groups";
 import { textScale } from "../a11y/textsize";
 import "./transcript.css";
 
@@ -55,28 +55,31 @@ const JUMP_THRESHOLD = 120;
 const MOUNT_AHEAD = 1.5;
 const UNMOUNT_BEYOND = 3;
 const ROW_GAP = 14;
+const NO_QUEUE: QueuedMessageInfo[] = [];
 const IDLE_MS = 140;
 
 /**
  * Re-render at most once per animation frame for a fast-changing signal, and
  * not at all while `paused` (offscreen / mid-swipe): one update on resume.
  */
-function useRafSignal<T>(sig: ReadonlySignal<T>, paused: ReadonlySignal<boolean>): T {
-  const [value, setValue] = useState(() => sig.peek());
+function useStreamFrames(store: TranscriptStore, paused: ReadonlySignal<boolean>, hidden: boolean) {
+  const [, update] = useState(0);
   useEffect(() => {
+    // Chat only shows a clock. A new turn, a send or completion comes through
+    // the structural signals below. No frame requests for invisible tokens.
+    if (hidden) return;
     let raf = 0;
     const schedule = () => {
       if (raf || paused.peek()) return;
       raf = requestAnimationFrame(() => {
         raf = 0;
-        if (!paused.peek()) setValue(sig.peek());
+        if (!paused.peek()) update((n) => n + 1);
       });
     };
-    const unsub = sig.subscribe(schedule);
+    const unsub = store.pending.subscribe(schedule);
     const unsubPaused = paused.subscribe((p) => { if (!p) schedule(); });
     return () => { unsub(); unsubPaused(); if (raf) cancelAnimationFrame(raf); };
-  }, [sig, paused]);
-  return value;
+  }, [store, paused, hidden]);
 }
 
 interface Row {
@@ -205,6 +208,21 @@ function rowShows(r: Row): boolean {
   return true;
 }
 
+/** Mirror MessageRow's zero-height cases, keeping toggle hosts and image strips. */
+function mountRow(r: Row): boolean {
+  const m = r.msg;
+  if (r.chatHidden || isHiddenMsg(m)) return false;
+  if (isSentMessage(m) || isAgentMessage(m)) return true;
+  if (r.gutter && !r.gutter.open) return r.gutter.role !== "hidden";
+  if (r.run && !r.run.open) return r.run.header !== null;
+  if (r.merged && !r.merged.open && !(r.run?.open && r.run.header !== null)) return false;
+  const hidden = r.fold?.hidden;
+  if (m.kind === "assistant" && hidden && !r.fold?.summary && (!r.meta || r.fold?.metaHidden)) {
+    return hidden.size < m.blocks.length || m.blocks.some((b) => b.type === "tool_result" && b.images?.length);
+  }
+  return true;
+}
+
 /** When a row's message happened, for its day row: a reply's finish, a message's start, a live notice's arrival. */
 function rowTime(m: Msg): number | null {
   if (m.kind === "assistant") return m.metadata?.endedAt ?? m.metadata?.startedAt ?? null;
@@ -232,7 +250,7 @@ function withDayRows(rows: readonly Row[], now: number, startUnknown = false): {
   for (const r of rows) {
     const t = rowShows(r) ? rowTime(r.msg) : null;
     if (t !== null) {
-      const key = localDayKey(t);
+      const key = groupDay(t);
       if (key !== day) {
         const skip = first && startUnknown;
         day = key;
@@ -376,6 +394,25 @@ function cachedLiveTail(state: TranscriptState): PendingAI {
 
 export function Transcript({ store }: { store: TranscriptStore }) {
   const app = useApp();
+  const liveState = store.state.value!;
+  const preview = store.preview.value;
+  const state = preview && app.viewOf(store.convId) === "chat" ? preview : liveState;
+  const cold = !state.loaded && !state.fromCache && !state.messages.length && !state.tail.length && !state.pending && !state.cachedRun;
+  // Only a structural change crosses this boundary. The body samples the
+  // live blocks on animation frames and the clock listens for status changes.
+  const previewing = state !== liveState;
+  const body = useMemo(() => {
+    if (cold) return <TranscriptStatus store={store} empty loaded={false} />;
+    return <TranscriptBody key={previewing ? "preview" : "history"} store={store} state={state} previewing={previewing} />;
+  }, [
+    store, cold, previewing, state.messages, state.tail, state.window.hasOlder, state.loaded, state.fromCache, state.cachedRun,
+    state.pending?.key, state.pending?.metadata.startedAt, state.pending?.metadata.workTimerStartedAt,
+  ]);
+  return <div class="transcript-wrap" inert={state !== liveState}>{body}</div>;
+}
+
+function TranscriptBody({ store, state, previewing }: { store: TranscriptStore; state: TranscriptState; previewing: boolean }) {
+  const app = useApp();
   const scroller = useRef<HTMLDivElement>(null);
   const content = useRef<HTMLDivElement>(null);
   const vrows = useRef<HTMLDivElement>(null);
@@ -394,16 +431,21 @@ export function Transcript({ store }: { store: TranscriptStore }) {
   // Captured once at mount: opening an unread chat lands on its latest response (PAR-105).
   const openedUnread = useRef(app.sidebar.conversations.peek().get(store.convId)?.unread ?? false);
 
-  const state = store.state.value!;
+  const view = useComputed(() => app.viewOf(store.convId)).value;
+  const chat = view === "chat";
+  const { messages, tail, loaded, fromCache, cachedRun } = state;
+  const more = state.window.hasOlder;
   const paused = useMemo(() => computed(() => app.ui.page.value !== "chat" || app.ui.paging.value), []);
-  const throttledPending = useRafSignal(store.pending, paused);
-  // The throttled tail can lag the store by a frame: once the tail committed (or was re-keyed), not that stale copy.
-  const streamed = throttledPending && store.pending.value?.key === throttledPending.key ? throttledPending : null;
-  // Opened from the on-device cache while its turn still runs: its working row until the daemon's load.
-  const streamingNow = app.sidebar.conversations.value.get(store.convId)?.streaming ?? false;
-  const cachedLive = useMemo(() => (!state.loaded && !store.pending.peek() && streamingNow ? cachedLiveTail(state) : null), [state.loaded, state.cachedRun, streamingNow, !!store.pending.value]);
-  const pending = streamed ?? cachedLive;
-  const queued: QueuedMessageInfo[] = app.sidebar.queueByConv.value.get(store.convId) ?? [];
+  // Chat never displays streaming blocks. Keep just the clock so the working
+  // row doesn't collect results, join thinking fragments or fetch hidden work.
+  const clock = useMemo(() => {
+    const p = state.pending;
+    return chat && p ? { ...p, blocks: [], committed: [] } : null;
+  }, [state, chat]);
+  const streamingNow = useComputed(() => !!app.sidebar.conversations.value.get(store.convId)?.streaming).value;
+  const cachedLive = useMemo(() => (!loaded && (fromCache || previewing) && !state.pending && (streamingNow || (previewing && cachedRun)) ? cachedLiveTail(state) : null), [state, streamingNow]);
+  const pending = (chat ? clock : store.pending.peek()) ?? cachedLive;
+  const queued = useComputed(() => app.sidebar.queueByConv.value.get(store.convId) ?? NO_QUEUE).value;
   const loadingOlder = store.loadingOlder.value;
   // Chat: older pages paging in by themselves usually land in a round trip or two; the spinner waits 500 ms (F31).
   const [olderSpinner, setOlderSpinner] = useState(false);
@@ -415,32 +457,30 @@ export function Transcript({ store }: { store: TranscriptStore }) {
   const olderError = store.olderError.value;
   const scale = textScale(app.settings.value.value.textSize);
 
-  const messages = state.messages;
   // The view (state/view.ts): Chat and Messages fold finished turns and notifications; Chat also
   // folds quiet work away. Work and Detail wait folded for the work folded pages left out (App.showWork).
-  const view = app.viewOf(store.convId);
-  const chat = view === "chat";
   const collapse = isFoldedView(view) || store.unfolding.value;
-  const startsTranscript = !state.window.hasOlder;
+  const startsTranscript = !more;
   const foldStyle = app.settings.value.value.foldStyle ?? "gutter";
   const foldMarks = app.settings.value.value.foldMarks !== false;
   const toggled = disclosureSet(store.convId).value;
   const isOpen = (key: string) => toggled.has(key);
   // A top-level conversation's own subagents: their messages fold like notifications.
   // Keyed by the id list so a sidebar update that changes no parent keeps the plan.
-  const subagentList = useMemo(() => {
+  const subagentList = useComputed(() => {
     const ids = ownSubagentIds(store.convId, app.sidebar.conversations.value);
     return ids ? [...ids].sort().join(" ") : null;
-  }, [store.convId, app.sidebar.conversations.value]);
+  }).value;
   const ownSubagent = useMemo<OwnSubagent | undefined>(() => {
     if (subagentList === null) return undefined;
     const ids = new Set(subagentList ? subagentList.split(" ") : []);
     return (id) => ids.has(id);
   }, [subagentList]);
+  const shape = useMemo(() => collapse && pending ? liveFoldShape(pending.blocks) : null, [collapse, pending?.blocks]);
   const plan = useMemo(
     // Notices that came in mid-stream (the tail) belong to the live turn: it stays planned as live.
-    () => (collapse ? planFold(state.tail.length ? [...messages, ...state.tail] : messages, pending ? pending.blocks : null, isOpen, foldStyle, foldMarks, pending && (pending !== cachedLive || state.cachedRun) ? pending.metadata.startedAt : undefined, ownSubagent, chat ? { startsTranscript } : undefined) : null),
-    [collapse, chat, startsTranscript, messages, state.tail, pending?.blocks, pending?.metadata.startedAt, toggled, foldStyle, foldMarks, ownSubagent, state.cachedRun],
+    () => (collapse ? planFold(tail.length ? [...messages, ...tail] : messages, pending ? pending.blocks : null, isOpen, foldStyle, foldMarks, pending && (pending !== cachedLive || cachedRun) ? pending.metadata.startedAt : undefined, ownSubagent, chat ? { startsTranscript } : undefined) : null),
+    [collapse, chat, startsTranscript, messages, tail, shape, pending?.metadata.startedAt, toggled, foldStyle, foldMarks, ownSubagent, cachedRun],
   );
   const folds = useStableFolds(plan?.byKey ?? null, plan?.live ?? null, (keys) => { for (const key of keys) heights.current.delete(key); });
   const lastCollapse = useRef(`${collapse}:${chat}`);
@@ -458,16 +498,18 @@ export function Transcript({ store }: { store: TranscriptStore }) {
   ] : []), [chat, allFailed, allHeld, store.convId]);
   // His plain queued bubbles at the bottom, as the chat shows them (sent, in order).
   const chatQueued = useMemo(() => (chat ? orderQueued(queued.filter(ownerWords)) : []), [chat, queued]);
-  const queuedSinceAt = chatQueued.length ? Math.min(...chatQueued.map((q) => q.createdAt)) : null;
+  const queuedSinceAt = useMemo(() => chatQueued.length ? Math.min(...chatQueued.map((q) => q.createdAt)) : null, [chatQueued]);
   const days = useMemo(() => {
-    const built = buildRows(messages, state.tail, !!pending, folds.byKey, runs, merged, gutter, isOpen, ownSubagent, chatHidden, chat);
+    const built = buildRows(messages, tail, !!pending, folds.byKey, runs, merged, gutter, isOpen, ownSubagent, chatHidden, chat);
     if (!chat) return { rows: built, lastDay: null, waiting: [] as readonly Row[] };
     // His messages where he sent them (chat-order.ts): moved up past folded work above the agent's later sends;
     // live, the agent's sends newer than his queued messages wait below their bubbles.
     const split = splitWaitingSends(chatDisplayOrder(built, rowShows), queuedSinceAt);
-    return { ...withDayRows(withFailedSends([...split.rows], failedHere), Date.now(), state.window.hasOlder), waiting: split.waiting };
-  }, [state.window.hasOlder, messages, state.tail, !!pending, folds.byKey, runs, merged, gutter, toggled, ownSubagent, chatHidden, chat, today, failedHere, queuedSinceAt]);
-  const rows = days.rows;
+    return { ...withDayRows(withFailedSends([...split.rows], failedHere), Date.now(), more), waiting: split.waiting };
+  }, [more, messages, tail, !!pending, folds.byKey, runs, merged, gutter, toggled, ownSubagent, chatHidden, chat, today, failedHere, queuedSinceAt]);
+  // Hidden members still participate in grouping (a folded relay breaks
+  // a group), search and fold expansion. They need no placeholder DOM nodes.
+  const rows = useMemo(() => days.rows.filter(mountRow), [days.rows]);
   // The bottom of the chat: his queued bubbles and the sends that wait for them, by time.
   const chatTail = useMemo(() => mergeTail(chatQueued, days.waiting), [chatQueued, days.waiting]);
   /** The rows the chat shows, the waiting sends last: for what counts as new, replies and swipes. */
@@ -476,7 +518,7 @@ export function Transcript({ store }: { store: TranscriptStore }) {
   // Message groups (Discord's): his bubbles stack, the agent's info line only on a group's last.
   const groups = useMemo(() => {
     if (!chat) return null;
-    const items: GroupItem[] = rows.map(groupItem);
+    const items: GroupItem[] = days.rows.map(groupItem);
     if (todayRow) items.push({ key: "__today", side: "break" });
     for (const item of chatTail) {
       if ("row" in item) { items.push(groupItem(item.row)); continue; }
@@ -484,30 +526,48 @@ export function Transcript({ store }: { store: TranscriptStore }) {
       items.push(q.automation ? { key: `q:${q.id}`, side: "break" } : { key: `q:${q.id}`, side: "owner", at: q.createdAt, quote: !!q.replyTo });
     }
     return messageGroups(items);
-  }, [chat, rows, chatTail, todayRow, today]);
+  }, [chat, days.rows, chatTail, todayRow, today]);
   // Swipe right on a bubble to reply to it (Exocortex docs/owner-chat.md "His replies").
   const rowsNow = useRef(shownRows);
   rowsNow.current = shownRows;
-  const swipeable = !!app.sidebar.conversations.value.get(store.convId)?.ownerChat;
-  useSwipeReply(scroller, swipeable, (key) => {
+  const swipeable = useComputed(() => !!app.sidebar.conversations.value.get(store.convId)?.ownerChat).value;
+  useSwipeReply(scroller, swipeable && !previewing, (key) => {
     if (key.startsWith("q:") || key.startsWith("f:")) { app.ui.toast("That message isn't sent yet.", "warning"); return; }
     const msg = rowsNow.current.find((r) => r.msg.key === key)?.msg;
     if (msg && takesReply(msg)) app.replyTo(store.convId, msg);
   }, () => app.haptic("selection"));
   // A cached chat whose turn started after it was saved: no start to time the footer from.
   // The chat's working row has no metadata line (no tokens/s while a reply is on its way).
-  const pendingMeta = useMemo(() => (pending && !chat && (pending !== cachedLive || state.cachedRun) ? segmentMetadata(messages, messages.length - 1, pending.metadata) : null), [pending, messages, chat]);
+  const pendingMeta = useMemo(() => (pending && !chat && (pending !== cachedLive || cachedRun) ? segmentMetadata(messages, messages.length - 1, pending.metadata) : null), [pending?.metadata, messages, chat, cachedLive, cachedRun]);
+  const pendingMsg = useMemo(() => pending && pendingAsMsg(pending), [pending]);
   // The chat shows nothing of a quiet live turn; the sidebar's busy marker and the header cover it.
   // His own message queued on it shows the Working row at once, timed from his oldest queued message,
   // the work still hidden (TUI 4b634f33); automated queued input doesn't.
-  const queuedSince = chat && folds.live?.chat === "quiet" && chatQueued.length ? Math.min(...chatQueued.map((q) => q.createdAt)) : null;
-  const liveFold = useMemo(() => (queuedSince !== null && folds.live ? { ...folds.live, chat: "owner" as const, since: queuedSince } : folds.live), [folds.live, queuedSince]);
+  const queuedSince = chat && folds.live?.chat === "quiet" ? queuedSinceAt : null;
+  const liveFold = useMemo(() => {
+    if (!folds.live || !chat || !pending) return folds.live;
+    if (queuedSince !== null) return { ...folds.live, chat: "owner" as const, since: queuedSince };
+    if (folds.live.chat !== "owner") return folds.live;
+    const all = tail.length ? [...messages, ...tail] : messages;
+    return { ...folds.live, since: chatTurnMetadata(all, all.length, pending.metadata).startedAt };
+  }, [folds.live, queuedSince, chat, messages, tail, clock, cachedLive]);
   const showPending = !!pending && liveFold?.chat !== "quiet";
-  const indexByKey = useMemo(() => new Map(rows.map((r, i) => [r.msg.key, i])), [rows]);
+  // Window boundaries may fold away. Map each to the same position
+  // between its visible neighbours so opening/closing folds keeps the pin.
+  const indexByKey = useMemo(() => {
+    const index = new Map<string, number>();
+    let visible = 0;
+    for (const r of days.rows) {
+      index.set(r.msg.key, visible);
+      if (r === rows[visible]) visible++;
+    }
+    return index;
+  }, [days.rows, rows]);
   // Messages to him he hasn't been at the bottom for (F2): what was there when it opened counts as seen.
   const seenOwner = useRef<Set<string> | null>(null);
-  seenOwner.current ??= new Set(shownRows.filter(toOwner).map((r) => ownerIdent(r.msg)));
+  if (chat) seenOwner.current ??= new Set(shownRows.filter(toOwner).map((r) => ownerIdent(r.msg)));
   const markOwnerSeen = () => {
+    if (!chat) return;
     const seen = seenOwner.current!;
     for (let i = shownRows.length - 1; i >= 0; i--) {
       const r = shownRows[i]!;
@@ -522,26 +582,24 @@ export function Transcript({ store }: { store: TranscriptStore }) {
     for (let i = shownRows.length - 1; i >= 0; i--) {
       const r = shownRows[i]!;
       if (!toOwner(r)) continue;
-      if (seenOwner.current.has(ownerIdent(r.msg))) break;
+      if (seenOwner.current!.has(ownerIdent(r.msg))) break;
       unseenOwner += 1;
     }
   }
 
   // ── window ────────────────────────────────────────────────────────
-  const width = () => Math.max(200, (scroller.current?.clientWidth ?? 390) - 28);
+  const width = Math.max(200, (scroller.current?.clientWidth || 390) - 28);
   const viewH = () => scroller.current?.clientHeight || 700;
   const est = (i: number) => {
     const r = rows[i]!;
-    // Hidden run members are display:none: no height and no gap.
-    if (r.chatHidden || runHidden(r.run) || (r.merged && !r.merged.open) || (r.gutter && !r.gutter.open && r.gutter.role !== "host")) return 0;
     const folded = r.folded || (!!r.run && !r.run.open);
-    return (heights.current.get(r.msg.key) ?? estimateRowHeight(r.msg, width(), scale, folded ? "folded" : r.fold)) + ROW_GAP;
+    return (heights.current.get(r.msg.key) ?? estimateRowHeight(r.msg, width, scale, folded ? "folded" : r.fold)) + ROW_GAP;
   };
   const resolveWin = (w: Win): [number, number] => {
     // lo is always a key (null only while there are no rows) so prepended pages stay unmounted.
     let lo = w.lo === null ? (rows.length ? tailStart(rows.length) : 0) : indexByKey.get(w.lo) ?? -1;
     let hi = w.hi === null ? rows.length : indexByKey.get(w.hi) ?? -1;
-    if (lo < 0 || hi < 0 || hi < lo) {
+    if (lo < 0 || hi < 0 || hi <= lo) {
       // A window key vanished (unwind, reload): fall back to the tail window.
       hi = rows.length;
       lo = tailStart(rows.length);
@@ -576,16 +634,18 @@ export function Transcript({ store }: { store: TranscriptStore }) {
   const winRef = useRef(win);
   winRef.current = win;
   const [lo, hi] = resolveWin(win);
-  const estAbove = useMemo(() => { let h = 0; for (let i = 0; i < lo; i++) h += est(i); return h; }, [lo, rows, scale]);
-  let estBelow = 0;
-  for (let i = hi; i < rows.length; i++) estBelow += est(i);
+  const above = useMemo(() => spacerSum(0, est), [rows, scale, width]);
+  const below = useMemo(() => spacerSum(rows.length, est), [rows, scale, width]);
+  const estAbove = above(lo);
+  const estBelow = below(hi);
   const atEnd = hi >= rows.length;
+  useStreamFrames(store, paused, chat || !atEnd);
 
   // ── anchoring ─────────────────────────────────────────────────────
-  const rowEls = (): HTMLElement[] => [...(vrows.current?.children ?? [])] as HTMLElement[];
+  const rowEls = () => vrows.current!.children as HTMLCollectionOf<HTMLElement>;
   const captureAnchor = () => {
     const sc = scroller.current;
-    if (!sc) return;
+    if (!sc || !vrows.current) return;
     const top = sc.getBoundingClientRect().top;
     const kids = rowEls();
     // Binary search the first row whose bottom is below the viewport top.
@@ -619,6 +679,7 @@ export function Transcript({ store }: { store: TranscriptStore }) {
     const el = vrows.current;
     if (!el) return;
     const pad = estAboveRef.current + drift.current;
+    if (topPad.current === pad) return;
     topPad.current = pad;
     // Negative drift (rows above turned out taller than estimated) pulls the rows up until normalised.
     el.style.paddingTop = `${Math.max(0, pad)}px`;
@@ -732,12 +793,12 @@ export function Transcript({ store }: { store: TranscriptStore }) {
     // The virtual rows come first in the box (then the live row and queued shadows). Offsets are
     // in scroll-content coordinates (.transcript is the offsetParent).
     const all = rowEls();
-    const kids = all.slice(0, curHi - curLo);
+    const count = Math.min(all.length, curHi - curLo);
     const vh = sc.clientHeight;
     const viewTop = sc.scrollTop;
     const viewBot = viewTop + vh;
     let nLo = curLo, nHi = curHi;
-    const first = kids[0], last = all[all.length - 1];
+    const first = all[0], last = all[all.length - 1];
     const firstTop = first ? first.offsetTop : box.offsetTop;
     const lastBot = last ? last.offsetTop + last.offsetHeight : box.offsetTop;
     // Grow above.
@@ -753,18 +814,18 @@ export function Transcript({ store }: { store: TranscriptStore }) {
     // Shrink above: drop rows whose bottom is far above the viewport (exact heights recorded).
     if (nLo === curLo) {
       let i = 0;
-      while (i < kids.length - 1 && kids[i]!.offsetTop + kids[i]!.offsetHeight < viewTop - vh * UNMOUNT_BEYOND) {
-        heights.current.set(kids[i]!.dataset.key!, kids[i]!.offsetHeight);
+      while (i < count - 1 && all[i]!.offsetTop + all[i]!.offsetHeight < viewTop - vh * UNMOUNT_BEYOND) {
+        heights.current.set(all[i]!.dataset.key!, all[i]!.offsetHeight);
         i += 1;
       }
       if (i > 0) nLo = curLo + i;
     }
     // Shrink below (never while following the tail).
     if (nHi === curHi && !follow.current) {
-      let j = kids.length - 1;
+      let j = count - 1;
       let dropped = 0;
-      while (j > 0 && kids[j]!.offsetTop > viewBot + vh * UNMOUNT_BEYOND) {
-        heights.current.set(kids[j]!.dataset.key!, kids[j]!.offsetHeight);
+      while (j > 0 && all[j]!.offsetTop > viewBot + vh * UNMOUNT_BEYOND) {
+        heights.current.set(all[j]!.dataset.key!, all[j]!.offsetHeight);
         j -= 1;
         dropped += 1;
       }
@@ -798,7 +859,7 @@ export function Transcript({ store }: { store: TranscriptStore }) {
     if (!placeLandedReply()) correct();
     if (follow.current) markOwnerSeen();
     updateWindow();
-    observeToolOutputs();
+    if (!previewing) observeToolOutputs();
     // A page of only quiet work shows nothing in the chat: page older history in while the top is near.
     if (chat && positioned.current) maybeLoadOlder();
     const ms = performance.now() - t0;
@@ -808,6 +869,17 @@ export function Transcript({ store }: { store: TranscriptStore }) {
     (window as unknown as { __transcript?: unknown }).__transcript = { follow, anchor, positioned, lastScrollAt, drift, win: winRef, heights, reveal: (k: string) => revealRef.current(k), openFileLink: (t: string) => openFileLink(app, store.convId, t) };
   }
 
+  const maybeLoadOlder = () => {
+    const sc = scroller.current;
+    if (!sc || previewing) return;
+    const [curLo] = resolveWin(winRef.current);
+    if (curLo === 0 && sc.scrollTop < Math.max(0, topPad.current) + sc.clientHeight * 1.5) app.loadOlder(store.convId);
+  };
+
+  // Resize and idle callbacks outlive individual renders. Always use the
+  // latest rows and estimates (a cold page can be empty on the first render).
+  const layout = useRef({ correct, updateWindow, maybeLoadOlder });
+  layout.current = { correct, updateWindow, maybeLoadOlder };
   useEffect(() => {
     const sc = scroller.current;
     const ct = content.current;
@@ -815,7 +887,11 @@ export function Transcript({ store }: { store: TranscriptStore }) {
     // The pane's height, for the pager's edge strip (transcript.css .swipe-edge).
     const paneHeight = () => sc.style.setProperty("--pane-h", `${sc.clientHeight}px`);
     paneHeight();
-    const ro = new ResizeObserver(() => { paneHeight(); correct(); updateWindow(); });
+    const ro = new ResizeObserver((entries) => {
+      if (entries.some((entry) => entry.target === sc)) paneHeight();
+      layout.current.correct();
+      layout.current.updateWindow();
+    });
     ro.observe(ct);
     ro.observe(sc);
     return () => ro.disconnect();
@@ -829,8 +905,8 @@ export function Transcript({ store }: { store: TranscriptStore }) {
       idleTimer.current = null;
       if (scrolling()) { scheduleIdle(); return; }
       normalize();
-      updateWindow();
-      maybeLoadOlder();
+      layout.current.updateWindow();
+      layout.current.maybeLoadOlder();
     }, IDLE_MS + 20);
   };
   useEffect(() => app.ui.touching.subscribe((t) => { if (!t) scheduleIdle(); }), []);
@@ -838,19 +914,12 @@ export function Transcript({ store }: { store: TranscriptStore }) {
   // Save where the reader is when leaving (and periodically).
   const saveTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
   const saveAnchor = () => {
-    if (!positioned.current) return;
+    if (previewing || !positioned.current) return;
     app.ui.setAnchor(store.convId, follow.current || !anchor.current ? { bottom: true } : { key: anchor.current.key, offset: anchor.current.offset });
   };
   useEffect(() => () => saveAnchor(), []);
   // Paging away from the chat saves the position too (pages stay mounted).
   useEffect(() => app.ui.page.subscribe((p) => { if (p !== "chat") saveAnchor(); }), []);
-
-  const maybeLoadOlder = () => {
-    const sc = scroller.current;
-    if (!sc) return;
-    const [curLo] = resolveWin(winRef.current);
-    if (curLo === 0 && sc.scrollTop < Math.max(0, topPad.current) + sc.clientHeight * 1.5) app.loadOlder(store.convId);
-  };
 
   const onScroll = () => {
     const sc = scroller.current;
@@ -924,15 +993,15 @@ export function Transcript({ store }: { store: TranscriptStore }) {
   };
   const revealRef = useRef(reveal);
   revealRef.current = reveal;
-  const rowsRef = useRef(rows);
-  rowsRef.current = rows;
+  const rowsRef = useRef(days.rows);
+  rowsRef.current = days.rows;
   /** Rows a fold opens: its turn's messages, its gutter group, its run, the notifications merged into it. */
   const foldMembers = (fold: string): Msg[] => rowsRef.current
     .filter((r) => r.gutter?.group === fold || r.fold?.turn === fold || r.run?.run === fold || r.merged?.turn === fold)
     .map((r) => r.msg);
   const jumpRef = useRef(jumpToLatest);
   jumpRef.current = jumpToLatest;
-  useEffect(() => registerTranscriptControl(store.convId, {
+  useEffect(() => previewing ? undefined : registerTranscriptControl(store.convId, {
     reveal: (k) => revealRef.current(k),
     toLatest: () => { if (!follow.current) jumpRef.current(false); },
     pinFold: (fold, top) => { foldPin.current = { fold, top }; },
@@ -986,7 +1055,7 @@ export function Transcript({ store }: { store: TranscriptStore }) {
       io.current.observe(el);
     }
   };
-  useEffect(() => () => { io.current?.disconnect(); if (flushTimer.current) clearTimeout(flushTimer.current); if (idleTimer.current) clearTimeout(idleTimer.current); }, []);
+  useEffect(() => () => { io.current?.disconnect(); if (flushTimer.current) clearTimeout(flushTimer.current); if (idleTimer.current) clearTimeout(idleTimer.current); if (saveTimer.current) clearTimeout(saveTimer.current); }, []);
 
   // Dragging the transcript down into the keyboard dismisses it (PAR-172).
   const dragY = useRef<number | null>(null);
@@ -998,16 +1067,16 @@ export function Transcript({ store }: { store: TranscriptStore }) {
     if (y > dragY.current + 24 && y > innerHeight - kb.height - 24) (document.activeElement as HTMLElement).blur();
   };
 
-  const hasOlder = state.window.hasOlder && state.loaded;
+  const hasOlder = more && loaded;
   const loading = store.loading.value;
   const visibleRows = rows.slice(lo, hi);
   const rowView = (r: Row) => <MessageRow key={r.msg.key} msg={r.msg} store={store} meta={r.meta} fold={r.fold} run={r.run} merged={r.merged} gutter={r.gutter} note={r.note} chat={chat} hidden={r.chatHidden} reaction={r.reaction ?? null} group={groupPlace(groups?.get(r.msg.key))} />;
   // Scrolled up with messages to him below: `↓ 1 new message` at the bottom edge (F2), else the plain jump button.
   const newCue = chat && jump && unseenOwner > 0 ? `↓ ${unseenOwner} new message${unseenOwner === 1 ? "" : "s"}` : null;
   return (
-    <div class="transcript-wrap">
+    <>
       <div
-        class={`transcript${placed ? " placed" : ""}${chat ? " chat" : ""}${state.window.hasOlder ? " bottom" : ""}${swipeable ? " swipe-reply" : ""}`}
+        class={`transcript${placed ? " placed" : ""}${chat ? " chat" : ""}${more ? " bottom" : ""}${swipeable ? " swipe-reply" : ""}`}
         ref={scroller}
         onScroll={onScroll}
         onClick={(e) => onTranscriptClick(e, app, store)}
@@ -1024,7 +1093,7 @@ export function Transcript({ store }: { store: TranscriptStore }) {
               <span class="edge-loading meta"><span class="spinner" /> Loading earlier…</span>
             ) : olderError ? (
               <button class="btn secondary" onClick={() => app.loadOlder(store.convId)}>Earlier history timed out. Retry loading.</button>
-            ) : hasOlder ? <span class="meta">·</span> : state.loaded && rows.length ? <span class="meta edge-label">Beginning of conversation</span> : null}
+            ) : hasOlder ? <span class="meta">·</span> : loaded && rows.length ? <span class="meta edge-label">Beginning of conversation</span> : null}
           </div>
           <div class="vrows" ref={vrows}>
             {/* One keyed list: the live tail keeps its element when it completes into a history row. */}
@@ -1034,18 +1103,18 @@ export function Transcript({ store }: { store: TranscriptStore }) {
               .concat(atEnd && todayRow ? [<ChatDayRow key="__today" rowKey="__today" label={chatDayLabel(Date.now())} />] : [])
               // The agent's sends made after his queued messages wait below them, by time (chat-order.ts).
               .concat(atEnd && chat ? chatTail.map((item) => ("row" in item ? rowView(item.row) : <QueuedRow key={`q:${item.queued.id}`} q={item.queued} delivered group={groupPlace(groups?.get(`q:${item.queued.id}`))} />)) : [])
-              .concat(atEnd && showPending ? [<MessageRow key={pending!.key} msg={pendingAsMsg(pending!)} store={store} meta={pendingMeta} live fold={liveFold} chat={chat} />] : [])}
+              .concat(atEnd && showPending ? [<MessageRow key={pending!.key} msg={pendingMsg!} store={store} meta={pendingMeta} live fold={liveFold} chat={chat} />] : [])}
             {atEnd && !chat && orderQueued(collapse ? queued.filter((q) => ownQueued(q, ownSubagent)) : queued).map((q) => <QueuedRow key={`q:${q.id}`} q={q} />)}
           </div>
           {!atEnd && <div class="vspacer" data-key="__below" style={{ height: `${Math.round(estBelow)}px` }} />}
-          <TranscriptStatus store={store} empty={!rows.length && !pending} />
+          <TranscriptStatus store={store} empty={!days.rows.length && !pending} loaded={loaded} />
         </div>
       </div>
-      <button class={`jump-latest${jump && !newCue && !(loading && !state.loaded) && !loadingOlder ? " shown" : ""}`} aria-label="Jump to latest message" aria-hidden={!jump || !!newCue} onClick={() => jumpToLatest()} tabIndex={jump && !newCue ? 0 : -1}>
+      <button class={`jump-latest${jump && !newCue && !(loading && !loaded) && !loadingOlder ? " shown" : ""}`} aria-label="Jump to latest message" aria-hidden={!jump || !!newCue} onClick={() => jumpToLatest()} tabIndex={jump && !newCue ? 0 : -1}>
         <IconArrowDown />
       </button>
       {newCue && <button class="new-messages" onClick={() => jumpToLatest()} aria-label={`${newCue.slice(2)}, jump to it`}>{newCue}</button>}
-    </div>
+    </>
   );
 }
 
@@ -1075,9 +1144,8 @@ function latestResponseStart(rows: readonly Row[]): string | null {
   return null;
 }
 
-function TranscriptStatus({ store, empty }: { store: TranscriptStore; empty: boolean }) {
+function TranscriptStatus({ store, empty, loaded }: { store: TranscriptStore; empty: boolean; loaded: boolean }) {
   const app = useApp();
-  const loading = store.loading.value;
   const error = store.loadError.value;
   if (error) {
     return (
@@ -1087,8 +1155,8 @@ function TranscriptStatus({ store, empty }: { store: TranscriptStore; empty: boo
       </div>
     );
   }
-  if (empty && loading) return <div class="transcript-status" data-key="__status"><span class="spinner" /><span class="meta">Loading conversation…</span></div>;
-  if (empty && store.state.value!.loaded) return <div class="transcript-status" data-key="__status"><span class="meta">No messages</span></div>;
+  if (empty && !loaded) return <div class="transcript-status" role="status" data-key="__status"><span class="spinner" /><span class="meta">Loading conversation…</span></div>;
+  if (empty && loaded) return <div class="transcript-status" data-key="__status"><span class="meta">No messages</span></div>;
   return <div class="transcript-end" data-key="__end" />;
 }
 

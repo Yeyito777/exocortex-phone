@@ -8,9 +8,10 @@
  * delivered to `onEvents` listeners in wire order, one call per bridge batch.
  */
 import { signal, type ReadonlySignal } from "@preact/signals";
+import { expandHistory, type HistoryBase } from "./history-cache";
 import { SidebarCache, type SidebarDigest } from "./sidebar-cache";
 import type { Bridge, SSHState } from "../bridge/types";
-import type { ClientCapabilitiesCommand, ClientCapability, Command, Event } from "./types";
+import type { ClientCapabilitiesCommand, ClientCapability, Command, ConversationsListEvent, Event } from "./types";
 
 export const DAEMON_PORT = 46281;
 
@@ -32,6 +33,7 @@ export const CLIENT_CAPABILITIES: ClientCapability[] = [
   "token-stats-on-demand",
   // The conversation list (MBs) comes as a delta against the copy this client holds (daemon/sidebar-cache.ts).
   "sidebar-digest-sync",
+  "sidebar-incremental",
   // Folded pages leave out the work they hide; it is fetched with load_display_blocks (state/elided-loader.ts).
   "history-folded-elision",
   // Scratchpad contents by hash: the bootstrap `scratchpads` and `scratchpad_updated` (state/scratchpad.ts).
@@ -60,6 +62,8 @@ export class RequestTimeoutError extends Error {
 }
 
 export interface RequestOptions {
+  /** Only for a single newest page. Held until its reply, timeout or disconnect. */
+  historyBase?: HistoryBase;
   timeoutMs?: number;
   /** Resolve only on a matching event with this reqId (others with the reqId are ignored). */
   accept?: (event: Event) => boolean;
@@ -85,6 +89,7 @@ export interface DaemonClientOptions {
 }
 
 interface Pending {
+  history?: { base: HistoryBase; retry: Command };
   type: string;
   generation: number;
   resolve(e: Event): void;
@@ -178,7 +183,7 @@ export class DaemonClient {
       this.bridge.on("app.state", (e) => this.setAppState(e.state)),
     );
     this.probeTimer = setInterval(() => this.idleProbe(), Math.max(1000, Math.floor(this.opts.idleProbeMs / 2)));
-    void this.bridge.call("ssh.status").then((s) => { this.sshS.value = s; }, () => {});
+    this.sshS.value = null;
     this.connectSoon(0);
   }
 
@@ -260,12 +265,16 @@ export class DaemonClient {
         this.pending.delete(reqId);
         reject(new RequestTimeoutError(cmd.type, timeoutMs));
       }, remaining);
-      this.pending.set(reqId, { type: cmd.type, generation: this.generation, resolve: resolve as (e: Event) => void, reject, accept: options.accept, resolveOn: options.resolveOn, timer });
-      this.write(withId);
+      const base = options.historyBase;
+      const history = base && withId.type === "load_conversation" && base.convId === withId.convId && !withId.initialBackfill
+        ? { base, retry: withId } : undefined;
+      this.pending.set(reqId, { history, type: cmd.type, generation: this.generation, resolve: resolve as (e: Event) => void, reject, accept: options.accept, resolveOn: options.resolveOn, timer });
+      if (history && withId.type === "load_conversation") this.write({ ...withId, cachedEntryHashes: history.base.hashes });
+      else this.write(withId);
     });
   }
 
-  waitForReady(timeoutMs: number): Promise<void> {
+  waitForReady(timeoutMs = this.opts.requestTimeoutMs): Promise<void> {
     if (this.statusS.value === "ready") return Promise.resolve();
     return new Promise((resolve, reject) => {
       const done = () => { clearTimeout(timer); this.readyWaiters.delete(done); resolve(); };
@@ -294,7 +303,11 @@ export class DaemonClient {
     this.statusS.value = "connecting";
     let channelId: string;
     try {
-      const ssh = this.sshS.value ?? (await this.bridge.call("ssh.status"));
+      // One status read shared with the UI. A pushed update outranks the
+      // response if the native tunnel changed while the read was in flight.
+      const status = this.sshS.peek() ?? (await this.bridge.call("ssh.status"));
+      const ssh = this.sshS.peek() ?? status;
+      this.sshS.value = ssh;
       if (ssh.state !== "connected") {
         // The shell reconnects SSH by itself; we resume on its ssh.state event.
         this.connecting = false;
@@ -370,6 +383,7 @@ export class DaemonClient {
     this.generation += 1;
     this.statusS.value = "offline";
     if (error && error !== "stopped") this.errorS.value = error;
+    this.sidebarFirstPage = null;
     this.writeChain = Promise.resolve();
     for (const [id, p] of this.pending) {
       clearTimeout(p.timer);
@@ -454,6 +468,10 @@ export class DaemonClient {
     if (type === "conversations_list" && this.channelId === held.channelId) this.write({ type: "list_conversations" });
   }
 
+  /** A partial list can paint immediately, but only a complete snapshot
+   * can seed the digest or reconcile missing chats. Scoped to this channel. */
+  private sidebarFirstPage: ConversationsListEvent | null = null;
+
   private receive(channelId: string, lines: string[]): void {
     this.lastInboundAt = Date.now();
     const t0 = performance.now();
@@ -473,6 +491,40 @@ export class DaemonClient {
       this.settleUnparsed(false);
       if (!parsed || typeof parsed.type !== "string") continue;
       if (line.length > (this.inbound.largest.get(parsed.type) ?? 0)) this.inbound.largest.set(parsed.type, line.length);
+      if (parsed.type === "conversations_list") {
+        const list = parsed as ConversationsListEvent;
+        const first = this.sidebarFirstPage;
+        this.sidebarFirstPage = null;
+        if (list.sidebarPartial) {
+          this.sidebarFirstPage = list;
+          events.push(list);
+          continue;
+        }
+        if (list.sidebarRest) {
+          if (!first || first.sidebarPartial?.remaining !== list.conversations.length) {
+            this.write({ type: "list_conversations" });
+            continue;
+          }
+          const complete: ConversationsListEvent = {
+            type: "conversations_list", folders: first.folders ?? [],
+            conversations: [...first.conversations, ...list.conversations],
+          };
+          parsed = complete;
+        }
+      }
+      if (parsed.type === "conversation_loaded" && "entryOrder" in parsed) {
+        const page = parsed as Extract<Event, { type: "conversation_loaded" }>;
+        const pending = page.reqId && this.pending.get(page.reqId);
+        // A late delta with no request base must never reach the transcript.
+        if (!pending || !pending.history) continue;
+        const full = expandHistory(page, pending.history.base);
+        if (!full) {
+          this.write(pending.history.retry);
+          delete pending.history;
+          continue;
+        }
+        parsed = full;
+      }
       let event: Event | null;
       try {
         const scope = this.sidebarScope?.() ?? null;

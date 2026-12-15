@@ -1,4 +1,5 @@
 /** Message rows: user bubble, assistant blocks + metadata line, system notices, queued shadows. */
+import { useComputed } from "@preact/signals";
 import { memo } from "preact/compat";
 import { useEffect } from "preact/hooks";
 import type { App } from "../../state/app";
@@ -24,7 +25,7 @@ import { msgPlainText } from "./plaintext";
 import { useLocalDay, useSecondTick } from "../time";
 import { agentMessageFrom, AUTOMATION_LABELS, isAgentMessage, notificationBubble, notificationLabel, notificationPreview, ownerRelay, userBubble, type AssistantFold, type GutterEntry, type MergedFold, type LiveFold, type RunFold, type UserBubble } from "./fold";
 import { userMessageActions } from "../turns/RewindSheet";
-import { chatTurnMetadata, isSentMessage } from "./fold";
+import { isSentMessage } from "./fold";
 import { groupClass, type RowGroup } from "./groups";
 import { AgentFromRow, AgentMessageRow, ChatDayRow, ChatMetaLine, ChatNoticeRow, ChatWorkingRow, chatTurnSleepsInline, FailedSendRow, QuoteRow, SentRow, useAgentName } from "./sent";
 import { isTerminalNotice } from "./metadata";
@@ -160,7 +161,7 @@ function noticeTime(store: TranscriptStore, msg: SystemMsg): number | null {
   // The daemon stores the turn's times on the ✗ entry (TUI a3f24f0e: its end, else its start).
   if (msg.metadata?.endedAt || msg.metadata?.startedAt) return msg.metadata.endedAt || msg.metadata.startedAt;
   if (msg.at) return msg.at;
-  const s = store.current;
+  const s = store.preview.peek() ?? store.state.peek()!;
   const all = s.tail.length ? [...s.messages, ...s.tail] : s.messages;
   for (let i = all.indexOf(msg) - 1; i >= 0; i--) {
     const m = all[i]!;
@@ -194,14 +195,6 @@ function shouldIgnoreTap(e: MouseEvent): boolean {
 function useConversationTitle(): (id: string) => string | undefined {
   const app = useApp();
   return (id) => app.sidebar.conversations.value.get(id)?.title?.split("\n")[0];
-}
-
-/** The live chat turn's Working time: since his oldest message it answers (TUI chatTurnMetadata). */
-function chatWorkingSince(store: TranscriptStore, meta: MessageMetadata | null | undefined): number {
-  if (!meta) return Date.now();
-  const c = store.current;
-  const all = c.tail.length ? [...c.messages, ...c.tail] : c.messages;
-  return chatTurnMetadata(all, all.length, meta).startedAt;
 }
 
 function UserRow({ msg, store, reaction, group = null }: { msg: UserMsg; store: TranscriptStore; reaction: string | null; group?: RowGroup }) {
@@ -399,9 +392,10 @@ function collectResults(blocks: readonly Block[]): { results: Map<string, ToolRe
 }
 
 /** Merge consecutive thinking fragments for display (PAR-121). */
-function displayBlocks(blocks: readonly Block[]): { block: Block; index: number }[] {
+function displayBlocks(blocks: readonly Block[], hidden: ReadonlySet<number> | null | undefined): { block: Block; index: number }[] {
   const out: { block: Block; index: number }[] = [];
   blocks.forEach((b, index) => {
+    if (hidden?.has(index)) return;
     const last = out[out.length - 1];
     if (b.type === "thinking" && last?.block.type === "thinking") {
       const prev = last.block.text.replace(/\n+$/, "");
@@ -419,21 +413,25 @@ function AssistantRow({ msg, store, meta, fold, live = false, chat = false, grou
   const app = useApp();
   const { results, calls, images } = collectResults(msg.blocks);
   const hidden = fold?.hidden;
-  const all = displayBlocks(msg.blocks).filter(({ index }) => !hidden?.has(index));
+  const all = displayBlocks(msg.blocks, hidden);
   // The end of a long turn is what matters: show its last 128 blocks, the rest in the reader.
   const capped = all.length > MAX_BLOCKS_PER_MESSAGE;
   const blocks = capped ? all.slice(all.length - MAX_BLOCKS_PER_MESSAGE) : all;
   const first = all.length - blocks.length;
   const base = msg.blockStart ?? 0;
-  const s = live ? store.state.value! : null;
+  const liveStatus = useComputed(() => {
+    const s = store.current;
+    return s.retry ? "retry" : s.compactionStartedAt || s.connectionWait ? "waiting" : null;
+  });
+  const status = live ? liveStatus.value : null;
   const visible = all.some(({ block: b }) => (b.type !== "text" && b.type !== "thinking") || b.text.trim());
-  const status = s ? !!(s.retry || s.compactionStartedAt || s.connectionWait) : false;
   const ctx: MessageActionContext = { app, store, convId: store.convId };
   // Shown work its folded page left out (a fold restored open, a page that came folded): fetch what renders.
   const from = blocks[0]?.index ?? msg.blocks.length;
   useEffect(() => {
+    if (from >= msg.blocks.length || (chat && store.preview.peek())) return;
     const refs = msg.blocks.flatMap((b, i) => { const ref = i < from || hidden?.has(i) ? undefined : elidedRef(b); return ref ? [ref] : []; });
-    app.elided.want(store.convId, refs);
+    if (refs.length) app.elided.want(store.convId, refs);
   }, [msg.blocks, hidden, from]);
   // The chat view's reply on its way: one working row (this turn's time), no streamed text, no tools.
   if (live && fold && "chat" in fold && fold.chat === "owner") {
@@ -441,8 +439,8 @@ function AssistantRow({ msg, store, meta, fold, live = false, chat = false, grou
     if (chatTurnSleepsInline(app.sidebar.conversations.value.get(store.convId))) return <div data-key={msg.key} class="row-hidden" />;
     return (
       <div class="row-assistant live chat-live" data-key={msg.key}>
-        {(!status || s?.retry) && <ChatWorkingRow startedAt={(fold as LiveFold).since ?? chatWorkingSince(store, msg.metadata)} retrying={!!s?.retry} />}
-        {!s?.retry && <LiveStatus store={store} />}
+        {(!status || status === "retry") && <ChatWorkingRow startedAt={fold.since ?? msg.metadata?.startedAt ?? Date.now()} retrying={status === "retry"} />}
+        {status !== "retry" && <LiveStatus store={store} />}
       </div>
     );
   }
@@ -462,7 +460,7 @@ function AssistantRow({ msg, store, meta, fold, live = false, chat = false, grou
         return <BlockView key={base + index} block={block} ctx={bctx} />;
       })}
       {images.length > 0 && <ImageStrip images={images} convId={store.convId} />}
-      {s && !fold && !visible && !status && <div class="working shimmer eyebrow">Working</div>}
+      {live && !fold && !visible && !status && <div class="working shimmer eyebrow">Working</div>}
       {live && <LiveStatus store={store} />}
       {/* In a message group only the last keeps its info line. */}
       {meta && !(fold as AssistantFold | null)?.metaHidden && !(chat && (group === "first" || group === "mid")) && (chat && !live
@@ -489,7 +487,11 @@ export function pendingAsMsg(pending: PendingAI): AssistantMsg {
 }
 
 function LiveStatus({ store }: { store: TranscriptStore }) {
-  const s = store.state.value!;
+  const s = {
+    retry: useComputed(() => store.current.retry).value,
+    compactionStartedAt: useComputed(() => store.current.compactionStartedAt).value,
+    connectionWait: useComputed(() => store.current.connectionWait).value,
+  };
   const active = !!(s.retry || s.compactionStartedAt || s.connectionWait);
   const now = useSecondTick(active);
   if (s.retry) {
