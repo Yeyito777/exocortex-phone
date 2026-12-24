@@ -2,12 +2,25 @@
  * Three horizontally paged screens (settings | sidebar | chat) using native
  * scroll-snap, so paging has iOS's own physics and direction locking. Pages
  * stay mounted: swiping never rebuilds the transcript or composer.
+ *
+ * Past the chat (the last page) the pager has a little more to scroll: the ↩
+ * room of a chat message's swipe to reply (chat/swipe-reply.ts, root.css
+ * .page-cell). The page itself stays put there, and it always comes back.
  */
 import type { ComponentChildren } from "preact";
 import { useEffect, useLayoutEffect, useRef } from "preact/hooks";
 import { useApp } from "./context";
 import { PAGES, type Page } from "../state/ui";
 import { closeAllOverlays } from "./overlay/overlay";
+
+/** How far the pager is scrolled past its last page, into the ↩ room. */
+export function replyPull(pager: HTMLElement): number {
+  return Math.max(0, pager.scrollLeft - (PAGES.length - 1) * pager.clientWidth);
+}
+
+function leaveReplyRoom(pager: HTMLElement): void {
+  if (replyPull(pager) > 0) pager.scrollTo({ left: (PAGES.length - 1) * pager.clientWidth, behavior: "smooth" });
+}
 
 export function Pager({ children }: { children: [ComponentChildren, ComponentChildren, ComponentChildren] }) {
   const app = useApp();
@@ -65,6 +78,7 @@ export function Pager({ children }: { children: [ComponentChildren, ComponentChi
       settleTimer.current = setTimeout(settle, 60);
       return;
     }
+    if (!dragging.current) leaveReplyRoom(el);
     const idx = Math.round(el.scrollLeft / Math.max(1, el.clientWidth));
     const p = PAGES[Math.min(PAGES.length - 1, Math.max(0, idx))]!;
     programmatic.current = null;
@@ -78,8 +92,9 @@ export function Pager({ children }: { children: [ComponentChildren, ComponentChi
   const onScroll = () => {
     const el = ref.current;
     if (!el) return;
-    el.style.setProperty("--pager-x", String(el.scrollLeft / Math.max(1, el.clientWidth)));
-    if (!app.ui.paging.peek() && Math.abs(el.scrollLeft / Math.max(1, el.clientWidth) - PAGES.indexOf(app.ui.page.peek())) > 0.02) app.ui.paging.value = true;
+    const at = Math.min(PAGES.length - 1, el.scrollLeft / Math.max(1, el.clientWidth));
+    el.style.setProperty("--pager-x", String(at));
+    if (!app.ui.paging.peek() && Math.abs(at - PAGES.indexOf(app.ui.page.peek())) > 0.02) app.ui.paging.value = true;
     if (settleTimer.current) clearTimeout(settleTimer.current);
     settleTimer.current = setTimeout(settle, programmatic.current !== null ? 60 : 110);
   };
@@ -103,7 +118,7 @@ export function Pager({ children }: { children: [ComponentChildren, ComponentChi
     // Horizontal paging starts: dismiss the keyboard with the system animation.
     if (dx > dy && document.activeElement instanceof HTMLElement && document.activeElement.matches("textarea, input")) {
       // A drag to the left on a chat message replies to it (swipe-reply.ts); one to the right pages back.
-      const replies = t.clientX < s.x && (e.target as HTMLElement).closest(".swipe-reply .row-user[data-key], .swipe-reply .row-sent[data-key]");
+      const replies = t.clientX < s.x && (e.target as HTMLElement).closest(".swipe-pulling");
       if (!replies && !(e.target as HTMLElement).closest(".hscroll, .code-block pre, .table-scroll, .math-display")) {
         document.activeElement.blur();
         app.bridge.send("keyboard.dismiss");
@@ -113,6 +128,8 @@ export function Pager({ children }: { children: [ComponentChildren, ComponentChi
   const onTouchEnd = () => {
     dragging.current = false;
     touch.current = null;
+    // iOS leaves a fast swipe at the end of the room instead of snapping it back.
+    if (ref.current) leaveReplyRoom(ref.current);
   };
 
   return (
@@ -125,11 +142,14 @@ export function Pager({ children }: { children: [ComponentChildren, ComponentChi
       onTouchEnd={onTouchEnd}
       onTouchCancel={onTouchEnd}
     >
-      {children.map((child, i) => (
-        <section class={`page page-${PAGES[i]}`} aria-hidden={PAGES[i] !== page} key={PAGES[i]}>
-          {child}
-        </section>
-      ))}
+      {children.map((child, i) => {
+        const section = (
+          <section class={`page page-${PAGES[i]}`} aria-hidden={PAGES[i] !== page} key={PAGES[i]}>
+            {child}
+          </section>
+        );
+        return PAGES[i] === "chat" ? <div class="page-cell" key="chat"><div class="page-snap" />{section}</div> : section;
+      })}
     </div>
   );
 }

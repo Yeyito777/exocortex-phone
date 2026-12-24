@@ -884,11 +884,7 @@ function TranscriptBody({ store, state, previewing }: { store: TranscriptStore; 
     const sc = scroller.current;
     const ct = content.current;
     if (!sc || !ct) return;
-    // The pane's height, for the pager's edge strip (transcript.css .swipe-edge).
-    const paneHeight = () => sc.style.setProperty("--pane-h", `${sc.clientHeight}px`);
-    paneHeight();
-    const ro = new ResizeObserver((entries) => {
-      if (entries.some((entry) => entry.target === sc)) paneHeight();
+    const ro = new ResizeObserver(() => {
       layout.current.correct();
       layout.current.updateWindow();
     });
@@ -1087,7 +1083,6 @@ function TranscriptBody({ store, state, previewing }: { store: TranscriptStore; 
         aria-label="Conversation transcript"
       >
         <div class="transcript-content" ref={content}>
-          {swipeable && <div class="swipe-edge" aria-hidden="true" />}
           <div class="history-edge" data-key="__edge">
             {lo > 0 ? null : loadingOlder && (!chat || olderSpinner) ? (
               <span class="edge-loading meta"><span class="spinner" /> Loading earlier…</span>

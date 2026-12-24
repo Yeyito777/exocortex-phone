@@ -8,6 +8,9 @@
   -webkit-overflow-scrolling: touch;
   overscroll-behavior: none;
   scrollbar-width: none;
+  scroll-timeline: --pager x;
+  /* How far the pager scrolls past the chat: a chat message's swipe to reply (chat/swipe-reply.ts). */
+  --reply-room: 76px;
 }
 .pager::-webkit-scrollbar { display: none; }
 .page {
@@ -21,6 +24,12 @@
   padding-left: var(--sal);
   padding-right: var(--sar);
 }
+
+/* The chat's place in the pager: its page, then the ↩ room. The page stays at the screen's left edge
+   while the pager scrolls into the room; the snap point is the page's own place, so it always comes back. */
+.page-cell { flex: none; position: relative; width: calc(100vw + var(--reply-room)); height: 100%; }
+.page-cell > .page { position: sticky; left: 0; scroll-snap-align: none; }
+.page-snap { position: absolute; top: 0; left: 0; width: 100vw; height: 100%; pointer-events: none; scroll-snap-align: start; scroll-snap-stop: always; }
 
 .update-chip {
   position: fixed;

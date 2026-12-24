@@ -459,49 +459,32 @@
 /* His bubble's quote ends at the bubble's right edge. */
 .sent-quote.mine { max-width: 100%; margin-bottom: -2px; }
 .transcript.chat .sent-quote.mine { max-width: 72%; }
-/* Swipe to reply (swipe-reply.ts): each row that takes a reply is its own small horizontal
-   scroller, so iOS moves it natively at the display's rate (Low Power Mode caps only the page's
-   own frames). It opens at its content with the ↩ room (::before) as overflow on its right; one
-   snap point (::after) brings it back. It reaches both screen edges: the text slides off the left
-   one, the mark comes in from the right one. A drag to the right has nothing to scroll here, so
-   it chains to the pager (no overscroll-behavior) and goes back to the conversations. */
-.transcript.swipe-reply :is(.row-user, .row-sent)[data-key] {
-  position: relative;
-  overflow-x: auto;
-  overflow-y: hidden;
-  scroll-snap-type: x mandatory;
-  scrollbar-width: none;
-  margin-inline: calc(-1 * var(--transcript-pad-x));
-  padding-inline: var(--transcript-pad-x);
+/* Swipe to reply (swipe-reply.ts): the pager scrolls into the ↩ room past the chat (root.css .page-cell)
+   while the page stays put, and the row under the finger moves with that scroll, by a scroll-driven
+   animation: native, so Low Power Mode's cap on the page's own frames doesn't reach it. The ↩ mark
+   waits off the screen's right edge. */
+.transcript.swipe-reply :is(.row-user, .row-sent)[data-key] { position: relative; }
+.swipe-pulling {
+  animation: reply-pull linear both;
+  animation-timeline: --pager;
+  animation-range: 200vw calc(200vw + var(--reply-room));
 }
-.transcript.swipe-reply :is(.row-user, .row-sent)[data-key]::-webkit-scrollbar { display: none; }
-/* His row: only what it shows takes the drag; beside his bubble a drag pages. */
-.transcript.swipe-reply .row-user[data-key] { padding-left: calc(24px + var(--transcript-pad-x)); pointer-events: none; }
-.transcript.swipe-reply .row-user[data-key] > * { pointer-events: auto; }
-.transcript.swipe-reply :is(.row-user, .row-sent)[data-key]::before {
+@keyframes reply-pull { to { transform: translateX(calc(-1 * var(--reply-room))); } }
+.swipe-pulling::before {
   content: "↩";
   content: "↩" / "";
   position: absolute;
   top: 0;
   bottom: 0;
-  left: 100%;
-  width: 76px;
+  left: calc(100% + var(--transcript-pad-x));
+  width: var(--reply-room);
   display: flex;
   align-items: center;
   padding-left: 22px;
   color: var(--muted);
   font-size: calc(17px * var(--text-scale));
 }
-.transcript.swipe-reply :is(.row-user, .row-sent).swipe-armed::before { color: var(--accent); }
-.transcript.swipe-reply :is(.row-user, .row-sent)[data-key]::after { content: ""; position: absolute; inset: 0; scroll-snap-align: start; pointer-events: none; }
-/* The pager's edge: an invisible strip down the screen's left edge over the agent's messages, so a drag from it
-   pages back (the fold marks stay above it). Pane-tall and sticky, it takes no room (its margin gives it back)
-   and stays inside the content, so it never adds scroll room below a short chat. */
-.swipe-edge {
-  position: sticky; top: 0; z-index: 2; flex: none;
-  width: 24px; height: var(--pane-h, 0px);
-  margin: -12px 0 calc(-1 * var(--pane-h, 0px) - 2px) calc(-1 * var(--transcript-pad-x));
-}
+.swipe-armed::before { color: var(--accent); }
 /* An agent's message to another conversation (exo message, its report to its parent): muted, `→ <title>` under it. */
 .row-agent-message .blk-text { color: var(--muted); }
 .row-agent-message .blk-text * { color: inherit; }

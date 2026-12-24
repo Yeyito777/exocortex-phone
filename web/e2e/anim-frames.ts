@@ -151,7 +151,7 @@ async function swipeBubble(): Promise<void> {
   await cdp.send("Input.dispatchTouchEvent", { type: "touchStart", touchPoints: [{ x: at.x, y: at.y, id: 1 }] });
   for (let i = 1; i <= 60; i++) {
     await cdp.send("Input.dispatchTouchEvent", { type: "touchMove", touchPoints: [{ x: at.x - 50 * Math.sin((Math.PI * i) / 60), y: at.y, id: 1 }] });
-    if (i === 30) pulled = await p.evaluate(() => (document.querySelector("[data-anim=swipe]") as HTMLElement).scrollLeft);
+    if (i === 30) pulled = await p.evaluate(() => { const g = document.querySelector(".pager") as HTMLElement; return g.scrollLeft - 2 * g.clientWidth; });
     await p.waitForTimeout(8);
   }
   await cdp.send("Input.dispatchTouchEvent", { type: "touchEnd", touchPoints: [] });
