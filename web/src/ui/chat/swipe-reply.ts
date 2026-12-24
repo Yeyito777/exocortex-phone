@@ -1,23 +1,23 @@
 /**
- * Swipe right on a chat bubble to reply to it, as in iMessage and WhatsApp
- * (Exocortex docs/owner-chat.md "His replies"). The row follows the finger,
- * a ↩ mark comes in on its left, and letting go past the threshold replies.
+ * Swipe left on a chat bubble to reply to it (Exocortex docs/owner-chat.md
+ * "His replies"); a swipe right goes back to the conversations, wherever it
+ * starts (owner Dec 23). The row follows the finger, a ↩ mark comes in on its right, and letting go past the threshold replies.
  *
  * Native scrolling, not script: in a conversation that takes replies
  * (`.transcript.swipe-reply`), every message row that takes one is its own
- * small horizontal scroller (transcript.css "Swipe to reply"). It is laid out
- * right to left, so it starts at its own content with the ↩ mark just off its
- * left side as scrollable overflow; one snap point brings it back when he lets
+ * small horizontal scroller (transcript.css "Swipe to reply"). It starts at its
+ * own content with the ↩ mark just off its right side as scrollable overflow; one snap point brings it back when he lets
  * go. iOS moves it on the compositor at the display's rate, as it does the
  * pager, so Low Power Mode's 30 fps page cap (WebKit throttles the page's own
  * frames, script and layout animations) never touches the drag. Only the arm
  * haptic and the reply itself come from here, off the row's scroll events.
  *
- * What stays the pager's: his row is a scroller only where its bubble, quote
- * and labels are (the rest of the row lets touches through), and an invisible
- * strip down the screen's left edge (`.swipe-edge`) sits over the agent's
- * messages, so a drag from the edge, or from beside his bubble, still pages
- * back. A vertical drag scrolls the transcript; the row only scrolls sideways.
+ * What stays the pager's: a drag to the right, which the row has nowhere to
+ * scroll to, chains to it. Where the row isn't the target at all it can't even
+ * be in the way: beside his bubble, quote and labels touches go through, and an
+ * invisible strip down the screen's left edge (`.swipe-edge`) sits over the
+ * agent's messages. The chat is the last page, so a drag to the left has no
+ * page to go to. A vertical drag scrolls the transcript; the row only scrolls sideways.
  */
 import { useEffect } from "preact/hooks";
 import type { RefObject } from "preact";
@@ -29,9 +29,9 @@ export const SWIPE_ROWS = ".row-user[data-key], .row-sent[data-key]";
 
 interface Drag { row: HTMLElement; key: string; armed: boolean; probe?: GestureProbe }
 
-/** How far a row has been pulled right: a right-to-left scroller's position runs negative from 0. */
+/** How far a row has been pulled left. */
 export function swipePull(row: HTMLElement): number {
-  return Math.max(0, -row.scrollLeft);
+  return Math.max(0, row.scrollLeft);
 }
 
 export function useSwipeReply(scroller: RefObject<HTMLElement | null>, enabled: boolean, onReply: (key: string) => void, onArm: () => void): void {

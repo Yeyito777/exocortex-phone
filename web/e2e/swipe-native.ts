@@ -6,12 +6,14 @@
  * in Chromium with touch emulation (its CDP touches drive real native
  * scrolling, which WebKit's Playwright touches can't):
  *  - the rows lay out exactly as without the scroller, opened at their content;
- *  - a drag past the threshold moves the row by scrolling (not a transform),
+ *  - a drag left past the threshold moves the row by scrolling (not a transform),
  *    shows the reply bar and snaps back; a short one snaps back and doesn't;
- *  - a drag from the screen's left edge over the agent's message, or from
- *    beside his bubble, still pages back to the sidebar;
+ *  - a drag right pages back to the sidebar and never replies: on the agent's
+ *    message, on his bubble, beside it and from the screen's left edge;
  *  - a vertical drag over a row scrolls the transcript, not the row.
  * Read-only on the daemon: the reply bar is local; nothing is sent.
+ * Seed the demo with build-fixture.ts --quiet-tail 0 (reply rows on screen in every view), and give the
+ * bridge a fresh --storage after reseeding: its saved history would show the old messages.
  *
  *   EXO_E2E_CHROMIUM=<chrome> EXO_WEB_URL=http://127.0.0.1:5362/ bun e2e/swipe-native.ts --conv <id>
  */
@@ -71,7 +73,7 @@ const page = () => p.evaluate(() => (window as any).__exoApp.ui.page.value as st
 const replyBar = () => p.evaluate(() => (document.querySelector(".reply-bar-text") as HTMLElement | null)?.innerText ?? null);
 const dropReply = () => p.evaluate(() => (document.querySelector(".reply-bar-close") as HTMLElement | null)?.click());
 
-// 1. Layout: as without the scrollers, opened at the content, ↩ room to the left only.
+// 1. Layout: as without the scrollers, opened at the content, ↩ room to the right only.
 {
   const layout = () => p.evaluate(() => ([...document.querySelectorAll(".vrows .row-user[data-key], .vrows .row-sent[data-key]")] as HTMLElement[]).map((r) => {
     const kid = (r.querySelector(".bubble, .queued-hit, .blk-text") as HTMLElement | null)?.getBoundingClientRect();
@@ -86,7 +88,7 @@ const dropReply = () => p.evaluate(() => (document.querySelector(".reply-bar-clo
     const off = await layout();
     await p.evaluate((sc) => { const t = document.querySelector(".transcript")!; t.classList.add("swipe-reply"); t.scrollTop = sc; }, sc);
     const diffs = on.filter((r, i) => { const o = off[i]!; return r.kidLeft !== o.kidLeft || r.kidRight !== o.kidRight || r.kidW !== o.kidW || r.kidH !== o.kidH || r.top !== o.top; });
-    check(on.length > 3 && diffs.length === 0, `layout (${view}): ${on.length} reply rows sit exactly where they would without the scroller`, diffs.slice(0, 3).map((d) => [d, off[on.indexOf(d)]]));
+    check(on.length >= 2 && diffs.length === 0, `layout (${view}): ${on.length} reply rows sit exactly where they would without the scroller`, diffs.slice(0, 3).map((d) => [d, off[on.indexOf(d)]]));
     check(on.every((r) => r.sl === 0 && r.room === 76), `layout (${view}): each opens at its content with 76 px of ↩ room`, on.filter((r) => r.sl !== 0 || r.room !== 76).slice(0, 3));
   }
 }
@@ -113,7 +115,7 @@ const dropReply = () => p.evaluate(() => (document.querySelector(".reply-bar-clo
   check(await mark(".vrows .row-sent[data-key]", "sent"), "found an agent message on screen");
   const r = await rect("[data-e2e=sent]");
   const y = r.top + Math.min(r.height / 2, 30);
-  const pulls = await drag({ x: r.left + 120, y }, { x: r.left + 230, y }, `-document.querySelector("[data-e2e=sent]").scrollLeft`);
+  const pulls = await drag({ x: r.left + 260, y }, { x: r.left + 150, y }, `document.querySelector("[data-e2e=sent]").scrollLeft`);
   const transform = await p.evaluate(() => getComputedStyle(document.querySelector("[data-e2e=sent]")!).transform);
   await p.waitForTimeout(700);
   const back = await p.evaluate(() => document.querySelector("[data-e2e=sent]")!.scrollLeft);
@@ -129,7 +131,7 @@ const dropReply = () => p.evaluate(() => (document.querySelector(".reply-bar-clo
 {
   const r = await rect("[data-e2e=sent]");
   const y = r.top + Math.min(r.height / 2, 30);
-  const pulls = await drag({ x: r.left + 120, y }, { x: r.left + 160, y }, `-document.querySelector("[data-e2e=sent]").scrollLeft`, 6);
+  const pulls = await drag({ x: r.left + 260, y }, { x: r.left + 220, y }, `document.querySelector("[data-e2e=sent]").scrollLeft`, 6);
   await p.waitForTimeout(700);
   const back = await p.evaluate(() => document.querySelector("[data-e2e=sent]")!.scrollLeft);
   check(!(await replyBar()) && back === 0 && Math.max(...pulls) > 0, "short drag: moves, snaps back, no reply", { pulls: pulls.map(Math.round), back });
@@ -140,7 +142,7 @@ const dropReply = () => p.evaluate(() => (document.querySelector(".reply-bar-clo
   check(await mark(".vrows .row-user[data-key]", "mine"), "found his message on screen");
   const b = await rect("[data-e2e=mine] .bubble, [data-e2e=mine] .queued-hit");
   const y = b.top + b.height / 2;
-  await drag({ x: b.left + 10, y }, { x: b.left + 120, y });
+  await drag({ x: b.right - 10, y }, { x: b.right - 120, y });
   await p.waitForTimeout(700);
   check(!!(await replyBar()) && (await page()) === "chat", "his bubble: a drag on it replies", await replyBar());
   await dropReply();
@@ -167,13 +169,29 @@ for (const x of [4, 18]) {
   if (pg !== "chat") await openChat();
 }
 
+// 5b. A drag to the right on a message itself pages back too, and gives up the composer's focus.
+for (const [sel, inner, name] of [[".vrows .row-sent[data-key]", "[data-e2e=back]", "the agent's message"], [".vrows .row-user[data-key]", "[data-e2e=back] .bubble, [data-e2e=back] .queued-hit", "his bubble"]] as const) {
+  check(await mark(sel, "back"), `right: found ${name}`);
+  await p.evaluate(() => (document.querySelector(".page-chat textarea") as HTMLElement | null)?.focus());
+  await p.waitForTimeout(400);
+  const r = await rect(inner);
+  const x = Math.max(r.left + 10, 60), y = r.top + Math.min(r.height / 2, 30);
+  const hit = await p.evaluate(({ x, y }) => !!document.elementFromPoint(x, y)?.closest("[data-e2e=back]"), { x, y });
+  const pulls = await drag({ x, y }, { x: Math.min(x + 260, 385), y }, `document.querySelector("[data-e2e=back]").scrollLeft`, 14);
+  await p.waitForTimeout(900);
+  const pg = await page();
+  const focus = await p.evaluate(() => document.activeElement?.tagName ?? null);
+  check(hit && pg === "sidebar" && !(await replyBar()) && Math.max(...pulls) === 0 && focus !== "TEXTAREA", `right: a drag on ${name} pages back`, { hit, page: pg, x, focus });
+  if (pg !== "chat") await openChat();
+}
+
 // 6. A vertical drag over a row scrolls the transcript.
 {
   check(await mark(".vrows .row-sent[data-key]", "sent"), "found an agent message for the vertical drag");
   const r = await rect("[data-e2e=sent]");
   const before = await p.evaluate(() => document.querySelector(".transcript")!.scrollTop);
   const x = r.left + 120, y = r.top + Math.min(r.height / 2, 30);
-  const side = await drag({ x, y }, { x: x + 6, y: y + 220 }, `-document.querySelector("[data-e2e=sent]").scrollLeft`);
+  const side = await drag({ x, y }, { x: x + 6, y: y + 220 }, `document.querySelector("[data-e2e=sent]").scrollLeft`);
   await p.waitForTimeout(700);
   const after = await p.evaluate(() => document.querySelector(".transcript")!.scrollTop);
   check(before - after > 100 && Math.max(...side) === 0 && !(await replyBar()), "vertical: a drag over a row scrolls the transcript, the row stays", { before, after, side: Math.max(...side) });

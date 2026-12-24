@@ -131,7 +131,7 @@ const keyboard = (visible: boolean) => p.evaluate((visible) => {
 }, visible);
 
 /**
- * A rightward drag on his newest bubble, out to 50 px and back (short of replying), one touchmove
+ * A leftward drag on his newest bubble, out to 50 px and back (short of replying), one touchmove
  * every ~8 ms. Real touches through CDP, so the row scrolls natively as on the phone (swipe-reply.ts);
  * Playwright's WebKit has no way to drive native scrolling, so there the swipe is skipped.
  */
@@ -144,14 +144,14 @@ async function swipeBubble(): Promise<void> {
     const row = rows.reverse().find((r) => { const b = r.querySelector(".bubble")?.getBoundingClientRect(); return !!b && b.top > tr.top + 10 && b.bottom < tr.bottom - 10; });
     const b = row?.querySelector(".bubble")?.getBoundingClientRect();
     row?.setAttribute("data-anim", "swipe");
-    return b ? { x: b.left + 30, y: b.top + b.height / 2 } : null;
+    return b ? { x: b.right - 30, y: b.top + b.height / 2 } : null;
   });
   if (!at) throw new Error("no bubble on screen to swipe");
   let pulled = 0;
   await cdp.send("Input.dispatchTouchEvent", { type: "touchStart", touchPoints: [{ x: at.x, y: at.y, id: 1 }] });
   for (let i = 1; i <= 60; i++) {
-    await cdp.send("Input.dispatchTouchEvent", { type: "touchMove", touchPoints: [{ x: at.x + 50 * Math.sin((Math.PI * i) / 60), y: at.y, id: 1 }] });
-    if (i === 30) pulled = await p.evaluate(() => -(document.querySelector("[data-anim=swipe]") as HTMLElement).scrollLeft);
+    await cdp.send("Input.dispatchTouchEvent", { type: "touchMove", touchPoints: [{ x: at.x - 50 * Math.sin((Math.PI * i) / 60), y: at.y, id: 1 }] });
+    if (i === 30) pulled = await p.evaluate(() => (document.querySelector("[data-anim=swipe]") as HTMLElement).scrollLeft);
     await p.waitForTimeout(8);
   }
   await cdp.send("Input.dispatchTouchEvent", { type: "touchEnd", touchPoints: [] });

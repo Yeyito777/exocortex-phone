@@ -527,7 +527,7 @@ function TranscriptBody({ store, state, previewing }: { store: TranscriptStore; 
     }
     return messageGroups(items);
   }, [chat, days.rows, chatTail, todayRow, today]);
-  // Swipe right on a bubble to reply to it (Exocortex docs/owner-chat.md "His replies").
+  // Swipe left on a bubble to reply to it (Exocortex docs/owner-chat.md "His replies").
   const rowsNow = useRef(shownRows);
   rowsNow.current = shownRows;
   const swipeable = useComputed(() => !!app.sidebar.conversations.value.get(store.convId)?.ownerChat).value;

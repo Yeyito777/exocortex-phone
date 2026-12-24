@@ -562,14 +562,14 @@ if (finish && sock) {
     check(again?.chip === "👍", "tools: the chip is there after a reload");
   }
 
-  // His replies (Exocortex aea60a80): swipe right on a message, the reply bar, his bubble's quote.
+  // His replies (Exocortex aea60a80): swipe left on a message, the reply bar, his bubble's quote.
   {
     const tag = Date.now().toString(36).slice(-4);
     await send(`[S-QUOTE] when is the exam ${tag}`);
     await idle();
     const cdp = await p.context().newCDPSession(p);
     const swipe = async (selector: string, dx: number) => {
-      const box = await p.evaluate((sel) => { const r = (document.querySelector(sel) as HTMLElement).getBoundingClientRect(); return { x: r.left + Math.min(r.width / 2, 120), y: r.top + r.height / 2 }; }, selector);
+      const box = await p.evaluate((sel) => { const r = (document.querySelector(sel) as HTMLElement).getBoundingClientRect(); return { x: r.left + Math.min(r.width / 2, 180), y: r.top + r.height / 2 }; }, selector);
       const at = (x: number) => [{ x, y: box.y, id: 1 }];
       await cdp.send("Input.dispatchTouchEvent", { type: "touchStart", touchPoints: at(box.x) });
       for (let i = 1; i <= 8; i++) { await cdp.send("Input.dispatchTouchEvent", { type: "touchMove", touchPoints: at(box.x + (dx * i) / 8) }); await p.waitForTimeout(16); }
@@ -579,11 +579,11 @@ if (finish && sock) {
     // The newest sent message (this run's): mark it to swipe it.
     await p.evaluate(() => { const rows = [...document.querySelectorAll(".vrows > .row-sent")]; rows.at(-1)!.setAttribute("data-e2e", "target"); });
     const pageBefore = await app<string>("return app.ui.page.value;");
-    await swipe(".row-sent[data-e2e=target]", 90);
+    await swipe(".row-sent[data-e2e=target]", -90);
     const bar = await p.evaluate(() => (document.querySelector(".reply-bar-text") as HTMLElement | null)?.innerText ?? null);
     console.log(`  reply bar: ${bar}`);
     await shot("finish-reply-bar");
-    check(!!bar && /^↩ Replying: .+: Chapters 3 and 4, Friday at 10\.$/.test(bar) && (await app<string>("return app.ui.page.value;")) === pageBefore, "reply: a swipe right on a sent message shows `↩ Replying: <title>: <excerpt>`, and stays on the chat");
+    check(!!bar && /^↩ Replying: .+: Chapters 3 and 4, Friday at 10\.$/.test(bar) && (await app<string>("return app.ui.page.value;")) === pageBefore, "reply: a swipe left on a sent message shows `↩ Replying: <title>: <excerpt>`, and stays on the chat");
     await send(`[S-QSILENT] and chapter 5 ${tag}`);
     const quoteOf = () => p.evaluate((t) => {
       const rows = [...document.querySelectorAll(".vrows > .row-user")] as HTMLElement[];

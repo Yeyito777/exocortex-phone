@@ -461,24 +461,22 @@
 .transcript.chat .sent-quote.mine { max-width: 72%; }
 /* Swipe to reply (swipe-reply.ts): each row that takes a reply is its own small horizontal
    scroller, so iOS moves it natively at the display's rate (Low Power Mode caps only the page's
-   own frames). Right to left, it opens at its content with the ↩ room (::before) as overflow on
-   its left; one snap point (::after) brings it back. It reaches the screen's right edge so a
-   bubble slides off it. */
+   own frames). It opens at its content with the ↩ room (::before) as overflow on its right; one
+   snap point (::after) brings it back. It reaches both screen edges: the text slides off the left
+   one, the mark comes in from the right one. A drag to the right has nothing to scroll here, so
+   it chains to the pager (no overscroll-behavior) and goes back to the conversations. */
 .transcript.swipe-reply :is(.row-user, .row-sent)[data-key] {
   position: relative;
-  direction: rtl;
   overflow-x: auto;
   overflow-y: hidden;
-  overscroll-behavior-x: contain;
   scroll-snap-type: x mandatory;
   scrollbar-width: none;
-  margin-right: calc(-1 * var(--transcript-pad-x));
-  padding-right: var(--transcript-pad-x);
+  margin-inline: calc(-1 * var(--transcript-pad-x));
+  padding-inline: var(--transcript-pad-x);
 }
 .transcript.swipe-reply :is(.row-user, .row-sent)[data-key]::-webkit-scrollbar { display: none; }
-.transcript.swipe-reply :is(.row-user, .row-sent)[data-key] > * { direction: ltr; }
-/* His row: right-anchored is its start now. Only what it shows takes the drag; beside his bubble a drag pages. */
-.transcript.swipe-reply .row-user[data-key] { align-items: flex-start; pointer-events: none; }
+/* His row: only what it shows takes the drag; beside his bubble a drag pages. */
+.transcript.swipe-reply .row-user[data-key] { padding-left: calc(24px + var(--transcript-pad-x)); pointer-events: none; }
 .transcript.swipe-reply .row-user[data-key] > * { pointer-events: auto; }
 .transcript.swipe-reply :is(.row-user, .row-sent)[data-key]::before {
   content: "↩";
@@ -486,12 +484,11 @@
   position: absolute;
   top: 0;
   bottom: 0;
-  right: 100%;
+  left: 100%;
   width: 76px;
   display: flex;
   align-items: center;
-  justify-content: flex-end;
-  padding-right: 22px;
+  padding-left: 22px;
   color: var(--muted);
   font-size: calc(17px * var(--text-scale));
 }

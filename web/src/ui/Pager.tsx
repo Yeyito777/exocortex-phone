@@ -102,7 +102,9 @@ export function Pager({ children }: { children: [ComponentChildren, ComponentChi
     s.decided = true;
     // Horizontal paging starts: dismiss the keyboard with the system animation.
     if (dx > dy && document.activeElement instanceof HTMLElement && document.activeElement.matches("textarea, input")) {
-      if (!(e.target as HTMLElement).closest(".hscroll, .code-block pre, .table-scroll, .math-display, .swipe-reply .row-user[data-key], .swipe-reply .row-sent[data-key]")) {
+      // A drag to the left on a chat message replies to it (swipe-reply.ts); one to the right pages back.
+      const replies = t.clientX < s.x && (e.target as HTMLElement).closest(".swipe-reply .row-user[data-key], .swipe-reply .row-sent[data-key]");
+      if (!replies && !(e.target as HTMLElement).closest(".hscroll, .code-block pre, .table-scroll, .math-display")) {
         document.activeElement.blur();
         app.bridge.send("keyboard.dismiss");
       }
