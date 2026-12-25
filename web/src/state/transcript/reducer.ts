@@ -553,6 +553,18 @@ function reuseIdentical(prev: readonly Msg[], next: Msg[]): Msg[] {
   });
 }
 
+/** A warm reload may compact older photos to imageId-only previews, or
+ * restore their bytes when a message is back in the editable window. */
+function sameImages(a: ImageAttachment[] | undefined, b: ImageAttachment[] | undefined): boolean {
+  if (a === b) return true;
+  if (!a || !b || a.length !== b.length) return false;
+  return a.every((x, i) => {
+    const y = b[i]!;
+    return x.imageId === y.imageId && x.mediaType === y.mediaType && x.sizeBytes === y.sizeBytes
+      && x.width === y.width && x.height === y.height && x.base64 === y.base64;
+  });
+}
+
 function sameMsg(a: Msg, b: Msg): boolean {
   if (a.kind !== b.kind) return false;
   switch (a.kind) {
@@ -562,7 +574,7 @@ function sameMsg(a: Msg, b: Msg): boolean {
     }
     case "user": {
       const bu = b as UserMsg;
-      return a.text === bu.text && !!a.optimistic === !!bu.optimistic && (a.images?.length ?? 0) === (bu.images?.length ?? 0)
+      return a.text === bu.text && !!a.optimistic === !!bu.optimistic && sameImages(a.images, bu.images)
         && (a.contextCheckpoint?.editable ?? true) === (bu.contextCheckpoint?.editable ?? true);
     }
     case "system":

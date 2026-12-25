@@ -91,3 +91,33 @@ test("switching into a cold chat observes its local turn before the next sidebar
   app.openConversation("a");
   expect(app.sidebar.localStreaming.peek()).toBe("a");
 });
+
+test("a warm reload replaces inline photos with compact history references and vice versa", () => {
+  const store = new TranscriptStore("a");
+  const full = { mediaType: "image/png" as const, imageId: "photo", base64: "A".repeat(1_000_000), sizeBytes: 750_000 };
+  const compact = { ...full, base64: "" };
+  const reload = (photo: typeof full, newer: number) => store.dispatch({
+    type: "conversation_loaded", convId: "a", provider: "anthropic", model: "m", effort: "low",
+    fastMode: false, contextTokens: 42, toolOutputsIncluded: false,
+    entries: [
+      { type: "user", text: "photo", images: [photo], unwindFingerprint: "fingerprint" },
+      ...Array.from({ length: newer }, (_, i) => ({ type: "user" as const, text: String(i) })),
+    ],
+  });
+  const first = () => {
+    const m = store.current.messages[0];
+    if (m?.kind !== "user") throw new Error("missing photo");
+    return m;
+  };
+  reload(full, 0);
+  reload(compact, 8);
+  expect(first().images?.[0]?.base64.length).toBe(0);
+  expect(store.toCache()?.state.messages).toHaveLength(9);
+  const same = first();
+  reload({ ...compact }, 8);
+  expect(first() === same).toBe(true);
+  reload({ ...compact, imageId: "replacement" }, 8);
+  expect(first().images?.[0]?.imageId).toBe("replacement");
+  reload(full, 0);
+  expect(first().images?.[0]?.base64.length).toBe(full.base64.length);
+});
