@@ -483,3 +483,21 @@ for (const streaming of [false, true]) {
     expect(app.failedSends.peek()).toEqual([]);
   });
 }
+
+test("new chat send cannot overtake a reconnect backlog while the first ack waits", async () => {
+  const { app, bridge, daemon } = await ready({ conversations: [summary("c1", { ownerChat: true })] });
+  await inChat(app);
+  bridge.dropSSH();
+  await until(() => app.client.status.peek() === "offline");
+  expect(await app.submit("first")).toBe(true);
+  expect(await app.submit("second")).toBe(true);
+  daemon.on("queue_message", (cmd, d) => d.reply(cmd, { type: "ack" }));
+  bridge.setSSH({ state: "connected" });
+  await until(() => sent(daemon, "send_message").length === 1);
+  app.drafts.set("c1", "third");
+  const later = app.submit("third");
+  daemon.reply(daemon.received.find((c) => c.type === "send_message")!, { type: "ack" });
+  expect(await later).toBe(true);
+  await until(() => sent(daemon, "queue_message").length === 2);
+  expect(sent(daemon, "queue_message").map((c) => c.text)).toEqual(["second", "third"]);
+});

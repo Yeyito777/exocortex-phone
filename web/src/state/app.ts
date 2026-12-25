@@ -949,6 +949,11 @@ export class App {
         this.ui.toast(`${this.daemon.providers.peek().find((p) => p.id === provider)?.label ?? provider} isn't signed in. Sign in to send it.`, "warning");
         return Promise.resolve(this.holdSend(convId, body, images, origin, "sign-in", reply));
       }
+      // The link can be ready while an earlier send still awaits its ack.
+      // Join this chat's backlog so a new tap cannot overtake unsent messages.
+      if (!origin.fromHeld && this.heldSends.peek().some((h) => h.convId === convId)) {
+        return Promise.resolve(this.holdSend(convId, body, images, origin, "link", reply));
+      }
     }
     if (idle) return this.queueOps.queueIdle({ convId, text: body, waitTarget: idle.waitTarget, origin, ...(images ? { images } : {}), ...(idle.command ? { command: idle.command } : {}) });
     if (!convId) return this.newConversation(body, this.ui.newChatFolderId.value, images, origin);
