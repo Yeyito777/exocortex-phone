@@ -7,7 +7,7 @@ import type { DaemonClient } from "../daemon/client";
 import type { ImageDataEvent } from "../daemon/types";
 import { base64ToBytes } from "../util/wav";
 
-export type ImageState = { status: "loading" } | { status: "ready"; url: string; width: number; height: number } | { status: "error"; message: string };
+export type ImageState = { status: "loading" } | { status: "ready"; url: string; width: number; height: number } | { status: "error"; message: string; retry(): void };
 
 const MAX_ENTRIES = 80;
 const MAX_BYTES = 12 * 1024 * 1024;
@@ -91,7 +91,14 @@ export class ImageStore {
         entry.retry = setTimeout(() => this.enqueue(entry, imageId, convId, width, height, attempt + 1), RETRY_DELAYS_MS[attempt]);
         return;
       }
-      entry.state.value = { status: "error", message: "Image unavailable" };
+      entry.state.value = {
+        status: "error", message: "Image unavailable",
+        retry: () => {
+          if (this.entries.get(entry.key) !== entry || entry.state.peek().status !== "error") return;
+          entry.state.value = { status: "loading" };
+          this.enqueue(entry, imageId, convId, width, height, 0);
+        },
+      };
       // Reading a terminal error during render must not start a new request.
       if (!entry.watched) this.drop(entry);
     } finally {

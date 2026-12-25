@@ -183,7 +183,7 @@ function metaLine(img: ViewerImage): string {
   return parts.join(" · ");
 }
 
-type Load = { status: "loading" } | { status: "ready"; url: string } | { status: "error" };
+type Load = { status: "loading" } | { status: "ready"; url: string } | { status: "error"; retry?: () => void };
 
 function useImageURL(app: App, img: ViewerImage, convId: string | undefined, attempt: number): Load {
   const inline = inlineURL(img);
@@ -201,7 +201,7 @@ function useImageURL(app: App, img: ViewerImage, convId: string | undefined, att
     return () => { alive = false; };
   }, [url, attempt]);
   if (!inline && !id) return { status: "error" };
-  if (preview && preview.status === "error") return { status: "error" };
+  if (preview?.status === "error") return preview;
   if (!url) return { status: "loading" };
   return decoded;
 }
@@ -323,7 +323,11 @@ function ZoomImage({ app, img, convId, active, onZoom }: { app: App; img: Viewer
         <div class="viewer-status">
           <div class="viewer-status-title">Image unavailable</div>
           <div class="meta">The image bytes are missing or could not be decoded.</div>
-          <button class="btn secondary" onClick={(e) => { e.stopPropagation(); setAttempt((a) => a + 1); }}>Retry</button>
+          <button class="btn secondary" onClick={(e) => {
+            e.stopPropagation();
+            if (load.retry) load.retry();
+            else setAttempt((a) => a + 1);
+          }}>Retry</button>
         </div>
       )}
     </div>

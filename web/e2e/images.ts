@@ -32,7 +32,14 @@ await p.evaluate(() => {
   g.fillStyle = "#e6edf3";
   [6.1, 7.4, 5.8, 8.0, 7.2, 6.6, 7.9].forEach((h, i) => g.fillRect(60 + i * 78, 330 - h * 34, 46, h * 34));
   const url = c.toDataURL("image/png");
-  app.images.fetch = async (sig: any) => { sig.value = { status: "ready", url, width: 640, height: 360 }; };
+  const request = app.client.request.bind(app.client);
+  (window as any).viewerRequests = 0;
+  app.client.request = async (cmd: any, options: any) => {
+    if (cmd.type !== "get_image") return request(cmd, options);
+    if (cmd.width === 2048 && ++(window as any).viewerRequests === 1) throw new Error("Image unavailable");
+    return { type: "image_data", reqId: cmd.reqId, imageId: cmd.imageId, format: "png",
+      base64: url.split(",")[1], width: 640, height: 360 };
+  };
   const id = "a".repeat(64);
   const entries = [
     { type: "user", text: "Plot last week's sleep hours and attach the chart.", metadata: { startedAt: 1, endedAt: 1, model: "claude-opus-5-5", tokens: 0 } },
@@ -49,12 +56,25 @@ await p.evaluate(() => {
   app.setPage("chat");
 });
 await p.waitForFunction(() => document.querySelector(".transcript.placed"), null, { timeout: 10000 });
-await p.waitForTimeout(400);
+
 
 await check("model-attached images render with no daemon flag (PAR-400)", async () => {
   await p.waitForSelector(".image-strip img", { timeout: 5000 });
   await s.shot("images-attached");
   return `${await p.locator(".image-strip img").count()} thumbnail`;
+});
+
+await check("Viewer Retry requests a failed full image again exactly once", async () => {
+  await p.locator(".image-strip .thumb").first().click({ timeout: 5000 });
+  const retry = p.getByRole("button", { name: "Retry", exact: true });
+  await retry.waitFor({ state: "visible", timeout: 5000 });
+  const count = () => p.evaluate(() => (window as any).viewerRequests);
+  assert(await count() === 1, "failed image retried during rendering");
+  await retry.click();
+  await p.waitForFunction(() => (window as any).viewerRequests === 2, null, { timeout: 2000 });
+  await p.waitForSelector(".zoom-img", { timeout: 5000 });
+  assert(await count() === 2, "unexpected extra image requests");
+  return "decoded after two requests";
 });
 
 await s.close();
