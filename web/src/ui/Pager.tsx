@@ -8,7 +8,7 @@
  * .page-cell). The page itself stays put there, and it always comes back.
  */
 import type { ComponentChildren } from "preact";
-import { useEffect, useLayoutEffect, useRef } from "preact/hooks";
+import { useEffect, useLayoutEffect, useRef, useState } from "preact/hooks";
 import { useApp } from "./context";
 import { PAGES, type Page } from "../state/ui";
 import { closeAllOverlays } from "./overlay/overlay";
@@ -30,6 +30,12 @@ export function Pager({ children }: { children: [ComponentChildren, ComponentChi
   const settleTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
   const dragging = useRef(false);
   const page = app.ui.page.value;
+
+  // Keep all snap targets in the initial layout, but paint the restored page
+  // before mounting the offscreen transcript or sidebar. Mount the others
+  // after paint (or on an immediate swipe), then keep them mounted for good.
+  const [initialPage, setInitialPage] = useState<Page | null>(page);
+  useEffect(() => { setInitialPage(null); }, []);
 
   const indexOf = (p: Page) => PAGES.indexOf(p);
 
@@ -101,6 +107,7 @@ export function Pager({ children }: { children: [ComponentChildren, ComponentChi
 
   const touch = useRef<{ x: number; y: number; decided: boolean } | null>(null);
   const onTouchStart = (e: TouchEvent) => {
+    if (initialPage) setInitialPage(null);
     const t = e.touches[0];
     if (t) touch.current = { x: t.clientX, y: t.clientY, decided: false };
     dragging.current = true;
@@ -145,7 +152,7 @@ export function Pager({ children }: { children: [ComponentChildren, ComponentChi
       {children.map((child, i) => {
         const section = (
           <section class={`page page-${PAGES[i]}`} aria-hidden={PAGES[i] !== page} key={PAGES[i]}>
-            {child}
+            {!initialPage || PAGES[i] === initialPage || PAGES[i] === page ? child : null}
           </section>
         );
         return PAGES[i] === "chat" ? <div class="page-cell" key="chat"><div class="page-snap" />{section}</div> : section;
