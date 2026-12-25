@@ -38,7 +38,10 @@ async function ready(opts: { partial?: boolean; convs?: ConversationSummary[]; h
 const calls = (b: FakeBridge, method: string) => b.calls.filter((c) => c.method === method).map((c) => c.params as Record<string, any>);
 
 describe("completion notifications (§16)", () => {
-  for (const change of ["opened", "disabled", "muted", "policy", "folder", "deleted", "patched", "missing", "partial", "restored"] as const) {
+  for (const change of [
+    "opened", "viewed", "disabled", "muted", "policy", "folder", "deleted", "patched", "missing", "partial", "restored",
+    "conversations_list", "conversation_moved",
+  ] as const) {
     test(`late snippet after ${change} respects current notification eligibility`, async () => {
       const { app, daemon, bridge } = await ready({ partial: change === "partial" || change === "restored" });
       app.settings.update({ notifyOnComplete: true });
@@ -56,8 +59,13 @@ describe("completion notifications (§16)", () => {
       await until(() => !!peek);
       switch (change) {
         case "opened":
+        case "viewed":
           app.openConversation("c2");
           expect(calls(bridge, "notifications.remove")).toContainEqual({ threadId: "c2" });
+          if (change === "viewed") {
+            await until(() => app.transcripts.get("c2").current.loaded);
+            app.setPage("sidebar");
+          }
           break;
         case "disabled": await app.ops.notify.setEnabled(false); break;
         case "muted": daemon.push({ type: "conversation_updated", summary: { ...chat, muted: true } }); break;
@@ -70,6 +78,10 @@ describe("completion notifications (§16)", () => {
         case "deleted": daemon.push({ type: "conversation_deleted", convId: "c2" }); break;
         case "patched": daemon.push({ type: "sidebar_state_patched", removedConversationIds: ["c2"] }); break;
         case "missing": daemon.push({ type: "conversations_list", conversations: [summary("c1")], folders: [] }); break;
+        case "conversations_list":
+        case "conversation_moved":
+          daemon.push({ type: change, conversations: [summary("c1")], folders: [] }, { type: "conversation_restored", summary: chat });
+          break;
         case "partial":
           daemon.push({ type: "conversations_list", conversations: [summary("c1")], folders: [],
             sidebarPartial: { remaining: 1, folderConversationCounts: {} } });

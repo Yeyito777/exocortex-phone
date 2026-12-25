@@ -210,6 +210,13 @@ export class CompletionNotifier {
           });
         }
       }),
+      // Opening the chat clears its delivered notifications. Also discard a
+      // preview still loading, even if he leaves again before it returns.
+      effect(() => {
+        if (app.appState.value !== "active" || app.ui.page.value !== "chat") return;
+        const open = app.ui.openConvId.value;
+        if (open) this.cancelPending(open);
+      }),
       // Badge: his unread messages over unmuted conversations (each unread one at least 1).
       effect(() => {
         const n = app.sidebar.totals.value.messages;
@@ -296,6 +303,14 @@ export class CompletionNotifier {
     // A restore before the peek returns must not resurrect the old preview.
     if (e.type === "conversation_deleted") this.cancelPending(e.convId);
     if (e.type === "sidebar_state_patched") for (const id of e.removedConversationIds ?? []) this.cancelPending(id);
+    if (e.type === "conversation_moved" || (e.type === "conversations_list" && !e.sidebarPartial)) {
+      const missing = new Set<string>();
+      for (const [id, delivery] of this.recent) if (delivery.pending) missing.add(id);
+      if (missing.size) {
+        for (const c of e.conversations) if (missing.delete(c.id) && !missing.size) break;
+        for (const id of missing) this.cancelPending(id);
+      }
+    }
     return false;
   }
 
