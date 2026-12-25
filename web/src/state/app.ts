@@ -100,6 +100,8 @@ function historyViewport(): { rows: number; cols: number } {
 export interface SendOrigin {
   draftId?: string;
   restoreText?: string;
+  /** Original files for recovery if a held send is later refused. */
+  restoreAttachments?: readonly ComposerAttachment[];
   /** Sent from the chat view: shown as delivered at once; a refusal stays on its bubble. */
   fromChat?: boolean;
   /** Already consumed its draft and reply when the message was held. */
@@ -928,7 +930,8 @@ export class App {
     const body = attachments.some((a) => a.kind === "file") ? resolveText(d.body, attachments) : d.body;
     const images = [...(d.images ?? []), ...toImageAttachments(attachments)];
     this.attachments.clear(draftId);
-    const ok = await this.deliverNow({ ...d, body, ...(images.length ? { images } : {}) });
+    const origin = { ...d.origin, draftId, restoreAttachments: attachments };
+    const ok = await this.deliverNow({ ...d, origin, body, ...(images.length ? { images } : {}) });
     // Failed: the typed text came back through failSend; the attachments come back here.
     if (!ok) this.attachments.restore(draftId, attachments);
     return ok;
@@ -996,8 +999,9 @@ export class App {
     const store = this.transcripts.get(convId);
     const startedAt = Date.now();
     const chat = this.viewOf(convId) === "chat";
-    // His next send in the chat clears the bubbles of earlier refused ones.
-    if (chat) this.clearFailedSends(convId);
+    // Held sends already cleared older failures on submit. Draining the
+    // backlog must not hide a refusal that arrived after that tap.
+    if (chat && !send.fromHeld) this.clearFailedSends(convId);
     const summary = this.sidebar.conversations.value.get(convId);
     store.dispatch({ type: "local_send", text, startedAt, ...(summary?.model ? { model: summary.model } : {}), ...(images ? { images } : {}), ...(reply ? { replyTo: reply } : {}) });
     if (!send.fromHeld) this.drafts.clear(convId);
@@ -1026,7 +1030,7 @@ export class App {
     const optimistic = { id: queueId, convId, text, timing, source: "daemon" as const, createdAt: Date.now(), ...(images?.length ? { images } : {}), ...(reply ? { replyTo: reply.id } : {}) };
     if (reply) this.queuedReplies.set(queueId, reply);
     // A new send from the chat clears the bubbles of earlier refused ones.
-    if (send.fromChat) this.clearFailedSends(convId);
+    if (send.fromChat && !send.fromHeld) this.clearFailedSends(convId);
     this.sidebar.addOptimisticQueue(optimistic);
     if (!send.fromHeld) this.drafts.clear(convId);
     this.haptic("light");
@@ -1200,7 +1204,15 @@ export class App {
         const next = held.find((send) => !this.signedOutProvider(send.convId));
         if (!next) break;
         this.heldSends.value = held.filter((send) => send !== next);
-        await this.deliverNow({ convId: next.convId, body: next.text, ...(next.images ? { images: next.images } : {}), origin: { ...next.origin, fromHeld: true }, reply: next.replyTo });
+        const ok = await this.deliverNow({
+          convId: next.convId, body: next.text, images: next.images,
+          origin: { ...next.origin, fromHeld: true }, reply: next.replyTo,
+        });
+        // deliver() returned when this was held. Recover the original files
+        // here, without reading or consuming a newer draft on reconnect.
+        if (!ok && next.origin.restoreAttachments) {
+          this.attachments.restore(next.origin.draftId ?? next.convId, next.origin.restoreAttachments);
+        }
       }
     } finally {
       this.flushing = false;

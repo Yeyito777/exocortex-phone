@@ -430,3 +430,56 @@ for (const applyImmediately of [false, true]) {
     expect(sent(daemon, "send_message")).toHaveLength(1);
   });
 }
+
+for (const streaming of [false, true]) {
+  const type = streaming ? "queue_message" : "send_message";
+
+  test(`a refused offline ${type} recovers its files in the original chat after switching`, async () => {
+    const { app, bridge, daemon } = await ready({ conversations: [
+      summary("c1", { ownerChat: true, streaming }), summary("c2", { ownerChat: true }),
+    ] });
+    await inChat(app);
+    bridge.dropSSH();
+    await until(() => app.client.status.peek() === "offline");
+    const photo = { kind: "image" as const, id: "picture", mediaType: "image/png" as const, name: "plot.png", sizeBytes: 3, base64: "AQID" };
+    const file = { kind: "file" as const, id: "doc", text: "sample", sizeBytes: 6, truncated: false, name: "note.txt" };
+    const newer = { ...file, id: "another", name: "later.txt" };
+    app.attachments.set("c1", [photo, file]);
+    expect(await app.submit("first")).toBe(true);
+    expect(app.attachments.get("c1")).toHaveLength(0);
+    app.attachments.add("c1", [newer]);
+    app.openConversation("c2");
+    bridge.emit({ type: "memory.warning" });
+    await app.flush();
+    daemon.on(type, (cmd, d) => d.reply(cmd, { type: "error", message: "refused" }));
+    bridge.setSSH({ state: "connected" });
+    await until(() => !!app.failedSends.peek().length);
+    await app.flush();
+    expect(sent(daemon, type)).toHaveLength(1);
+    expect(app.drafts.get("c1")).toBe("first");
+    expect(app.attachments.get("c2")).toEqual([]);
+    expect(app.attachments.get("c1")).toEqual([photo, file, newer]);
+    expect(JSON.parse(bridge.storage.get("attachments/c1")!).items).toEqual([photo, file, newer]);
+  });
+
+  test(`automatic ${type} delivery preserves an earlier refusal until the next explicit send`, async () => {
+    const { app, bridge, daemon } = await ready({ conversations: [summary("c1", { ownerChat: true, streaming })] });
+    await inChat(app);
+    bridge.dropSSH();
+    await until(() => app.client.status.peek() === "offline");
+    expect(await app.submit("first")).toBe(true);
+    expect(await app.submit("second")).toBe(true);
+    app.drafts.set("c1", "third");
+    daemon.on(type, (cmd, d) => d.reply(cmd, sent(d, type).length === 1 ? { type: "error", message: "refused" } : { type: "ack" }));
+    bridge.setSSH({ state: "connected" });
+    await until(() => sent(daemon, type).length === 2);
+    await app.flush();
+    expect(app.drafts.get("c1")).toBe("third");
+    expect(sent(daemon, type).map((c) => c.text)).toEqual(["first", "second"]);
+    expect(app.failedSends.peek().map((f) => f.text)).toEqual(["first"]);
+    expect(JSON.parse(bridge.storage.get("chat/failedSends")!)).toMatchObject([{ text: "first" }]);
+    daemon.on("queue_message", (cmd, d) => d.reply(cmd, { type: "ack" }));
+    expect(await app.submit("third")).toBe(true);
+    expect(app.failedSends.peek()).toEqual([]);
+  });
+}
