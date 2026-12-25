@@ -1,10 +1,16 @@
 /** Which segments get fetched and how the stream drives a media source. Real decoding is checked in the simulator (docs/VIDEO.md). */
-import { describe, expect, test } from "bun:test";
+import { afterAll, describe, expect, spyOn, test } from "bun:test";
 import { LOOKAHEAD_SECONDS, VIDEO_TEXT, VideoStream, gapJump, nextSegment, segmentTimes, type MediaSourceLike, type PlaylistAnswer, type SourceBufferLike, type StreamDeps, type StreamStatus, type VideoLike } from "../src/state/video-stream";
 import { parseHttpBytes } from "../src/state/ops/update-server";
 
-URL.createObjectURL = () => "blob:fake";
-URL.revokeObjectURL = () => {};
+// The fake media source is not a Blob. Restore the real URL methods for
+// later suites that exercise thumbnail allocation and revocation.
+const create = spyOn(URL, "createObjectURL").mockReturnValue("blob:fake");
+const revoke = spyOn(URL, "revokeObjectURL").mockImplementation(() => {});
+afterAll(() => {
+  create.mockRestore();
+  revoke.mockRestore();
+});
 
 describe("nextSegment", () => {
   const times = segmentTimes([4000, 4000, 4000, 4000, 4000]);
