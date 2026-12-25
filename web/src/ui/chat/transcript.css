@@ -21,6 +21,9 @@
   padding: 12px var(--transcript-pad-x) 14px;
   min-height: 100%;
 }
+/* Window corrections read padding, margin and spacer height back in the same
+   layout pass. Even the global 1ms reduced-motion transition delays them. */
+.vrows, .vspacer { transition-property: none; }
 .vrows { display: flex; flex-direction: column; gap: 14px; min-width: 0; }
 .vspacer { flex: none; }
 .history-edge { min-height: 28px; display: flex; align-items: center; justify-content: center; }
