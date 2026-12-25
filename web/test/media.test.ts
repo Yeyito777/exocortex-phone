@@ -629,3 +629,16 @@ describe("turns", () => {
     expect(app.transcripts.peek("c1")!.current.pending).toBeNull();
   });
 });
+
+test("an immediate hot update waits until recording ends", async () => {
+  const { app, bridge } = await ready();
+  await app.voice.start("c1");
+  expect(app.voice.phaseFor("c1")).toBe("recording");
+  bridge.emit({ type: "updates.staged", version: "v2", applyImmediately: true });
+  await until(() => app.updates.staged.value?.version === "v2");
+  expect(app.updates.busy.value).toBeNull();
+  expect(app.updates.chipVisible.value).toBe(true);
+  await app.voice.cancel("c1");
+  app.updates.maybeApply();
+  await until(() => bridge.calls.some((c) => c.method === "updates.apply"));
+});

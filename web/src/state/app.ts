@@ -201,7 +201,7 @@ export class App {
     this.turns = new TurnOps(this);
     this.updates = new UpdatesStore(bridge, {
       isIdle: () => this.isIdle(),
-      isSafe: () => !this.ui.touching.value && !this.ui.sheetOpen.value && Date.now() - this.lastTypedAt > 2500,
+      isSafe: () => this.safeToReload() && Date.now() - this.lastTypedAt > 2500,
       flush: () => this.flush(),
     });
     this.ops = new Ops(this);
@@ -537,9 +537,15 @@ export class App {
     } catch { /* the next change retries */ }
   }
 
-  isIdle(): boolean {
-    if (this.ui.touching.value || this.ui.paging.value || this.ui.sheetOpen.value || this.ui.composerFocused.value) return false;
+  /** Even an immediate update must wait for work that cannot survive a reload. */
+  private safeToReload(): boolean {
+    if (this.ui.touching.value || this.ui.paging.value || this.ui.sheetOpen.value) return false;
     if (this.voice.busy || this.voice.jobs.peek().size || this.turns.rewinding.peek()) return false;
+    return !this.heldSends.peek().length && !this.flushing && !this.composer.submitting.peek().size;
+  }
+
+  isIdle(): boolean {
+    if (!this.safeToReload() || this.ui.composerFocused.value) return false;
     const draftId = this.currentDraftId();
     if (this.drafts.get(draftId).trim()) return false;
     return Date.now() - this.lastTypedAt > 3000;

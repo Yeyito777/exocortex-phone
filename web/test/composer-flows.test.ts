@@ -382,3 +382,26 @@ test("a chat waiting for sign-in does not block delivery in a different signed-i
   expect(sent(daemon, "send_message")[1]).toMatchObject({ convId: "c1", text: "first" });
   expect(app.heldSends.value).toHaveLength(0);
 });
+
+for (const applyImmediately of [false, true]) {
+  test(`auto-update waits for a held send to settle (applyImmediately=${applyImmediately})`, async () => {
+    const { app, bridge, daemon } = await ready({ conversations: [summary("c1", { ownerChat: true })] });
+    await inChat(app);
+    app.daemon.authByProvider.value = { anthropic: false };
+    expect(await app.submit("waiting")).toBe(true);
+    bridge.emit({ type: "updates.staged", version: "v2", applyImmediately });
+    await until(() => app.updates.staged.value?.version === "v2");
+    expect(app.updates.busy.value).toBeNull();
+    expect(app.updates.chipVisible.value).toBe(true);
+    app.daemon.authByProvider.value = { anthropic: true };
+    await until(() => sent(daemon, "send_message").length === 1);
+    app.updates.maybeApply();
+    expect(app.updates.busy.value).toBeNull();
+    expect(app.updates.chipVisible.value).toBe(true);
+    daemon.reply(daemon.received.find((c) => c.type === "send_message")!, { type: "ack" });
+    await until(() => {
+      app.updates.maybeApply();
+      return bridge.calls.some((c) => c.method === "updates.apply");
+    });
+  });
+}
