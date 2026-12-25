@@ -501,3 +501,50 @@ test("new chat send cannot overtake a reconnect backlog while the first ack wait
   await until(() => sent(daemon, "queue_message").length === 2);
   expect(sent(daemon, "queue_message").map((c) => c.text)).toEqual(["second", "third"]);
 });
+
+test("a direct Chat refusal after switching views leaves the newer draft intact", async () => {
+  const { app, bridge, daemon } = await ready({ conversations: [summary("c1", { ownerChat: true })] });
+  await inChat(app);
+  bridge.dropSSH();
+  await until(() => app.client.status.peek() === "offline");
+  expect(await app.submit("held")).toBe(true);
+  app.drafts.set("c1", "newer");
+  app.setView("messages");
+  daemon.on("send_message", (cmd, d) => d.reply(cmd, { type: "error", message: "refused" }));
+  bridge.setSSH({ state: "connected" });
+  await until(() => !!app.failedSends.peek().length || app.drafts.get("c1") !== "newer");
+  app.setView("chat");
+  expect(app.drafts.get("c1")).toBe("newer");
+  expect(app.failedSends.peek()).toMatchObject([{ text: "held", restored: false }]);
+});
+
+for (const changeProvider of [false, true]) {
+  test(`Chat backlog keeps its timing and refusal behavior in Messages (changeProvider=${changeProvider})`, async () => {
+    const chat = summary("c1", { ownerChat: true, streaming: true });
+    const { app, bridge, daemon } = await ready({ conversations: [chat] });
+    await inChat(app);
+    bridge.dropSSH();
+    await until(() => app.client.status.peek() === "offline");
+    expect(await app.submit("A")).toBe(true);
+    expect(await app.submit("B")).toBe(true);
+    daemon.on("queue_message", (cmd, d) => {
+      if (cmd.type !== "queue_message" || cmd.text === "A") return;
+      d.reply(cmd, cmd.text === "C" ? { type: "error", message: "refused" } : { type: "ack" });
+    });
+    bridge.setSSH({ state: "connected" });
+    await until(() => sent(daemon, "queue_message").length === 1);
+    expect(await app.submit("C")).toBe(true);
+    app.drafts.set("c1", "newer");
+    app.setView("messages");
+    if (changeProvider) daemon.push({ type: "conversation_updated", summary: { ...chat, provider: "openai", model: "gpt-6-sol" } });
+    daemon.reply(daemon.received.find((c) => c.type === "queue_message")!, { type: "ack" });
+    await until(() => !!app.failedSends.peek().length || app.drafts.get("c1") !== "newer");
+    app.setView("chat");
+    const timing = changeProvider ? "steer" : "next-turn";
+    expect(sent(daemon, "queue_message").map((c) => [c.text, c.timing])).toEqual([
+      ["A", "next-turn"], ["B", timing], ["C", timing],
+    ]);
+    expect(app.drafts.get("c1")).toBe("newer");
+    expect(app.failedSends.peek()).toMatchObject([{ text: "C", restored: false }]);
+  });
+}

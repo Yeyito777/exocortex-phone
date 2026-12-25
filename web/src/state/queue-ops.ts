@@ -58,10 +58,10 @@ export class QueueOps {
     return !conversation || inlineLongSleepStartedAt(conversation) === null;
   }
 
-  timingFor(convId: string, selected?: QueueTiming): QueueTiming {
+  timingFor(convId: string, selected?: QueueTiming, fromChat = false): QueueTiming {
     // Recheck the provider in case it changed while the sheet was open.
     if (selected && selected !== "steer") return selected;
-    if (!selected && this.asksTiming(convId)) return "message-end";
+    if (!selected && !fromChat && this.asksTiming(convId)) return "message-end";
     return queueTimingOptions(this.app.generation.forConversation(convId).provider)[0];
   }
 

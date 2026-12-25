@@ -942,7 +942,9 @@ export class App {
     const reply = idle || !convId ? undefined : held ?? (origin.fromHeld ? undefined : this.takeReply(convId));
     // The chat with the link down: his bubble shows `sending…` with no Working row, and goes once it's back (F9);
     // to a model not signed in, `waiting for sign-in`, and goes from there once it can (F19).
-    if (!idle && convId && this.viewOf(convId) === "chat") {
+    if (!idle && convId && (origin.fromChat ?? this.viewOf(convId) === "chat")) {
+      // A held Chat send keeps its timing and refusal behavior across view changes.
+      origin = { ...origin, fromChat: true };
       if (this.client.status.peek() !== "ready") return Promise.resolve(this.holdSend(convId, body, images, origin, "link", reply));
       const provider = this.signedOutProvider(convId);
       if (provider) {
@@ -959,8 +961,7 @@ export class App {
     if (!convId) return this.newConversation(body, this.ui.newChatFolderId.value, images, origin);
     if (this.isStreaming(convId)) {
       // The chat sends like a messaging app: no choice, the bubble shows as delivered.
-      const chat = this.viewOf(convId) === "chat";
-      return this.queueMessage(convId, body, this.queueOps.timingFor(convId, timing), images, { ...origin, ...(chat ? { fromChat: true } : {}) }, reply);
+      return this.queueMessage(convId, body, this.queueOps.timingFor(convId, timing, origin.fromChat), images, origin, reply);
     }
     return this.sendMessage(convId, body, images, origin, reply);
   }
@@ -1003,7 +1004,7 @@ export class App {
   async sendMessage(convId: string, text: string, images?: ImageAttachment[], send: SendOrigin = {}, reply?: MessageQuote): Promise<boolean> {
     const store = this.transcripts.get(convId);
     const startedAt = Date.now();
-    const chat = this.viewOf(convId) === "chat";
+    const chat = send.fromChat ?? this.viewOf(convId) === "chat";
     // Held sends already cleared older failures on submit. Draining the
     // backlog must not hide a refusal that arrived after that tap.
     if (chat && !send.fromHeld) this.clearFailedSends(convId);
