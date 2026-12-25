@@ -89,17 +89,25 @@ export class UpdatesStore {
   }
 
   /** Auto-apply policy. */
-  maybeApply(): void {
+  private canAutoApply(): boolean {
     const staged = this.staged.value;
-    if (!staged || this.busy.value) return;
-    if (this.deps.isIdle() || (staged.applyImmediately && this.deps.isSafe())) void this.apply();
+    return !!staged && (this.deps.isIdle() || (!!staged.applyImmediately && this.deps.isSafe()));
   }
 
-  async apply(): Promise<void> {
+  maybeApply(): void {
+    if (!this.busy.value && this.canAutoApply()) void this.apply(true);
+  }
+
+  async apply(automatic = false): Promise<void> {
     if (this.busy.value === "applying") return;
     this.busy.value = "applying";
     try {
       await this.deps.flush();
+      // A recording or held send can start while storage writes are in flight.
+      if (automatic && !this.canAutoApply()) {
+        this.busy.value = null;
+        return;
+      }
       await this.bridge.call("updates.apply");
     } catch (err) {
       this.error.value = String(err instanceof Error ? err.message : err);

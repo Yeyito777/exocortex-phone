@@ -405,3 +405,28 @@ for (const applyImmediately of [false, true]) {
     });
   });
 }
+
+for (const applyImmediately of [false, true]) {
+  test(`a send held during the update flush defers reload (applyImmediately=${applyImmediately})`, async () => {
+    const { app, bridge, daemon } = await ready({ conversations: [summary("c1", { ownerChat: true })] });
+    await inChat(app);
+    app.daemon.authByProvider.value = { anthropic: false };
+    const flush = app.flush.bind(app);
+    let release!: () => void;
+    app.flush = () => new Promise<void>((resolve) => { release = resolve; });
+    bridge.emit({ type: "updates.staged", version: "v2", applyImmediately });
+    await until(() => app.updates.busy.value === "applying");
+    expect(await app.submit("during flush")).toBe(true);
+    expect(app.heldSends.value).toHaveLength(1);
+    app.flush = flush;
+    release();
+    const applied = () => bridge.calls.some((call) => call.method === "updates.apply");
+    await until(() => !app.updates.busy.value || applied());
+    expect(applied()).toBe(false);
+    expect(app.updates.chipVisible.value).toBe(true);
+    daemon.on("send_message", (cmd, d) => d.reply(cmd, { type: "ack" } as Event));
+    app.daemon.authByProvider.value = { anthropic: true };
+    await until(() => { app.updates.maybeApply(); return applied(); });
+    expect(sent(daemon, "send_message")).toHaveLength(1);
+  });
+}
