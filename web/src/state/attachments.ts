@@ -227,7 +227,7 @@ export class AttachmentStore {
         if (saved?.v !== 1 || !Array.isArray(saved.items)) continue;
         const s = this.signalFor(saved.draftId ?? key.slice("attachments/".length));
         const ids = new Set(s.value.map((a) => a.id));
-        s.value = [...saved.items.filter((a) => !ids.has(a.id)), ...s.value].slice(0, MAX_ATTACHMENTS);
+        s.value = [...saved.items.filter((a) => !ids.has(a.id)), ...s.value];
       }
     });
   }
@@ -265,7 +265,7 @@ export class AttachmentStore {
 
   add(draftId: string, items: readonly ComposerAttachment[]): void {
     if (!items.length) return;
-    this.set(draftId, [...this.get(draftId), ...items].slice(0, MAX_ATTACHMENTS));
+    this.set(draftId, [...this.get(draftId), ...items.slice(0, this.remaining(draftId))]);
   }
 
   remove(draftId: string, id: string): void {
@@ -282,7 +282,9 @@ export class AttachmentStore {
   restore(draftId: string, items: readonly ComposerAttachment[]): void {
     const current = this.get(draftId);
     const ids = new Set(current.map((a) => a.id));
-    this.set(draftId, [...items.filter((a) => !ids.has(a.id)), ...current].slice(0, Math.max(MAX_ATTACHMENTS, items.length)));
+    // A recovered message may meet a full draft. Keep both through reload,
+    // and enforce the per-message limit at submit as well as import.
+    this.set(draftId, [...items.filter((a) => !ids.has(a.id)), ...current]);
   }
 
   /** Move a new-chat draft's attachments onto the conversation it became. */

@@ -7,7 +7,7 @@ import { queueTimingOptions } from "../src/state/queue-ops";
 import { PROVIDER_IDS } from "../src/daemon/protocol/messages";
 import { LONG_CHRONO_SLEEP_THRESHOLD_MS } from "../src/daemon/protocol/chrono";
 import {
-  ATTACH_ERRORS, MAX_DOCUMENT_TEXT, fileEnvelope, fromMediaFile, resolveText, splitEnvelopes, type FileItem,
+  AttachmentStore, ATTACH_ERRORS, MAX_DOCUMENT_TEXT, fileEnvelope, fromMediaFile, resolveText, splitEnvelopes, type FileItem,
 } from "../src/state/attachments";
 import type { UserMsg } from "../src/state/transcript/model";
 import { TURN_TEXT } from "../src/state/turns";
@@ -403,6 +403,29 @@ describe("queue", () => {
     expect(await app.queueOps.pullBack(app.queueOps.entry("q1")!)).toBe(true);
     expect(app.drafts.get("c1")).toBe("text q1\ndraft");
     expect(app.attachments.get("c1").map((a) => a.kind)).toEqual(["image"]);
+  });
+
+  test("pulling a queued image into a full draft keeps every attachment across reload and enforces the send limit", async () => {
+    const { app, daemon, bridge } = await ready();
+    const docs = Array.from({ length: 6 }, (_, i) =>
+      fromMediaFile({ name: `note${i}.txt`, mimeType: "text/plain", sizeBytes: 3, base64: "", text: "abc" }));
+    app.attachments.add("c1", docs);
+    daemon.push({ type: "queue_updated", messages: [entry("q1", { images: [IMG] })] });
+    await until(() => !!app.queueOps.entry("q1"));
+    daemon.on("unqueue_message", (cmd, d) => d.reply(cmd, { type: "ack" }));
+    expect(await app.queueOps.pullBack(app.queueOps.entry("q1")!)).toBe(true);
+    const names = ["Image 1", ...docs.map((d) => d.name)];
+    expect(app.attachments.get("c1").map((a) => a.name)).toEqual(names);
+    await app.persist.flush();
+    const reloaded = new AttachmentStore(bridge, app.persist);
+    await reloaded.load();
+    expect(reloaded.get("c1").map((a) => a.name)).toEqual(names);
+    daemon.on("send_message", (cmd, d) => d.reply(cmd, { type: "ack" }));
+    expect(await app.submit("send")).toBe(false);
+    expect(app.attachments.errorFor("c1").value).toBe(ATTACH_ERRORS.tooMany);
+    expect(daemon.types()).not.toContain("send_message");
+    app.attachments.remove("c1", docs[0]!.id);
+    expect(await app.submit("send")).toBe(true);
   });
 
   test("queue_message settles on queue_updated even without an ack; failure restores the draft", async () => {

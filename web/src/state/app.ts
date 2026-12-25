@@ -19,7 +19,7 @@ import type {
   QueueTiming,
   ToolOutputsLoadedEvent,
 } from "../daemon/types";
-import { AttachmentStore, ATTACH_ERRORS, MAX_MESSAGE_BYTES, resolveText, submissionBytes, toImageAttachments, type ComposerAttachment } from "./attachments";
+import { AttachmentStore, ATTACH_ERRORS, MAX_ATTACHMENTS, MAX_MESSAGE_BYTES, resolveText, submissionBytes, toImageAttachments, type ComposerAttachment } from "./attachments";
 import { DaemonInfoStore, type DaemonInfoSnapshot } from "./daemon-info";
 import { DraftStore, newDraftId } from "./drafts";
 import { ImageStore } from "./images";
@@ -893,6 +893,10 @@ export class App {
       return false;
     }
     const attachments = this.attachments.get(draftId);
+    if (attachments.length + (d.images?.length ?? 0) > MAX_ATTACHMENTS) {
+      this.attachments.errorFor(draftId).value = ATTACH_ERRORS.tooMany;
+      return false;
+    }
     if (!attachments.length) return this.deliverNow(d);
     if (this.attachments.importingFor(draftId).peek() > 0) return false;
     if (submissionBytes(d.body, attachments) > MAX_MESSAGE_BYTES) {
