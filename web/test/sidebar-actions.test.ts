@@ -192,6 +192,52 @@ describe("folders", () => {
 });
 
 describe("sidebar-wide", () => {
+  test("direct deletion clears the saved chat and its queue shadow before offline relaunch", async () => {
+    const { app, daemon, bridge } = await ready();
+    daemon.on("load_conversation", () => {});
+    app.openConversation("a");
+    await app.flush();
+    expect(JSON.parse(bridge.storage.get("ui")!).openConvId).toBe("a");
+    for (const convId of ["a", "b"]) {
+      app.sidebar.addOptimisticQueue({ id: `q-${convId}`, convId, text: "draft", timing: "message-end", source: "daemon", createdAt: 1 });
+    }
+    daemon.push({ type: "conversation_deleted", convId: "a" });
+    await until(() => !app.ui.openConvId.peek());
+    await app.persist.flush();
+    const restored = new App(bridge);
+    try {
+      await restored.hydrate();
+      expect(restored.ui.openConvId.peek()).toBeNull();
+      expect(app.sidebar.queue.peek().map((q) => q.id)).toEqual(["q-b"]);
+    } finally {
+      restored.dispose();
+    }
+  });
+
+  test("a deleted and restored item does not silently rejoin a bulk selection", async () => {
+    const { app, daemon } = await ready();
+    app.sidebarActions.startSelection("c:a");
+    app.sidebarActions.toggleSelected("c:b");
+    app.sidebarActions.toggleSelected("f:f");
+    daemon.push({ type: "sidebar_state_patched", removedConversationIds: ["a"], removedFolderIds: ["f"] });
+    await until(() => !app.sidebar.folders.peek().has("f"));
+    daemon.push({ type: "conversations_list", conversations: [summary("a"), summary("b")], folders: [folder("f")] });
+    await until(() => app.sidebar.folders.peek().has("f"));
+    expect([...app.sidebarActions.selection.peek()!]).toEqual(["c:b"]);
+  });
+
+  test("search and a refused optimistic delete preserve bulk selection", async () => {
+    const { app } = await ready();
+    app.sidebarActions.startSelection("c:a");
+    app.sidebar.search.value = "chat b";
+    const result = app.sidebarActions.deleteConversations(["a"]);
+    expect(app.sidebar.conversations.peek().has("a")).toBe(false);
+    expect(app.sidebarActions.selection.peek()?.has("c:a")).toBe(true);
+    expect(await result).toBe(false);
+    app.sidebar.search.value = "";
+    expect(app.sidebarActions.selection.peek()?.has("c:a")).toBe(true);
+  });
+
   test("the open conversation disappearing from the daemon deselects it (PAR-080)", async () => {
     const { app, daemon } = await ready();
     daemon.on("load_conversation", () => {});

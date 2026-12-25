@@ -629,7 +629,11 @@ export class App {
       case "conversation_deleted":
         this.sidebar.apply(e);
         this.transcripts.forget(e.convId);
-        if (this.ui.openConvId.value === e.convId) this.ui.openConvId.value = null;
+        this.sidebar.removeQueuedFor(e.convId);
+        if (this.ui.openConvId.peek() === e.convId) {
+          this.ui.openConvId.value = null;
+          this.ui.save();
+        }
         break;
       case "queue_notice": {
         // PAR-263 / PAR-129: a "✗ …" notice row in the conversation it concerns (TUI wording),

@@ -115,6 +115,17 @@ export class SidebarActions {
         if (!wasThere && !firstLoad) return;
         queueMicrotask(() => this.forgetOpen(open));
       }),
+      // Remote deletes also leave bulk selection. A filtered, partially
+      // loaded or optimistically hidden row is still selected until confirmed.
+      effect(() => {
+        const selected = this.selection.value;
+        const sb = this.app.sidebar;
+        if (!selected?.size || !sb.loaded.value) return;
+        const conversations = sb.authConversations.value;
+        const folders = sb.authFolders.value;
+        this.leaveSelection([...selected].filter((key) =>
+          !(key.startsWith("c:") ? conversations : folders).has(key.slice(2))));
+      }),
       // Record unread-at-open for the reading position (the daemon clears unread on open).
       effect(() => {
         const open = this.app.ui.openConvId.value;
