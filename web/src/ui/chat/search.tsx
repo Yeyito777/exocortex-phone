@@ -139,13 +139,15 @@ export async function loadAllHistory(app: App, store: TranscriptStore, maxPages 
   for (let i = 0; i < maxPages; i++) {
     const w = store.current.window;
     if (!w.hasOlder || (w.startIndex <= 0 && w.startBlockIndex <= 0)) return;
-    const start = w.startIndex;
     app.loadOlder(store.convId);
     if (!store.loadingOlder.peek()) return;
     await new Promise<void>((resolve) => {
       const off = store.loadingOlder.subscribe((l) => { if (!l) { queueMicrotask(() => off()); resolve(); } });
     });
-    if (store.olderError.peek() || store.current.window.startIndex === start) return;
+    // A long reply can span pages within one entry. Both coordinates
+    // must stand still for a page to have made no progress.
+    const next = store.current.window;
+    if (store.olderError.peek() || (next.startIndex === w.startIndex && next.startBlockIndex === w.startBlockIndex)) return;
   }
 }
 

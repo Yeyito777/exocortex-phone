@@ -4,6 +4,7 @@ import { FakeBridge } from "../src/bridge/fake";
 import type { ConversationLoadedEvent, DisplayEntry, LoadConversationCommand } from "../src/daemon/types";
 import { App } from "../src/state/app";
 import { TranscriptStore } from "../src/state/transcripts";
+import { loadAllHistory, searchMessages } from "../src/ui/chat/search";
 import { FakeDaemon, summary } from "./fake-daemon";
 import { until } from "./helpers";
 
@@ -167,4 +168,51 @@ test("a load error clears the transient view and allows a normal retry", async (
   daemon.reply(loads()[1]!, page([fresh]));
   await until(() => store.current.loaded);
   expect(store.current.messages).toHaveLength(1);
+});
+
+test("Load all & search keeps paging through a split reply to reach earlier matches", async () => {
+  const { app, daemon } = await setup();
+  const ai = (text: string): DisplayEntry => ({ type: "ai", blocks: [{ type: "text", text }], metadata: null });
+  daemon.on("load_conversation", (cmd, d) => d.reply(cmd, page([ai("end")], {
+    historyStartIndex: 1, historyStartBlockIndex: 2, hasOlderHistory: true, historyTotalEntries: 2,
+  })));
+  const cursors: number[] = [];
+  daemon.on("load_conversation_history", (cmd, d) => {
+    if (cmd.type !== "load_conversation_history") return;
+    const block = cmd.beforeBlockIndex!;
+    cursors.push(block);
+    d.reply(cmd, {
+      type: "conversation_history_loaded", convId: "a", historyTotalEntries: 2,
+      entries: block === 2 ? [ai("middle")] : [{ type: "user", text: "needle" }, ai("start")],
+      historyStartIndex: block === 2 ? 1 : 0, historyStartBlockIndex: block === 2 ? 1 : 0,
+      historyStartUserIndex: block === 2 ? 1 : 0, historyEndIndex: 1, historyEndBlockIndex: block,
+      hasOlderHistory: block === 2,
+    });
+  });
+  app.start();
+  app.openConversation("a");
+  const store = app.transcripts.get("a");
+  await until(() => store.current.loaded);
+  await loadAllHistory(app, store);
+  expect(searchMessages(store.current.messages, "needle", { tools: new Map(), styles: [] })).toHaveLength(1);
+  expect(cursors).toEqual([2, 1]);
+  expect(store.current.window.hasOlder).toBe(false);
+});
+
+test("Load all & search stops on an ignored page with no cursor progress", async () => {
+  const { app, daemon } = await setup();
+  daemon.on("load_conversation", (cmd, d) => d.reply(cmd, page([fresh], {
+    historyStartIndex: 1, hasOlderHistory: true, historyTotalEntries: 2,
+  })));
+  daemon.on("load_conversation_history", (cmd, d) => d.reply(cmd, {
+    type: "conversation_history_loaded", convId: "a", entries: [], historyTotalEntries: 2,
+    historyStartIndex: 0, historyStartUserIndex: 0, historyEndIndex: 0, hasOlderHistory: false,
+  }));
+  app.start();
+  app.openConversation("a");
+  const store = app.transcripts.get("a");
+  await until(() => store.current.loaded);
+  await loadAllHistory(app, store, 3);
+  expect(daemon.types().filter((type) => type === "load_conversation_history")).toHaveLength(1);
+  expect(store.current.window.hasOlder).toBe(true);
 });
