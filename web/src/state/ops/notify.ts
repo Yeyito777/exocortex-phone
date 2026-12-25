@@ -154,7 +154,7 @@ export class CompletionNotifier {
   /** Posted this session (for diagnostics). */
   readonly posted = signal(0);
   private readonly recent = new Map<string, number>();
-  private pendingTap: { convId: string; until: number } | null = null;
+  private pendingTap: { convId: string; until: number; navigation: number } | null = null;
   private readonly disposers: (() => void)[] = [];
   private backgroundActive = false;
   private badge = -1;
@@ -195,10 +195,14 @@ export class CompletionNotifier {
         const convs = app.sidebar.conversations.value;
         const p = this.pendingTap;
         if (!p) return;
-        if (Date.now() > p.until) { this.pendingTap = null; return; }
+        if (app.ui.navigationRevision !== p.navigation || Date.now() > p.until) { this.pendingTap = null; return; }
         if (convs.has(p.convId)) {
           this.pendingTap = null;
-          queueMicrotask(() => app.openConversation(p.convId));
+          queueMicrotask(() => {
+            if (app.ui.navigationRevision === p.navigation && app.sidebar.conversations.peek().has(p.convId)) {
+              app.openConversation(p.convId);
+            }
+          });
         }
       }),
       // Badge: his unread messages over unmuted conversations (each unread one at least 1).
@@ -391,7 +395,7 @@ export class CompletionNotifier {
       this.app.openConversation(convId);
       return;
     }
-    this.pendingTap = { convId, until: Date.now() + TAP_PENDING_MS };
+    this.pendingTap = { convId, until: Date.now() + TAP_PENDING_MS, navigation: ++this.app.ui.navigationRevision };
   }
 
   // ── badge / background ────────────────────────────────────────────

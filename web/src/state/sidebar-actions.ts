@@ -446,7 +446,9 @@ export class SidebarActions {
   /** exocortex://conversation/<id>: refresh if unknown, then open, else explain (PAR-011). */
   async openDeepLink(convId: string): Promise<void> {
     if (!this.app.sidebar.conversations.peek().has(convId) && this.app.sidebar.loaded.peek()) {
+      const navigation = ++this.app.ui.navigationRevision;
       await this.refresh().catch(() => {});
+      if (this.app.ui.navigationRevision !== navigation) return;
       if (!this.app.sidebar.conversations.peek().has(convId)) {
         this.app.ui.toast("This conversation is not available on the connected daemon.", "warning");
         return;
@@ -483,8 +485,8 @@ export class SidebarActions {
     const start = cur ? order.indexOf(cur) : -1;
     for (let n = 1; n <= order.length; n++) {
       const id = order[(start + n + order.length) % order.length]!;
-      const k = act.get(id)?.kind;
-      if (id !== cur && (k === "unread" || k === "streaming")) return id;
+      const row = act.get(id);
+      if (id !== cur && row && (row.messages > 0 || row.kind === "streaming")) return id;
     }
     return null;
   }

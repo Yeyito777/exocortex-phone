@@ -732,6 +732,7 @@ export class App {
 
   setPage(page: Page): void {
     if (this.ui.page.value === page) return;
+    this.ui.navigationRevision++;
     this.ui.page.value = page;
     this.ui.save();
     if (page === "chat") {
@@ -742,6 +743,7 @@ export class App {
 
   /** Open a conversation (or `null` for a new chat in `folderId`) and show the chat page. */
   openConversation(convId: string | null, opts: { folderId?: string | null; page?: boolean } = {}): void {
+    this.ui.navigationRevision++;
     const prev = this.ui.openConvId.value;
     batch(() => {
       if (convId === null) {

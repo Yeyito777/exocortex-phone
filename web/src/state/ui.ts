@@ -29,6 +29,8 @@ export interface Toast {
 }
 
 export class UiStore {
+  /** A deferred link or notification can open only until the next navigation. */
+  navigationRevision = 0;
   readonly page = signal<Page>("sidebar");
   readonly openConvId = signal<string | null>(null);
   readonly newChatFolderId = signal<string | null>(null);

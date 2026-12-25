@@ -261,6 +261,38 @@ describe("sidebar-wide", () => {
     await until(() => app!.ui.openConvId.value === null);
   });
 
+  test("a slow deep link cannot override a later sidebar selection", async () => {
+    const { app, daemon } = await ready();
+    daemon.on("list_conversations", () => {});
+    const pending = app.sidebarActions.openDeepLink("later");
+    await until(() => daemon.types().includes("list_conversations"));
+    app.openConversation("b");
+    daemon.reply(daemon.received.find((c) => c.type === "list_conversations")!, {
+      type: "conversations_list", conversations: [summary("b"), summary("later")], folders: [],
+    });
+    await pending;
+    expect(app.ui.openConvId.peek()).toBe("b");
+  });
+
+  test("a pending notification cannot take over a draft opened while its row was missing", async () => {
+    const { app, daemon } = await ready();
+    app.ops.routeTap({ convId: "later" });
+    app.openConversation(null, { folderId: "f" });
+    daemon.push({ type: "conversation_updated", summary: summary("later") });
+    await until(() => app.sidebar.conversations.peek().has("later"));
+    expect(app.ui.openConvId.peek()).toBeNull();
+    expect(app.ui.newChatFolderId.peek()).toBe("f");
+  });
+
+  test("a newer notification wins even if the earlier tap has already queued its open", async () => {
+    const { app } = await ready();
+    app.ops.routeTap({ convId: "later" });
+    app.handleEvent({ type: "conversation_updated", summary: summary("later") });
+    app.ops.routeTap({ convId: "b" });
+    await Promise.resolve();
+    expect(app.ui.openConvId.peek()).toBe("b");
+  });
+
   test("deep link to an unknown id refreshes first, then explains (PAR-011)", async () => {
     const { app, daemon } = await ready();
     app.openURL("exocortex://conversation/nope");
@@ -291,6 +323,15 @@ describe("sidebar-wide", () => {
     await until(() => app.sidebar.conversations.value.get("b")!.sortOrder === -1);
     expect(order()).toEqual(["c:p", "c:b", "c:a", "f:f"]);
     await app.client.stop?.();
+  });
+
+  test("Next unread reaches a chat with a red count even when a wait takes priority over the dot", async () => {
+    const { app } = await ready([
+      summary("muted", { unread: true, notificationsMuted: true, sortOrder: 1 }),
+      summary("waiting", { unread: true, unreadCount: 2, streaming: true, providerWaiting: true, sortOrder: 2 }),
+    ], []);
+    expect(app.sidebar.totals.peek().messages).toBe(2);
+    expect(app.sidebarActions.nextAttention()).toBe("waiting");
   });
 
   test("next attention wraps around in sidebar order (PAR-084)", async () => {
