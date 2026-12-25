@@ -63,6 +63,30 @@ describe("verified mutations", () => {
     expect(lastToast(app)).toBe("Could not move “chat a”; the sidebar was restored.");
   });
 
+  test("offline folder counts match saved rows during an unconfirmed move", async () => {
+    const { app, daemon, bridge } = await ready([
+      summary("a", { folderId: "source", unread: true, unreadCount: 4 }),
+    ], [folder("source"), folder("target")]);
+    app.sidebar.toggleFolder("source", true);
+    daemon.on("ping", () => {}); // hold the barrier until after the snapshot
+    const move = app.sidebarActions.moveItems(["c:a"], "target");
+    await until(() => daemon.types().includes("move_sidebar_items"));
+    expect(app.sidebar.folderActivity.peek().get("target")?.unreadMessages).toBe(4);
+    await app.flush();
+    daemon.reply(daemon.received.find((c) => c.type === "move_sidebar_items")!, { type: "pong" });
+    expect(await move).toBe(false);
+
+    const restored = new App(bridge);
+    try {
+      await restored.hydrate();
+      expect(restored.sidebar.conversations.peek().get("a")?.folderId).toBe("source");
+      expect(restored.sidebar.folderActivity.peek().get("source")).toMatchObject({ count: 1, unreadMessages: 4 });
+      expect(restored.sidebar.folderActivity.peek().get("target")).toMatchObject({ count: 0, unreadMessages: 0 });
+    } finally {
+      restored.dispose();
+    }
+  });
+
   test("an accepted move keeps its place across unrelated lists until the echo", async () => {
     const { app, daemon } = await ready();
     let reqId = "";

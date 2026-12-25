@@ -300,6 +300,14 @@ describe("SidebarStore", () => {
     expect(s.conversations.value.has("new")).toBe(false);
   });
 
+  test("a pending new chat cannot inflate the offline folder count", () => {
+    const s = new SidebarStore();
+    s.replaceAll([summary("existing", { folderId: "f", unread: true })], [folder("f")]);
+    s.addOptimistic(summary("new", { folderId: "f", streaming: true }));
+    expect(s.folderActivity.peek().get("f")?.count).toBe(2);
+    expect(new Map(s.cacheSnapshot().folderActivity).get("f")).toMatchObject({ count: 1, unreadMessages: 1 });
+  });
+
   test("pending edits are projected over fresh authoritative data and kept out of the cache", () => {
     const s = new SidebarStore();
     s.replaceAll([summary("a"), summary("b")], []);

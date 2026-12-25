@@ -52,6 +52,18 @@ function compareItems(a: SidebarItem, b: SidebarItem): number {
   return a.id < b.id ? -1 : a.id > b.id ? 1 : 0;
 }
 
+function mutedFolderIds(folders: ReadonlyMap<string, FolderSummary>): Set<string> {
+  const out = new Set<string>();
+  const isMuted = (id: string | null, depth = 0): boolean => {
+    if (!id || depth > 64) return false;
+    const f = folders.get(id);
+    if (!f) return false;
+    return !!f.muted || isMuted(f.parentId, depth + 1);
+  };
+  for (const id of folders.keys()) if (isMuted(id)) out.add(id);
+  return out;
+}
+
 /** Search hits are capped (the list is virtualised, but sorting thousands per keystroke is wasted work). */
 const SEARCH_LIMIT = 500;
 
@@ -158,18 +170,7 @@ export class SidebarStore {
       return byParent;
     });
 
-    this.mutedFolders = computed(() => {
-      const folders = this.folders.value;
-      const out = new Set<string>();
-      const isMuted = (id: string | null, depth = 0): boolean => {
-        if (!id || depth > 64) return false;
-        const f = folders.get(id);
-        if (!f) return false;
-        return !!f.muted || isMuted(f.parentId, depth + 1);
-      };
-      for (const id of folders.keys()) if (isMuted(id)) out.add(id);
-      return out;
-    });
+    this.mutedFolders = computed(() => mutedFolderIds(this.folders.value));
 
     const activity = computed(() => this.index.read(
       this.conversations.value, this.folders.value, this.mutedFolders.value,
@@ -549,14 +550,25 @@ export class SidebarStore {
    * whole list is kept apart (daemon/sidebar-cache.ts) and loaded after paint.
    */
   cacheSnapshot(keep: readonly (string | null)[] = []): { conversations: ConversationSummary[]; folders: FolderSummary[]; folderActivity: [string, FolderActivity][] } {
+    const folders = this.authFolders.peek();
+    let saved = this.authConversations.peek();
+    if (this.optimisticConvs.size) {
+      const confirmed = new Map(saved);
+      for (const id of this.optimisticConvs) confirmed.delete(id);
+      saved = confirmed;
+    }
     const conversations: ConversationSummary[] = [];
-    for (const c of this.authConversations.peek().values()) {
-      if (this.optimisticConvs.has(c.id)) continue;
+    for (const c of saved.values()) {
       if (this.inFirstPaint(c) || keep.includes(c.id)) conversations.push(c);
     }
+    // The displayed aggregates include pending moves, deletions and new
+    // chats. Only rebuild when the maps differ from what we're persisting.
+    const totals = saved === this.conversations.peek() && folders === this.folders.peek()
+      ? this.folderActivity.peek()
+      : new ActivityIndex().read(saved, folders, mutedFolderIds(folders), new Map(), null).folders;
     const folderActivity: [string, FolderActivity][] = [];
-    for (const [id, a] of this.folderActivity.peek()) if (a.count) folderActivity.push([id, { ...a, streaming: 0, warning: false, agents: 0, commands: 0, chrono: 0 }]);
-    return { conversations, folders: [...this.authFolders.peek().values()], folderActivity };
+    for (const [id, a] of totals) if (a.count) folderActivity.push([id, { ...a, streaming: 0, warning: false, agents: 0, commands: 0, chrono: 0 }]);
+    return { conversations, folders: [...folders.values()], folderActivity };
   }
 }
 
