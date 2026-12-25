@@ -287,12 +287,30 @@ export class AttachmentStore {
     this.set(draftId, [...items.filter((a) => !ids.has(a.id)), ...current]);
   }
 
-  /** Move a new-chat draft's attachments onto the conversation it became. */
+  /** Recover the discarded chat's attachments, including any pending picker or paste. */
   move(from: string, to: string): void {
-    const items = this.get(from);
-    if (!items.length) return;
-    this.restore(to, items);
-    this.clear(from);
+    if (from === to) return;
+    const transfer = () => {
+      const items = this.get(from);
+      if (!items.length) return;
+      this.restore(to, items);
+      this.clear(from);
+    };
+    transfer();
+    const pending = this.importing.get(from);
+    if (!pending?.peek()) return;
+    // Both import paths finish writing to the captured draft before clearing
+    // their pending count. Keep the restored composer busy until then.
+    const target = this.importingFor(to);
+    target.value = target.peek() + 1;
+    const unsubscribe = pending.subscribe((count) => {
+      if (count) return;
+      unsubscribe();
+      const error = this.errorFor(from).peek();
+      transfer();
+      if (error) this.errorFor(to).value = error;
+      target.value = target.peek() - 1;
+    });
   }
 
   /** Persisted JSON value for `attachments/<id>` (null = remove). Exposed for protected flushes (rewind). */

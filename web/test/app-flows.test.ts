@@ -188,6 +188,34 @@ describe("composing", () => {
     expect(JSON.parse(bridge.storage.get("ui")!)).toMatchObject({ openConvId: null, newChatFolderId: "f" });
   });
 
+  test("a photo picker finishing after chat creation fails follows the restored draft", async () => {
+    const { app, daemon, bridge } = await ready();
+    app.openConversation(null, { folderId: "f" });
+    const pending = app.submit("first");
+    await until(() => daemon.types().includes("new_conversation"));
+    const provisional = app.currentDraftId();
+    let finish!: () => void;
+    const gate = new Promise<void>((resolve) => { finish = resolve; });
+    bridge.handlers["media.pickPhotos"] = async () => { await gate; return undefined; };
+    const picker = app.attachments.import(provisional, "photos");
+    expect(app.attachments.importingFor(provisional).value).toBe(1);
+    daemon.reply(daemon.received.find((c) => c.type === "new_conversation")!, { type: "error", message: "rejected" } as Event);
+    expect(await pending).toBe(false);
+    expect(app.currentDraftId()).toBe("draft:f");
+    const waiting = app.attachments.importingFor("draft:f").value;
+
+    app.openConversation("c1");
+    finish();
+    expect(await picker).toBe(1);
+    expect(app.attachments.get("draft:f").map((a) => a.name)).toEqual(["Photo 1"]);
+    expect(waiting).toBe(1);
+    expect(app.attachments.importingFor("draft:f").value).toBe(0);
+    expect(app.attachments.get("c1")).toEqual([]);
+    await app.persist.flush();
+    expect(bridge.storage.has(`attachments/${provisional}`)).toBe(false);
+    expect(bridge.storage.has("attachments/draft_f")).toBe(true);
+  });
+
   test("abort binds to the visible turn (expectedStartedAt)", async () => {
     const { app, daemon } = await ready();
     daemon.on("send_message", (cmd, d) => replay(d, "stream-basic", "c1", (cmd as { startedAt: number }).startedAt, "block_start"));
