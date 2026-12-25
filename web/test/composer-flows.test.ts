@@ -331,3 +331,29 @@ describe("OpenAI prewarm (PAR-195)", () => {
     expect(p.takeDraftId("draft:root")).toBeNull();
   });
 });
+
+describe("chat sends held for sign-in (PAR-415)", () => {
+  for (const streaming of [false, true]) {
+    const type = streaming ? "queue_message" : "send_message";
+    test(`${type} leaves the next draft and its reply in the composer when sign-in finishes`, async () => {
+      const { app, daemon } = await ready({ conversations: [summary("c1", { ownerChat: true, streaming })] });
+      await inChat(app);
+      app.daemon.authByProvider.value = { anthropic: false };
+      app.drafts.set("c1", "first");
+      expect(await app.submit("first")).toBe(true);
+      expect(app.drafts.get("c1")).toBe("");
+      expect(app.heldSends.value).toHaveLength(1);
+
+      app.drafts.set("c1", "still typing");
+      const quote = { id: "m2", author: "agent" as const, excerpt: "for the next reply", at: 5 };
+      app.chatReplies.value = new Map([["c1", quote]]);
+      daemon.on(type, (cmd, d) => d.reply(cmd, { type: "ack" } as Event));
+      app.daemon.authByProvider.value = { anthropic: true };
+      await until(() => sent(daemon, type).length === 1);
+      expect({
+        outbound: sent(daemon, type)[0]!.text, replyTo: sent(daemon, type)[0]!.replyTo,
+        draft: app.drafts.get("c1"), quote: app.chatReplies.value.get("c1"),
+      }).toEqual({ outbound: "first", replyTo: undefined, draft: "still typing", quote });
+    });
+  }
+});

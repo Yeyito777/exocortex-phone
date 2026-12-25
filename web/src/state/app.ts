@@ -102,6 +102,8 @@ export interface SendOrigin {
   restoreText?: string;
   /** Sent from the chat view: shown as delivered at once; a refusal stays on its bubble. */
   fromChat?: boolean;
+  /** Already consumed its draft and reply when the message was held. */
+  fromHeld?: boolean;
 }
 
 /**
@@ -908,7 +910,7 @@ export class App {
 
   private deliverNow({ convId, body, timing, images, origin, idle, reply: held }: Delivery): Promise<boolean> {
     // His reply (the reply bar, or a held send's own): it goes with this send.
-    const reply = idle || !convId ? undefined : held ?? this.takeReply(convId);
+    const reply = idle || !convId ? undefined : held ?? (origin.fromHeld ? undefined : this.takeReply(convId));
     // The chat with the link down: his bubble shows `sending…` with no Working row, and goes once it's back (F9);
     // to a model not signed in, `waiting for sign-in`, and goes from there once it can (F19).
     if (!idle && convId && this.viewOf(convId) === "chat") {
@@ -972,7 +974,7 @@ export class App {
     if (chat) this.clearFailedSends(convId);
     const summary = this.sidebar.conversations.value.get(convId);
     store.dispatch({ type: "local_send", text, startedAt, ...(summary?.model ? { model: summary.model } : {}), ...(images ? { images } : {}), ...(reply ? { replyTo: reply } : {}) });
-    this.drafts.clear(convId);
+    if (!send.fromHeld) this.drafts.clear(convId);
     this.haptic("light");
     try {
       // The daemon acknowledges a send only by starting the turn (or echoing our user message).
@@ -1000,7 +1002,7 @@ export class App {
     // A new send from the chat clears the bubbles of earlier refused ones.
     if (send.fromChat) this.clearFailedSends(convId);
     this.sidebar.addOptimisticQueue(optimistic);
-    this.drafts.clear(convId);
+    if (!send.fromHeld) this.drafts.clear(convId);
     this.haptic("light");
     try {
       await this.client.request({ type: "queue_message", queueId, convId, text, timing, ...(images?.length ? { images } : {}), ...(reply ? { replyTo: reply.id } : {}) }, {
@@ -1165,7 +1167,7 @@ export class App {
         const next = this.heldSends.peek()[0];
         if (!next || this.signedOutProvider(next.convId)) break;
         this.heldSends.value = this.heldSends.peek().slice(1);
-        await this.deliverNow({ convId: next.convId, body: next.text, ...(next.images ? { images: next.images } : {}), origin: next.origin, ...(next.replyTo ? { reply: next.replyTo } : {}) });
+        await this.deliverNow({ convId: next.convId, body: next.text, ...(next.images ? { images: next.images } : {}), origin: { ...next.origin, fromHeld: true }, reply: next.replyTo });
       }
     } finally {
       this.flushing = false;
