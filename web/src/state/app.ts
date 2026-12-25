@@ -312,7 +312,10 @@ export class App {
         if (!live) return;
         if (this.ui.page.value !== "chat" || this.currentDraftId() !== live.draftId || this.appState.value === "background") void this.voice.suspend();
       }),
-      this.bridge.on("memory.warning", () => this.bridge.send("shell.log", { level: "warn", message: "memory warning" })),
+      this.bridge.on("memory.warning", () => {
+        this.images.releaseUnused();
+        this.bridge.send("shell.log", { level: "warn", message: "memory warning" });
+      }),
       this.settings.watch((s) => applyTheme(s.theme, this.bridge)),
       // Show all work (the TUI's Ctrl+O) turned on: the open chat fetches the work its folded pages left out.
       // Work or Detail turned on: the open chat fetches the work its folded pages left out.
@@ -1274,6 +1277,7 @@ export class App {
     for (const d of this.disposers.splice(0)) d();
     this.sidebarActions.dispose();
     this.voice.dispose();
+    this.images.dispose();
     this.client.stop();
     this.updates.stop();
     this.ops.dispose();

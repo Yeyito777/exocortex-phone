@@ -5,19 +5,30 @@
 import { signal, type Signal } from "@preact/signals";
 import type { DaemonClient } from "../daemon/client";
 import type { ImageDataEvent } from "../daemon/types";
+import { base64ToBytes } from "../util/wav";
 
 export type ImageState = { status: "loading" } | { status: "ready"; url: string; width: number; height: number } | { status: "error"; message: string };
 
 const MAX_ENTRIES = 80;
+const MAX_BYTES = 12 * 1024 * 1024;
 /** At most this many get_image requests in flight (TUI inlineimages.ts). */
 const MAX_IN_FLIGHT = 3;
 /** Retry backoff 250 ms → 4 s. */
 const RETRY_DELAYS_MS = [250, 500, 1000, 2000, 4000];
 
+interface Preview {
+  key: string;
+  state: Signal<ImageState>;
+  watched: boolean;
+  bytes: number;
+  retry?: ReturnType<typeof setTimeout>;
+}
+
 export class ImageStore {
-  private readonly entries = new Map<string, Signal<ImageState>>();
+  private readonly entries = new Map<string, Preview>();
+  private bytes = 0;
   private inFlight = 0;
-  private readonly waiting: (() => void)[] = [];
+  private readonly waiting = new Map<Preview, () => void>();
 
   constructor(private readonly client: DaemonClient) {}
 
@@ -26,62 +37,95 @@ export class ImageStore {
     const bucketW = Math.min(2048, Math.ceil(width / 128) * 128);
     const bucketH = Math.min(2048, Math.ceil(height / 128) * 128);
     const key = `${imageId}@${bucketW}x${bucketH}`;
-    let s = this.entries.get(key);
-    if (s) {
+    const hit = this.entries.get(key);
+    if (hit) {
       this.entries.delete(key);
-      this.entries.set(key, s);
-      if (s.value.status === "error") void this.fetch(s, imageId, convId, bucketW, bucketH, 0);
-      return s;
+      this.entries.set(key, hit);
+      return hit.state;
     }
-    s = signal<ImageState>({ status: "loading" });
-    this.entries.set(key, s);
-    this.evict();
-    void this.fetch(s, imageId, convId, bucketW, bucketH, 0);
-    return s;
-  }
-
-  private async slot(): Promise<() => void> {
-    if (this.inFlight >= MAX_IN_FLIGHT) await new Promise<void>((r) => this.waiting.push(r));
-    this.inFlight += 1;
-    let released = false;
-    return () => {
-      if (released) return;
-      released = true;
-      this.inFlight -= 1;
-      this.waiting.shift()?.();
+    // A rendered thumbnail or viewer still needs its URL, even if it is
+    // older than everything else. Trim again when its last reader unmounts.
+    const entry: Preview = {
+      key, watched: false, bytes: 0,
+      state: signal<ImageState>({ status: "loading" }, {
+        watched: () => { entry.watched = true; },
+        unwatched: () => {
+          entry.watched = false;
+          if (entry.state.peek().status === "error") this.drop(entry);
+          else this.trim();
+        },
+      }),
     };
+    this.entries.set(key, entry);
+    this.trim(entry);
+    this.enqueue(entry, imageId, convId, bucketW, bucketH, 0);
+    return entry.state;
   }
 
-  private async fetch(s: Signal<ImageState>, imageId: string, convId: string | undefined, width: number, height: number, attempt: number): Promise<void> {
-    s.value = { status: "loading" };
-    const release = await this.slot();
+  private enqueue(entry: Preview, imageId: string, convId: string | undefined, width: number, height: number, attempt: number): void {
+    const start = () => { void this.fetch(entry, imageId, convId, width, height, attempt); };
+    if (this.inFlight >= MAX_IN_FLIGHT) this.waiting.set(entry, start);
+    else start();
+  }
+
+  private async fetch(entry: Preview, imageId: string, convId: string | undefined, width: number, height: number, attempt: number): Promise<void> {
+    this.inFlight++;
     try {
       const e = await this.client.request<ImageDataEvent>(
         { type: "get_image", reqId: this.client.newReqId("img"), imageId, format: "png", width, height, ...(convId ? { convId } : {}) },
         { timeoutMs: 30_000, accept: (ev) => ev.type === "image_data" },
       );
-      const bytes = Uint8Array.from(atob(e.base64), (c) => c.charCodeAt(0));
+      // A switch or warning may have discarded this entry while loading.
+      if (this.entries.get(entry.key) !== entry) return;
+      const bytes = base64ToBytes(e.base64);
       const url = URL.createObjectURL(new Blob([bytes], { type: "image/png" }));
-      s.value = { status: "ready", url, width: e.width, height: e.height };
+      entry.bytes = Math.max(bytes.length, e.width * e.height * 4);
+      this.bytes += entry.bytes;
+      entry.state.value = { status: "ready", url, width: e.width, height: e.height };
+      this.trim();
     } catch (err) {
+      if (this.entries.get(entry.key) !== entry) return;
       const message = err instanceof Error ? err.message : String(err);
       // A just-pasted image may not be in the store yet: retry with backoff 250 ms → 4 s.
       if (attempt < RETRY_DELAYS_MS.length && /not found|timed out|connection/i.test(message)) {
-        release();
-        setTimeout(() => void this.fetch(s, imageId, convId, width, height, attempt + 1), RETRY_DELAYS_MS[attempt]);
+        entry.retry = setTimeout(() => this.enqueue(entry, imageId, convId, width, height, attempt + 1), RETRY_DELAYS_MS[attempt]);
         return;
       }
-      s.value = { status: "error", message: "Image unavailable" };
+      entry.state.value = { status: "error", message: "Image unavailable" };
+      // Reading a terminal error during render must not start a new request.
+      if (!entry.watched) this.drop(entry);
     } finally {
-      release();
+      this.inFlight--;
+      const next = this.waiting.entries().next().value;
+      if (next) {
+        this.waiting.delete(next[0]);
+        next[1]();
+      }
     }
   }
 
-  private evict(): void {
-    while (this.entries.size > MAX_ENTRIES) {
-      const [key, s] = this.entries.entries().next().value as [string, Signal<ImageState>];
-      if (s.value.status === "ready") URL.revokeObjectURL(s.value.url);
-      this.entries.delete(key);
+  private drop(entry: Preview): void {
+    if (this.entries.get(entry.key) !== entry) return;
+    this.entries.delete(entry.key);
+    this.waiting.delete(entry);
+    clearTimeout(entry.retry);
+    this.bytes -= entry.bytes;
+    const s = entry.state.peek();
+    if (s.status === "ready") URL.revokeObjectURL(s.url);
+  }
+
+  private trim(justAdded?: Preview): void {
+    for (const entry of this.entries.values()) {
+      if (this.entries.size <= MAX_ENTRIES && this.bytes <= MAX_BYTES) break;
+      if (!entry.watched && entry !== justAdded) this.drop(entry);
     }
+  }
+
+  releaseUnused(): void {
+    for (const entry of this.entries.values()) if (!entry.watched) this.drop(entry);
+  }
+
+  dispose(): void {
+    for (const entry of this.entries.values()) this.drop(entry);
   }
 }
