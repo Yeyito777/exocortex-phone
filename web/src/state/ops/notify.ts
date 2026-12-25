@@ -209,7 +209,7 @@ export class CompletionNotifier {
       effect(() => {
         const n = app.sidebar.totals.value.messages;
         if (!app.sidebar.loaded.value) return;
-        this.scheduleBadge(n);
+        this.scheduleBadge(n, app.appState.value === "background");
       }),
       // Background grace while work that should notify (or the visible turn) is streaming.
       effect(() => {
@@ -400,14 +400,18 @@ export class CompletionNotifier {
 
   // ── badge / background ────────────────────────────────────────────
 
-  private scheduleBadge(n: number): void {
+  private scheduleBadge(n: number, background: boolean): void {
     if (this.badgeTimer) clearTimeout(this.badgeTimer);
-    this.badgeTimer = setTimeout(() => {
+    this.badgeTimer = null;
+    if (n === this.badge) return;
+    const send = () => {
       this.badgeTimer = null;
-      if (n === this.badge) return;
       this.badge = n;
       this.app.bridge.send("notifications.setBadge", { count: n });
-    }, 400);
+    };
+    // WebKit may suspend the foreground debounce as soon as we background.
+    if (background) send();
+    else this.badgeTimer = setTimeout(send, 400);
   }
 
   private setBackgroundWork(active: boolean): void {

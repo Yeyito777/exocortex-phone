@@ -131,6 +131,21 @@ describe("completion notifications (§16)", () => {
     await until(() => app.ui.openConvId.value === "c9");
   });
 
+  test("background sends the current unread badge before timers can suspend", async () => {
+    const { app, bridge } = await ready({ convs: [summary("c1", { unread: true, unreadCount: 4 })] });
+    const badges = () => calls(bridge, "notifications.setBadge").map((p) => p.count);
+    await until(() => badges().length > 0);
+    expect(badges()).toEqual([4]);
+    app.handleEvent({ type: "conversation_updated", summary: summary("c1") });
+    bridge.emit({ type: "app.state", state: "background" });
+    await Promise.resolve();
+    expect(app.appState.peek()).toBe("background");
+    expect(badges()).toEqual([4, 0]);
+    app.handleEvent({ type: "conversation_updated", summary: summary("c2", { unread: true, unreadCount: 2 }) });
+    app.handleEvent({ type: "conversation_updated", summary: summary("c3", { unread: true, muted: true }) });
+    expect(badges()).toEqual([4, 0, 2]);
+  });
+
   test("badge counts unread non-muted chats; background grace while streaming", async () => {
     const { app, bridge, daemon } = await ready({ convs: [summary("c1", { unread: true }), summary("c2", { unread: true, notificationsMuted: true }), summary("c3")] });
     await until(() => calls(bridge, "notifications.setBadge").length > 0, 2000);
