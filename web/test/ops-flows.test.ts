@@ -38,6 +38,48 @@ async function ready(opts: { convs?: ConversationSummary[]; hello?: Partial<Hell
 const calls = (b: FakeBridge, method: string) => b.calls.filter((c) => c.method === method).map((c) => c.params as Record<string, any>);
 
 describe("completion notifications (§16)", () => {
+  test("one bridge burst publishes one sidebar revision and preserves intermediate completions", async () => {
+    const { app, bridge, daemon } = await ready();
+    app.settings.update({ notifyOnComplete: true });
+    const sb = app.sidebar;
+    const before = sb.authConversations.peek();
+    const revision = sb.structureRev.peek();
+    const previousActivity = sb.activity.peek();
+    daemon.push(
+      { type: "conversation_updated", summary: summary("c2", { streaming: true }) },
+      { type: "conversation_updated", summary: summary("c1", { title: "Renamed", unread: true }) },
+      { type: "conversation_updated", summary: summary("c2", { streaming: false, title: "Finished" }), ownerTurnFinished: true },
+      { type: "conversation_updated", summary: summary("c3", { streaming: true }) },
+    );
+    await until(() => calls(bridge, "notifications.post").length === 1);
+    expect(calls(bridge, "notifications.post")[0]).toMatchObject({ title: "Finished", threadId: "c2" });
+    expect(before.size).toBe(2);
+    expect(before.get("c1")?.title).toBe("chat c1");
+    expect(previousActivity.get("c1")?.messages).toBe(0);
+    expect(sb.totals.peek()).toEqual({ streaming: 1, unread: 1, messages: 1 });
+    expect(sb.conversations.peek().get("c1")?.title).toBe("Renamed");
+    expect(sb.structureRev.peek() - revision).toBe(1);
+  });
+
+  test("summary batches stop at a deletion and respect a pending edit's intermediate echo", async () => {
+    const { app, daemon } = await ready();
+    daemon.on("rename_conversation", (cmd, d) => {
+      d.push(
+        { type: "conversation_updated", summary: summary("c1", { title: "Confirmed" }) },
+        { type: "conversation_updated", summary: summary("c1", { title: "Later" }) },
+        { type: "conversation_updated", summary: summary("c2", { title: "Before delete" }) },
+        { type: "conversation_deleted", convId: "c2" },
+        { type: "conversation_updated", summary: summary("c3") },
+        { type: "conversation_updated", summary: summary("c4") },
+      );
+      d.reply(cmd, { type: "ack" });
+    });
+    expect(await app.sidebarActions.renameConversation("c1", "Confirmed")).toBe(true);
+    expect(app.sidebar.pending.size).toBe(0);
+    expect(app.sidebar.conversations.peek().get("c1")?.title).toBe("Later");
+    expect([...app.sidebar.conversations.peek().keys()]).toEqual(["c1", "c3", "c4"]);
+  });
+
   test("opt-in asks permission; a notification reads the first line without subscribing or clearing unread", async () => {
     const { app, bridge, daemon } = await ready();
     expect(app.settings.value.value.notifyOnComplete).toBe(false);

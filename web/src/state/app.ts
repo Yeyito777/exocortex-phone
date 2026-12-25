@@ -297,7 +297,7 @@ export class App {
       this.queueOps.watchDeliveries(),
       this.client.onEvents((events) => {
         const t0 = performance.now();
-        batch(() => { for (const e of events) this.handleEvent(e); });
+        batch(() => this.handleBatch(events));
         const ms = performance.now() - t0;
         if (ms > 16) dlog(`[app] slow event batch ${ms.toFixed(1)} ms`, events.map((e) => e.type).join(","));
       }),
@@ -571,7 +571,23 @@ export class App {
 
   // ── event routing ─────────────────────────────────────────────────
 
-  handleEvent(e: Event): void {
+  private handleBatch(events: Event[]): void {
+    // Consecutive summaries can share one sidebar copy. Pending edits
+    // need each intermediate acknowledgement, so route them individually.
+    let updates: Map<string, ConversationSummary> | undefined;
+    for (let i = 0; i < events.length; i++) {
+      const e = events[i]!;
+      const more = events[i + 1]?.type === "conversation_updated";
+      if (e.type === "conversation_updated" && more && !this.sidebar.pending.size) updates ??= new Map();
+      this.handleEvent(e, updates);
+      if (updates && !more) {
+        this.sidebar.upsertMany(updates.values());
+        updates = undefined;
+      }
+    }
+  }
+
+  handleEvent(e: Event, updates?: Map<string, ConversationSummary>): void {
     if (e.type === "conversations_list" && e.sidebarPartial) {
       // The rest is in flight. No deletion reconciliation, badge persistence
       // or pending edit acknowledgement against an incomplete membership.
@@ -584,7 +600,10 @@ export class App {
     }
     if (this.turns.suppresses(e)) return;
     const convId = (e as { convId?: string }).convId;
-    if (this.ops.observe(e, e.type === "conversation_updated" ? this.sidebar.conversations.value.get(e.summary.id) : undefined)) return;
+    // Completion notifications need the previous state even when the same
+    // chat has already started or finished streaming in this delivery.
+    const prev = e.type === "conversation_updated" ? updates?.get(e.summary.id) ?? this.sidebar.conversations.peek().get(e.summary.id) : undefined;
+    if (this.ops.observe(e, prev)) return;
     switch (e.type) {
       case "chat_preview": {
         if (e.convId !== this.ui.openConvId.peek() || this.viewOf(e.convId) !== "chat") break;
@@ -623,7 +642,8 @@ export class App {
       }
       case "conversation_updated": {
         // The transcript reconciles through message_complete/history_updated.
-        this.sidebar.apply(e);
+        if (updates) updates.set(e.summary.id, e.summary);
+        else this.sidebar.apply(e);
         break;
       }
       case "conversation_deleted":

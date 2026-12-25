@@ -357,16 +357,30 @@ export class SidebarStore {
   }
 
   upsert(summary: ConversationSummary, e?: Event): void {
-    this.optimisticConvs.delete(summary.id);
-    const prev = this.authConversations.peek().get(summary.id);
-    if (prev && shallowEqual(prev, summary)) {
+    this.upsertMany([summary], e);
+  }
+
+  /** One immutable snapshot for the final summary of each changed chat. */
+  upsertMany(summaries: Iterable<ConversationSummary>, e?: Event): void {
+    const before = this.authConversations.peek();
+    let next: Map<string, ConversationSummary> | undefined;
+    const changed: string[] = [];
+    let structural = false;
+    for (const summary of summaries) {
+      this.optimisticConvs.delete(summary.id);
+      const prev = (next ?? before).get(summary.id);
+      if (prev && shallowEqual(prev, summary)) continue;
+      next ??= new Map(before);
+      next.set(summary.id, summary);
+      changed.push(summary.id);
+      structural ||= !prev || isStructuralChange(prev, summary);
+    }
+    if (!next) {
       if (e && this.pending.size) { this.pending.observeEvent(e); this.publish(false); }
       return;
     }
-    const next = new Map(this.authConversations.peek());
-    next.set(summary.id, summary);
     this.setAuth(next, null, e);
-    this.publish(!prev || isStructuralChange(prev, summary), [summary.id]);
+    this.publish(structural, changed);
   }
 
   /** A chat being created: shown at once, kept until the daemon lists it or the creation fails. */
