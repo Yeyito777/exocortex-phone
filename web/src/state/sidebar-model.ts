@@ -181,7 +181,7 @@ export function addToFolderActivity(
   if ((conv.streaming || localStreaming) && !sleep.inline) agg.streaming += direction;
   if (sleep.long || queued.some((q) => q.source === "global-idle")) warnings += direction;
   agg.warning = warnings > 0;
-  if (conv.unread && !(sleep.modelWork || localStreaming)) agg.unread += direction;
+  if (!activity.muted && conv.unread && !(sleep.modelWork || localStreaming)) agg.unread += direction;
   agg.unreadMessages += direction * activity.messages;
   agg.agents += direction * activity.agents;
   agg.commands += direction * activity.commands;

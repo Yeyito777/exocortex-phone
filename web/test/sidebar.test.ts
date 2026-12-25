@@ -153,9 +153,28 @@ describe("SidebarStore", () => {
     expect(a.warning).toBe(false);
     expect(folderIndicator(a, true)).toEqual({ kind: "streaming", count: 1 });
     expect(folderIndicator({ ...a, streaming: 0 }, true)).toBeNull();
-    expect(folderIndicator({ ...a, streaming: 0 }, false)).toEqual({ kind: "unread" });
     // The conversation inside a muted folder is effectively muted.
     expect(s.activity.value.get("u")?.kind).toBe(null);
+    s.apply({ type: "sidebar_state_patched", folders: [folder("f")], removedConversationIds: ["w"] });
+    expect(folderIndicator(s.folderActivity.value.get("f"), false)).toEqual({ kind: "unread" });
+  });
+
+  test("muted descendants do not light up a collapsed parent in Messages or Work", () => {
+    const s = new SidebarStore();
+    s.replaceAll([
+      summary("a", { folderId: "parent", unread: true, muted: true }),
+      summary("b", { folderId: "parent", unread: true, notificationsMuted: true }),
+      summary("c", { folderId: "child", unread: true, unreadCount: 3 }),
+    ], [folder("parent"), folder("child", { parentId: "parent", muted: true })]);
+    const parent = () => s.folderActivity.peek().get("parent")!;
+    expect(parent().unread).toBe(0);
+    expect(folderIndicator(parent(), false)).toBeNull();
+    s.patch("a", { muted: false });
+    expect(parent()).toMatchObject({ unread: 1, unreadMessages: 1 });
+    s.patch("a", { muted: true });
+    expect(parent().unread).toBe(0);
+    s.apply({ type: "sidebar_state_patched", folders: [folder("child", { parentId: "parent" })] });
+    expect(parent()).toMatchObject({ unread: 1, unreadMessages: 3 });
   });
 
   test("unread counts (TUI 1a9c2694): unread alone is 1, muted adds none, folders and the app badge sum unmuted ones", () => {
