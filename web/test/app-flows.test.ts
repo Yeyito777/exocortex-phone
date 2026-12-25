@@ -32,6 +32,42 @@ function replay(d: FakeDaemon, name: string, convId: string, startedAt: number, 
 }
 
 describe("cold start", () => {
+  for (const change of ["expand folder", "open hidden chat"] as const) {
+    test(`first-paint sidebar follows navigation after the last list update: ${change}`, async () => {
+      const { app, daemon, bridge } = await boot();
+      await app.hydrate();
+      const folder = { id: "f", name: "Folder", parentId: null, pinned: false, sortOrder: 0, createdAt: 1, updatedAt: 1 };
+      const chats = ["a", "b"].map((id) => summary(id, { folderId: "f" }));
+      daemon.on("ping", (cmd, d) => {
+        d.reply(cmd, { type: "pong" });
+        d.push({ type: "conversations_list", conversations: chats, folders: [folder] });
+      });
+      app.start();
+      await until(() => app.sidebar.loaded.peek());
+      await app.flush();
+      expect(JSON.parse(bridge.storage.get("cache/sidebar")!).conversations).toEqual([]);
+
+      if (change === "expand folder") app.sidebar.toggleFolder("f");
+      else app.openConversation("a"); // e.g. a search result inside a collapsed folder
+      await app.flush();
+
+      const restored = new App(bridge);
+      try {
+        await restored.hydrate();
+        expect(restored.sidebar.loaded.peek()).toBe(false);
+        expect(restored.sidebar.expanded.peek().has("f")).toBe(change === "expand folder");
+        expect(restored.ui.openConvId.peek()).toBe(change === "expand folder" ? null : "a");
+        expect([...restored.sidebar.conversations.peek().keys()]).toEqual(change === "expand folder" ? ["a", "b"] : ["a"]);
+      } finally {
+        restored.dispose();
+      }
+      if (change === "expand folder") {
+        app.openConversation("a");
+        expect(app.persist.isScheduled("cache/sidebar")).toBe(false);
+      }
+    });
+  }
+
   test("sidebar + open transcript hydrate from storage before any network; then revalidate", async () => {
     const cached = { v: 1, savedAt: Date.now(), conversations: [summary("c1", { streaming: true })], folders: [] };
     const transcript = {

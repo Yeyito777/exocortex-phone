@@ -538,18 +538,21 @@ export class SidebarStore {
     return key.startsWith("c:") ? this.conversations.peek().has(key.slice(2)) : this.folders.peek().has(key.slice(2));
   }
 
-  /** Authoritative snapshot for the on-device cache (pre-optimistic; no unconfirmed rows). */
+  /** Rows saved even when the conversation is not the open chat. */
+  inFirstPaint(c: ConversationSummary): boolean {
+    return !c.folderId || c.pinned || this.expanded.value.has(c.folderId);
+  }
+
   /**
    * The first-paint cache: what the sidebar shows at once (top level, pinned,
    * expanded folders, `keep`), every folder, and each folder's totals. The
    * whole list is kept apart (daemon/sidebar-cache.ts) and loaded after paint.
    */
   cacheSnapshot(keep: readonly (string | null)[] = []): { conversations: ConversationSummary[]; folders: FolderSummary[]; folderActivity: [string, FolderActivity][] } {
-    const expanded = this.expanded.peek();
     const conversations: ConversationSummary[] = [];
     for (const c of this.authConversations.peek().values()) {
       if (this.optimisticConvs.has(c.id)) continue;
-      if (!c.folderId || c.pinned || expanded.has(c.folderId) || keep.includes(c.id)) conversations.push(c);
+      if (this.inFirstPaint(c) || keep.includes(c.id)) conversations.push(c);
     }
     const folderActivity: [string, FolderActivity][] = [];
     for (const [id, a] of this.folderActivity.peek()) if (a.count) folderActivity.push([id, { ...a, streaming: 0, warning: false, agents: 0, commands: 0, chrono: 0 }]);

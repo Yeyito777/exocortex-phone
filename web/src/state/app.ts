@@ -278,6 +278,18 @@ export class App {
   /** Start network + background work (after first render). */
   start(): void {
     let lastSavedRev = -1;
+    const saveSidebar = (delay: number) => this.persist.schedule("cache/sidebar", delay, () => ({
+      v: 2,
+      savedAt: Date.now(),
+      ...this.sidebar.cacheSnapshot([this.ui.openConvId.peek()]),
+    } satisfies SidebarCache));
+    // Only a chat hidden inside a collapsed folder adds a row to the snapshot.
+    // Switching among already visible chats need not rewrite the cache.
+    const extraRow = computed(() => {
+      const id = this.ui.openConvId.value;
+      const c = id ? this.sidebar.authConversations.value.get(id) : undefined;
+      return c && !this.sidebar.inFirstPaint(c) ? id : null;
+    });
     this.sidebarActions.start();
     this.disposers.push(
       this.queueOps.watchDeliveries(),
@@ -331,17 +343,16 @@ export class App {
         if (!this.sidebar.loaded.value) return;
         const structural = rev !== lastSavedRev;
         lastSavedRev = rev;
-        this.persist.schedule("cache/sidebar", structural ? 500 : 3000, () => ({
-          v: 2,
-          savedAt: Date.now(),
-          ...this.sidebar.cacheSnapshot([this.ui.openConvId.peek()]),
-        } satisfies SidebarCache));
+        saveSidebar(structural ? 500 : 3000);
         // The whole list (MBs): at most every 30 s, and on background (flush).
         if (!this.sidebarRowsTimer) this.sidebarRowsTimer = setTimeout(() => void this.saveSidebarRows(), 30_000);
       }),
       effect(() => {
         void this.sidebar.expanded.value;
+        void extraRow.value;
         this.ui.save();
+        // Navigation alone can change the first-paint rows, even on a quiet daemon.
+        if (this.sidebar.loaded.peek()) saveSidebar(300);
       }),
     );
     void this.bridge.call("identity.get").then((id) => { this.identity.value = id; }, () => {});
