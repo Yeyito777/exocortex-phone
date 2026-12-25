@@ -357,3 +357,28 @@ describe("chat sends held for sign-in (PAR-415)", () => {
     });
   }
 });
+
+test("a chat waiting for sign-in does not block delivery in a different signed-in chat", async () => {
+  const { app, daemon } = await ready({ conversations: [
+    summary("c1", { ownerChat: true }),
+    summary("c2", { ownerChat: true, provider: "openai" }),
+  ] });
+  daemon.on("send_message", (cmd, d) => d.reply(cmd, { type: "ack" } as Event));
+  app.daemon.authByProvider.value = { anthropic: false, openai: false };
+  await inChat(app, "c1");
+  expect(await app.submit("first")).toBe(true);
+  await inChat(app, "c2");
+  expect(await app.submit("second")).toBe(true);
+  expect(app.heldSends.value.map((s) => s.convId)).toEqual(["c1", "c2"]);
+
+  app.daemon.authByProvider.value = { anthropic: false, openai: true };
+  await Promise.resolve(); // allow the sign-in effect to start the flush
+  expect(app.heldSends.value.map((s) => s.convId)).toEqual(["c1"]);
+  await until(() => sent(daemon, "send_message").length === 1);
+  expect(sent(daemon, "send_message")[0]).toMatchObject({ convId: "c2", text: "second" });
+
+  app.daemon.authByProvider.value = { anthropic: true, openai: true };
+  await until(() => sent(daemon, "send_message").length === 2);
+  expect(sent(daemon, "send_message")[1]).toMatchObject({ convId: "c1", text: "first" });
+  expect(app.heldSends.value).toHaveLength(0);
+});

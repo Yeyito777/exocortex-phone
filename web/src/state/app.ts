@@ -1158,15 +1158,16 @@ export class App {
   }
 
   private flushing = false;
-  /** Send what was held, in order, from its bubble, once it can go. */
+  /** Send in order within each chat. Sign-in elsewhere must not block a ready chat. */
   private async flushHeldSends(): Promise<void> {
     if (this.flushing) return;
     this.flushing = true;
     try {
       while (this.client.status.peek() === "ready") {
-        const next = this.heldSends.peek()[0];
-        if (!next || this.signedOutProvider(next.convId)) break;
-        this.heldSends.value = this.heldSends.peek().slice(1);
+        const held = this.heldSends.peek();
+        const next = held.find((send) => !this.signedOutProvider(send.convId));
+        if (!next) break;
+        this.heldSends.value = held.filter((send) => send !== next);
         await this.deliverNow({ convId: next.convId, body: next.text, ...(next.images ? { images: next.images } : {}), origin: { ...next.origin, fromHeld: true }, reply: next.replyTo });
       }
     } finally {
