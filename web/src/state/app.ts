@@ -1074,11 +1074,17 @@ export class App {
       return true;
     } catch (err) {
       batch(() => {
+        // The optimistic chat already had its own composer. Bring any follow-up
+        // edits back before removing the only way to reach that draft.
+        this.restoreDraft(draftId, this.drafts.get(convId));
+        this.drafts.clear(convId);
+        this.attachments.move(convId, draftId);
         this.sidebar.remove(convId);
         this.transcripts.forget(convId);
         if (this.ui.openConvId.value === convId) {
           this.ui.openConvId.value = null;
           this.ui.newChatFolderId.value = folderId;
+          this.ui.save();
         }
       });
       this.failSend(draftId, send.restoreText ?? text, `Could not start the chat: ${err instanceof Error ? err.message : String(err)}`);

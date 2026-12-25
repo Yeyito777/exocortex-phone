@@ -164,6 +164,30 @@ describe("composing", () => {
     expect(app.sidebar.conversations.value.get(id)?.model).toBe("claude-haiku-5-5");
   });
 
+  test("a failed new chat returns follow-up edits and attachments to the original draft", async () => {
+    const { app, daemon, bridge } = await ready();
+    app.openConversation(null, { folderId: "f" });
+    app.drafts.set("draft:f", "first");
+    const pending = app.submit("first");
+    await until(() => daemon.types().includes("new_conversation"));
+    const provisional = app.currentDraftId();
+    expect(provisional).not.toBe("draft:f");
+    app.drafts.set(provisional, "second");
+    app.attachments.add(provisional, [
+      { id: "n", kind: "file", name: "notes.txt", text: "hi", sizeBytes: 2, truncated: false },
+    ]);
+    await app.persist.flush();
+    daemon.reply(daemon.received.find((c) => c.type === "new_conversation")!, { type: "error", message: "could not create" } as Event);
+    expect(await pending).toBe(false);
+    expect(app.currentDraftId()).toBe("draft:f");
+    expect(app.drafts.get("draft:f")).toBe("first\nsecond");
+    expect(app.attachments.get("draft:f").map((a) => a.name)).toEqual(["notes.txt"]);
+    await app.persist.flush();
+    expect(bridge.storage.has(`drafts/${provisional}`)).toBe(false);
+    expect(bridge.storage.has(`attachments/${provisional}`)).toBe(false);
+    expect(JSON.parse(bridge.storage.get("ui")!)).toMatchObject({ openConvId: null, newChatFolderId: "f" });
+  });
+
   test("abort binds to the visible turn (expectedStartedAt)", async () => {
     const { app, daemon } = await ready();
     daemon.on("send_message", (cmd, d) => replay(d, "stream-basic", "c1", (cmd as { startedAt: number }).startedAt, "block_start"));
