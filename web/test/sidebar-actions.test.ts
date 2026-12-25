@@ -1,9 +1,11 @@
 /** SidebarActions on FakeBridge + scripted daemon: optimistic, verified sidebar mutations (PAR-073/074/079). */
-import { afterEach, describe, expect, test } from "bun:test";
+import { afterEach, describe, expect, spyOn, test } from "bun:test";
 import { FakeBridge } from "../src/bridge/fake";
 import type { Event, FolderSummary } from "../src/daemon/types";
 import { App } from "../src/state/app";
 import { NOT_APPLIED } from "../src/state/sidebar-actions";
+import * as overlay from "../src/ui/overlay/overlay";
+import { confirmDeleteMany } from "../src/ui/sidebar/sheets";
 import { FakeDaemon, summary } from "./fake-daemon";
 import { tick, until } from "./helpers";
 
@@ -154,6 +156,27 @@ describe("delete, undo, redo", () => {
     expect(await app.sidebarActions.undoDelete()).toBe(false);
     expect(lastToast(app)).toBe("Could not undo: Nothing to undo");
   });
+
+  for (const first of ["parent", "child"] as const) {
+    test(`bulk trash covers a nested folder once and continues to other chats (${first} selected first)`, async () => {
+      const { app, daemon } = await ready([summary("other")], [folder("parent"), folder("child", { parentId: "parent" })]);
+      daemon.on("delete_folder", (cmd, d) => {
+        if (cmd.type === "delete_folder") d.push({ type: "sidebar_state_patched", removedFolderIds: cmd.folderId === "parent" ? ["parent", "child"] : ["child"] });
+      });
+      daemon.on("delete_conversation", (cmd, d) => d.push({ type: "conversation_deleted", convId: "other" }));
+      const sheet = spyOn(overlay, "openActionSheet").mockImplementation(() => () => {});
+      try {
+        confirmDeleteMany(app, first === "parent" ? ["f:parent", "f:child", "c:other"] : ["f:child", "f:parent", "c:other"]);
+        const action = sheet.mock.calls[0]![0].actions.find((a) => a.destructive)!;
+        expect(daemon.types().includes("delete_folder")).toBe(false);
+        await action.run();
+        expect(daemon.types().filter((t) => t.startsWith("delete_"))).toEqual(["delete_folder", "delete_conversation"]);
+        expect(app.sidebar.conversations.peek().size).toBe(0);
+      } finally {
+        sheet.mockRestore();
+      }
+    });
+  }
 
   test("recursive folder delete hides the folder and its chats; unwrap keeps the chats", async () => {
     const { app, daemon } = await ready();

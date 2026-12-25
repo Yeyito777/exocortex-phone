@@ -337,7 +337,11 @@ export function confirmDeleteMany(app: App, keys: readonly ItemKey[]): void {
       actions: [{
         label: "Move to trash", icon: <IconTrash />, destructive: true,
         run: async () => {
-          for (const id of folderIds) if (!(await app.sidebarActions.deleteFolder(id, "recursive"))) return;
+          // Plan before the first removal changes the tree. A selected
+          // ancestor already trashes its descendants in one undoable step.
+          const selected = new Set(folderIds);
+          const roots = folderIds.filter((id) => !app.sidebar.folderAncestors(id).some((parent) => selected.has(parent)));
+          for (const id of roots) if (!(await app.sidebarActions.deleteFolder(id, "recursive"))) return;
           if (convIds.length) await app.sidebarActions.deleteConversations(convIds);
         },
       }],
