@@ -628,6 +628,7 @@ export class App {
       }
       case "conversation_deleted":
         this.sidebar.apply(e);
+        this.sidebarActions.reconcileSelection(e);
         this.transcripts.forget(e.convId);
         this.sidebar.removeQueuedFor(e.convId);
         if (this.ui.openConvId.peek() === e.convId) {
@@ -660,6 +661,7 @@ export class App {
         break;
       default:
         if (this.sidebar.apply(e)) {
+          this.sidebarActions.reconcileSelection(e);
           if (e.type === "conversation_unwound") this.transcripts.route(e);
           break;
         }

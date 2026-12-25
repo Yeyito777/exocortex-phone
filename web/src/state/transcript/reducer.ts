@@ -704,7 +704,11 @@ function onHistoryUpdated(state: TranscriptState, ev: HistoryUpdatedEvent): Tran
   const { instructions, msgs } = entriesToMsgs(ev.entries, evWindow.startIndex, evWindow.startBlockIndex);
   let window = evWindow;
   let body = msgs;
-  const keepPrefix = state.loaded && !ev.resetHistoryWindow && state.window.startIndex < evWindow.startIndex;
+  // A fetched prefix can end inside the very first entry of this update.
+  const keepPrefix = state.loaded && !ev.resetHistoryWindow && (
+    state.window.startIndex < evWindow.startIndex ||
+    (state.window.startIndex === evWindow.startIndex && state.window.startBlockIndex < evWindow.startBlockIndex)
+  );
   if (keepPrefix) {
     const prefix = state.messages.filter((m) => m.kind !== "instructions" && m.idx !== undefined && m.idx < evWindow.startIndex);
     if (evWindow.startBlockIndex > 0 && body[0]?.kind === "assistant") {

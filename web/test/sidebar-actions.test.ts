@@ -261,6 +261,18 @@ describe("sidebar-wide", () => {
     }
   });
 
+  test("a delete followed by a restore in one batch still clears the deleted item from selection", async () => {
+    const { app, daemon } = await ready();
+    app.sidebarActions.startSelection("c:a");
+    app.sidebarActions.toggleSelected("c:b");
+    daemon.push(
+      { type: "conversation_deleted", convId: "a" },
+      { type: "conversations_list", conversations: [summary("a", { title: "restored" }), summary("b")], folders: [] },
+    );
+    await until(() => app.sidebar.authConversations.peek().get("a")?.title === "restored");
+    expect([...app.sidebarActions.selection.peek()!]).toEqual(["c:b"]);
+  });
+
   test("a deleted and restored item does not silently rejoin a bulk selection", async () => {
     const { app, daemon } = await ready();
     app.sidebarActions.startSelection("c:a");

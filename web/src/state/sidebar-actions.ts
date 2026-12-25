@@ -115,17 +115,6 @@ export class SidebarActions {
         if (!wasThere && !firstLoad) return;
         queueMicrotask(() => this.forgetOpen(open));
       }),
-      // Remote deletes also leave bulk selection. A filtered, partially
-      // loaded or optimistically hidden row is still selected until confirmed.
-      effect(() => {
-        const selected = this.selection.value;
-        const sb = this.app.sidebar;
-        if (!selected?.size || !sb.loaded.value) return;
-        const conversations = sb.authConversations.value;
-        const folders = sb.authFolders.value;
-        this.leaveSelection([...selected].filter((key) =>
-          !(key.startsWith("c:") ? conversations : folders).has(key.slice(2))));
-      }),
       // Record unread-at-open for the reading position (the daemon clears unread on open).
       effect(() => {
         const open = this.app.ui.openConvId.value;
@@ -510,6 +499,26 @@ export class SidebarActions {
     else next.add(key);
     this.selection.value = next;
     this.app.haptic("selection");
+  }
+
+  /** Reconcile each removal before a restore later in the same native batch.
+   * An optimistic edit or a partial bootstrap cannot confirm absence. */
+  reconcileSelection(e: Event): void {
+    const selected = this.selection.peek();
+    if (!selected?.size) return;
+    if (e.type === "conversation_deleted") return this.leaveSelection([convKey(e.convId)]);
+    if (e.type === "sidebar_state_patched") {
+      return this.leaveSelection([
+        ...(e.removedConversationIds ?? []).map(convKey),
+        ...(e.removedFolderIds ?? []).map(folderKey),
+      ]);
+    }
+    if (e.type !== "conversation_moved" && (e.type !== "conversations_list" || e.sidebarPartial)) return;
+    const sb = this.app.sidebar;
+    const conversations = sb.authConversations.peek();
+    const folders = sb.authFolders.peek();
+    this.leaveSelection([...selected].filter((key) =>
+      !(key.startsWith("c:") ? conversations : folders).has(key.slice(2))));
   }
 
   /** Items that vanished leave the selection; an emptied selection stays open. */

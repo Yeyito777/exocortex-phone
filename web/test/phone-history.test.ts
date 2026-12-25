@@ -131,8 +131,12 @@ test("partial bootstrap paints visible rows and folder totals without committing
     d.push({ type: "conversations_list", conversations: [summary("a", { folderId: "f", streaming: true })], folders: [f],
       sidebarPartial: { remaining: 1, folderConversationCounts: { f: 2 } } });
   });
+  app.sidebar.replaceAll([summary("b"), summary("missing")], [f], true);
+  app.sidebarActions.startSelection("c:b");
+  app.sidebarActions.toggleSelected("c:missing");
   app.start();
   await until(() => !!app.sidebar.firstPageCounts.peek());
+  expect([...app.sidebarActions.selection.peek()!]).toEqual(["c:b", "c:missing"]);
   expect(bridge.calls.filter((c) => c.method === "ssh.status")).toHaveLength(1);
   expect(daemon.received[0]).toMatchObject({ sidebarView: { folderView: "tree" } });
   expect(app.sidebar.loaded.peek()).toBe(false);
@@ -142,6 +146,7 @@ test("partial bootstrap paints visible rows and folder totals without committing
   await until(() => app.sidebar.loaded.peek());
   expect(app.client.sidebarCache.size).toBe(2);
   expect(app.sidebar.firstPageCounts.peek()).toBeNull();
+  expect([...app.sidebarActions.selection.peek()!]).toEqual(["c:b"]);
   expect([...app.sidebar.conversations.peek().keys()]).toEqual(["a", "b"]);
   expect(app.sidebar.folderActivity.peek().get("f")).toMatchObject({ count: 2, streaming: 1 });
   daemon.push({ type: "conversations_list", conversations: [], sidebarRest: true });
@@ -170,7 +175,7 @@ test("a load error clears the transient view and allows a normal retry", async (
   expect(store.current.messages).toHaveLength(1);
 });
 
-test("Load all & search keeps paging through a split reply to reach earlier matches", async () => {
+test.each([false, true])("Load all & search pages through a split reply (live tail update: %p)", async (update) => {
   const { app, daemon } = await setup();
   const ai = (text: string): DisplayEntry => ({ type: "ai", blocks: [{ type: "text", text }], metadata: null });
   daemon.on("load_conversation", (cmd, d) => d.reply(cmd, page([ai("end")], {
@@ -188,6 +193,11 @@ test("Load all & search keeps paging through a split reply to reach earlier matc
       historyStartUserIndex: block === 2 ? 1 : 0, historyEndIndex: 1, historyEndBlockIndex: block,
       hasOlderHistory: block === 2,
     });
+    if (update && block === 2) d.push({
+      type: "history_updated", convId: "a", entries: [ai("updated")],
+      historyStartIndex: 1, historyStartBlockIndex: 2, historyStartUserIndex: 1,
+      historyTotalEntries: 2, hasOlderHistory: true, contextTokens: null, toolOutputsIncluded: false,
+    });
   });
   app.start();
   app.openConversation("a");
@@ -197,6 +207,7 @@ test("Load all & search keeps paging through a split reply to reach earlier matc
   expect(searchMessages(store.current.messages, "needle", { tools: new Map(), styles: [] })).toHaveLength(1);
   expect(cursors).toEqual([2, 1]);
   expect(store.current.window.hasOlder).toBe(false);
+  expect(store.current.messages[1]).toMatchObject({ blocks: ["start", "middle", update ? "updated" : "end"].map((text) => ({ type: "text", text })) });
 });
 
 test("Load all & search stops on an ignored page with no cursor progress", async () => {
@@ -215,4 +226,16 @@ test("Load all & search stops on an ignored page with no cursor progress", async
   await loadAllHistory(app, store, 3);
   expect(daemon.types().filter((type) => type === "load_conversation_history")).toHaveLength(1);
   expect(store.current.window.hasOlder).toBe(true);
+});
+
+test("a reset discards a split prefix even when the entry number is unchanged", () => {
+  const store = new TranscriptStore("a");
+  store.dispatch(page([original], { historyStartIndex: 1, historyStartBlockIndex: 1, hasOlderHistory: true }));
+  const entries: DisplayEntry[] = [{ type: "ai", blocks: [{ type: "text", text: "replacement" }], metadata: null }];
+  store.dispatch({
+    type: "history_updated", convId: "a", resetHistoryWindow: true, entries,
+    historyStartIndex: 1, historyStartBlockIndex: 2, hasOlderHistory: true, contextTokens: null, toolOutputsIncluded: false,
+  });
+  expect(store.current.window.startBlockIndex).toBe(2);
+  expect(store.current.messages[0]).toMatchObject({ blocks: [{ type: "text", text: "replacement" }] });
 });
