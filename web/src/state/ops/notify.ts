@@ -146,6 +146,11 @@ export function notificationTitle(title: string | undefined): string {
   return t && t !== "pending" ? t : "New chat";
 }
 
+interface Delivery {
+  at: number;
+  pending: boolean;
+}
+
 export class CompletionNotifier {
   readonly authorization = signal<NotificationAuthorization | "unknown">("unknown");
   readonly error = signal<string | null>(null);
@@ -153,7 +158,7 @@ export class CompletionNotifier {
   readonly pushError = signal<string | null>(null);
   /** Posted this session (for diagnostics). */
   readonly posted = signal(0);
-  private readonly recent = new Map<string, number>();
+  private readonly recent = new Map<string, Delivery>();
   private pendingTap: { convId: string; until: number; navigation: number } | null = null;
   private readonly disposers: (() => void)[] = [];
   private backgroundActive = false;
@@ -228,6 +233,7 @@ export class CompletionNotifier {
 
   dispose(): void {
     for (const d of this.disposers.splice(0)) d();
+    this.recent.clear();
     if (this.badgeTimer) clearTimeout(this.badgeTimer);
     if (this.backgroundActive) this.app.bridge.send("shell.setBackgroundWork", { active: false });
   }
@@ -287,7 +293,21 @@ export class CompletionNotifier {
   observe(e: Event, prev: ConversationSummary | undefined): boolean {
     if (e.type === "conversation_loaded" && e.reqId?.startsWith(SNIPPET_REQ_PREFIX)) return true;
     if (e.type === "conversation_updated") this.onUpdated(e, prev);
+    // A restore before the peek returns must not resurrect the old preview.
+    if (e.type === "conversation_deleted") this.cancelPending(e.convId);
+    if (e.type === "sidebar_state_patched") for (const id of e.removedConversationIds ?? []) this.cancelPending(id);
     return false;
+  }
+
+  private cancelPending(id: string): void {
+    if (this.recent.get(id)?.pending) this.recent.delete(id);
+  }
+
+  private eligible(summary: ConversationSummary): boolean {
+    const { app } = this;
+    if (!this.enabled || summary.notificationsMuted || summary.muted) return false;
+    if (summary.folderId && app.sidebar.mutedFolders.peek().has(summary.folderId)) return false;
+    return !(app.appState.peek() === "active" && app.ui.page.peek() === "chat" && app.ui.openConvId.peek() === summary.id);
   }
 
   private onUpdated(e: ConversationUpdatedEvent, prev: ConversationSummary | undefined): void {
@@ -297,25 +317,33 @@ export class CompletionNotifier {
     // The chat view's rule (TUI chatPingsFor): Messages and Work keep the chain-end ping.
     const settings = app.settings.value.peek();
     const kind = pingFor(e, prev, queued, !settings.showAllMessages && !settings.showTurnWork);
-    if (!kind) return;
-    if (!this.enabled || next.notificationsMuted) return;
-    const onScreen = app.appState.value === "active" && app.ui.page.value === "chat" && app.ui.openConvId.value === next.id;
-    if (onScreen) return;
+    if (!kind || !this.eligible(next)) return;
     const now = Date.now();
     const last = this.recent.get(next.id);
-    if (last !== undefined && now - last <= THROTTLE_MS) return;
-    this.recent.set(next.id, now);
-    if (this.recent.size > 100) for (const [k, t] of this.recent) if (now - t > 60_000) this.recent.delete(k);
-    void this.post(next, now, kind);
+    if (last && now - last.at <= THROTTLE_MS) return;
+    const delivery = { at: now, pending: true };
+    this.recent.set(next.id, delivery);
+    if (this.recent.size > 100) for (const [k, t] of this.recent) if (now - t.at > 60_000) this.recent.delete(k);
+    void this.post(next, delivery, kind);
   }
 
-  private async post(summary: ConversationSummary, at: number, kind: PingKind): Promise<void> {
+  private async post(summary: ConversationSummary, delivery: Delivery, kind: PingKind): Promise<void> {
     const found = await this.snippet(summary.id, kind);
+    if (this.recent.get(summary.id) !== delivery) return;
+    // Recheck after the asynchronous read. A partial bootstrap may omit
+    // the chat. Prefer the displayed row for an optimistic mute.
+    const sb = this.app.sidebar;
+    const current = sb.conversations.peek().get(summary.id) ?? sb.authConversations.peek().get(summary.id);
+    if ((!current && sb.loaded.peek()) || !this.eligible(current ?? summary)) {
+      this.recent.delete(summary.id);
+      return;
+    }
+    delivery.pending = false;
     // An owner turn that ended with no reply pings only when an error ended it.
     if (kind === "error" && !found) return;
     const body = found ?? (kind === "sent" ? "New message" : "Response finished");
     this.app.bridge.send("notifications.post", {
-      id: `done-${summary.id}-${at}`,
+      id: `done-${summary.id}-${delivery.at}`,
       title: notificationTitle(summary.title),
       body,
       threadId: summary.id,

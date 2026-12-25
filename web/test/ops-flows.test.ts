@@ -16,7 +16,7 @@ const loaded = (convId: string, extra: Record<string, unknown> = {}) => ({
   entries: [], historyStartIndex: 0, historyTotalEntries: 0, hasOlderHistory: false, contextTokens: null, toolOutputsIncluded: false, ...extra,
 }) as Event;
 
-async function ready(opts: { convs?: ConversationSummary[]; hello?: Partial<Hello>; seed?: (b: FakeBridge) => void } = {}) {
+async function ready(opts: { partial?: boolean; convs?: ConversationSummary[]; hello?: Partial<Hello>; seed?: (b: FakeBridge) => void } = {}) {
   const bridge = new FakeBridge(opts.hello ? { hello: opts.hello } : {});
   opts.seed?.(bridge);
   await bridge.start();
@@ -26,18 +26,72 @@ async function ready(opts: { convs?: ConversationSummary[]; hello?: Partial<Hell
   const convs = opts.convs ?? [summary("c1"), summary("c2", { title: "Other chat" })];
   daemon.on("ping", (cmd, d) => {
     d.reply(cmd, { type: "pong" });
-    if (!(cmd as { updateStatusOnly?: boolean }).updateStatusOnly) d.push({ type: "conversations_list", conversations: convs, folders: [] } as Event);
+    if (!(cmd as { updateStatusOnly?: boolean }).updateStatusOnly && !opts.partial) d.push({ type: "conversations_list", conversations: convs, folders: [] } as Event);
   });
   daemon.on("get_history_revisions", (cmd, d) => d.reply(cmd, { type: "history_revisions", revs: {} }));
   daemon.on("load_conversation", (cmd, d) => d.reply(cmd, loaded((cmd as { convId: string }).convId)));
   app.start();
-  await until(() => app!.client.status.value === "ready" && app!.sidebar.loaded.value);
+  await until(() => app!.client.status.value === "ready" && (opts.partial || app!.sidebar.loaded.value));
   return { bridge, daemon, app };
 }
 
 const calls = (b: FakeBridge, method: string) => b.calls.filter((c) => c.method === method).map((c) => c.params as Record<string, any>);
 
 describe("completion notifications (§16)", () => {
+  for (const change of ["opened", "disabled", "muted", "policy", "folder", "deleted", "patched", "missing", "partial", "restored"] as const) {
+    test(`late snippet after ${change} respects current notification eligibility`, async () => {
+      const { app, daemon, bridge } = await ready({ partial: change === "partial" || change === "restored" });
+      app.settings.update({ notifyOnComplete: true });
+      let peek: { reqId?: string } | undefined;
+      daemon.on("load_conversation", (cmd, d) => {
+        if (cmd.type !== "load_conversation") return;
+        if (cmd.peek) peek = cmd;
+        else d.reply(cmd, loaded(cmd.convId));
+      });
+      const chat = summary("c2", { folderId: "folder" });
+      daemon.push(
+        { type: "conversation_updated", summary: { ...chat, streaming: true } },
+        { type: "conversation_updated", summary: chat, ownerTurnFinished: true },
+      );
+      await until(() => !!peek);
+      switch (change) {
+        case "opened":
+          app.openConversation("c2");
+          expect(calls(bridge, "notifications.remove")).toContainEqual({ threadId: "c2" });
+          break;
+        case "disabled": await app.ops.notify.setEnabled(false); break;
+        case "muted": daemon.push({ type: "conversation_updated", summary: { ...chat, muted: true } }); break;
+        case "policy": daemon.push({ type: "conversation_updated", summary: { ...chat, notificationsMuted: true } }); break;
+        case "folder":
+          daemon.push({ type: "sidebar_state_patched", folders: [
+            { id: "folder", name: "Folder", parentId: null, pinned: false, sortOrder: 0, createdAt: 1, updatedAt: 1, muted: true },
+          ] });
+          break;
+        case "deleted": daemon.push({ type: "conversation_deleted", convId: "c2" }); break;
+        case "patched": daemon.push({ type: "sidebar_state_patched", removedConversationIds: ["c2"] }); break;
+        case "missing": daemon.push({ type: "conversations_list", conversations: [summary("c1")], folders: [] }); break;
+        case "partial":
+          daemon.push({ type: "conversations_list", conversations: [summary("c1")], folders: [],
+            sidebarPartial: { remaining: 1, folderConversationCounts: {} } });
+          break;
+        case "restored":
+          daemon.push({ type: "conversation_deleted", convId: "c2" }, { type: "conversation_updated", summary: chat });
+          break;
+      }
+      daemon.reply(peek!, loaded("c2", { entries: [{ type: "ai", blocks: [{ type: "text", text: "Late preview" }], metadata: null }] }));
+      // Drain the previous reply through the client, including its async continuation.
+      expect(await app.client.probe()).toBe(true);
+      const posts = calls(bridge, "notifications.post");
+      if (change === "partial") {
+        expect(app.sidebar.loaded.peek()).toBe(false);
+        expect(app.sidebar.conversations.peek().has("c2")).toBe(false);
+        expect(posts).toMatchObject([{ threadId: "c2", body: "Late preview" }]);
+      } else {
+        expect(posts).toHaveLength(0);
+      }
+    });
+  }
+
   test("one bridge burst publishes one sidebar revision and preserves intermediate completions", async () => {
     const { app, bridge, daemon } = await ready();
     app.settings.update({ notifyOnComplete: true });
