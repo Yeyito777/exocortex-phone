@@ -54,6 +54,12 @@ export class TranscriptStore {
     };
   }
 
+  /** A pending snapshot write can outlive LRU eviction. It needs no delta base. */
+  releaseBase(): void {
+    this.baseRevision++;
+    this.historyBase = null;
+  }
+
   private prepareBase(entries: DisplayEntry[]): void {
     const revision = ++this.baseRevision;
     setTimeout(() => {
@@ -192,6 +198,7 @@ export class Transcripts {
     this.recent = [convId, ...this.recent.filter((id) => id !== convId)];
     while (this.recent.length > MEMORY_MAX) {
       const evict = this.recent.pop()!;
+      this.stores.get(evict)?.releaseBase();
       this.stores.delete(evict);
     }
   }
@@ -207,25 +214,38 @@ export class Transcripts {
   // ── on-device cache ───────────────────────────────────────────────
 
   private cacheIndex: string[] = [];
+  private warmGeneration = 0;
+
+  /** Memory warning: stop speculative reads without touching durable snapshots.
+   * Keep local echoes until their sends have been reconciled. */
+  releaseWarm(open: string | null): void {
+    this.warmGeneration++;
+    for (const [id, store] of this.stores) {
+      if (id === open || store.current.messages.some((m) => m.kind === "user" && m.optimistic)) continue;
+      store.releaseBase();
+      this.stores.delete(id);
+    }
+    this.recent = this.recent.filter((id) => this.stores.has(id));
+  }
 
   /** One native read per idle slice. Do not transfer and parse up to eight
    * transcripts in one frame, or overwrite a newer index from storage. */
   warmRecent(): () => void {
     const ids = this.cacheIndex.slice();
-    let stopped = false;
+    const generation = ++this.warmGeneration;
     const next = () => {
-      if (stopped || !ids.length || this.stores.size >= MEMORY_MAX) return;
+      if (generation !== this.warmGeneration || !ids.length || this.stores.size >= MEMORY_MAX) return;
       const id = ids.shift()!;
       if (this.stores.has(id) || !this.cacheIndex.includes(id)) schedule();
       else void this.hydrateFromCache([id], true).then(schedule);
     };
     const schedule = () => {
-      if (stopped || !ids.length) return;
+      if (generation !== this.warmGeneration || !ids.length) return;
       if (typeof requestIdleCallback === "function") requestIdleCallback(next);
       else setTimeout(next, 80);
     };
     schedule();
-    return () => { stopped = true; };
+    return () => { if (generation === this.warmGeneration) this.warmGeneration++; };
   }
 
   /** The index as read with the rest of the boot keys (saves a storage round trip). */
@@ -236,9 +256,11 @@ export class Transcripts {
 
   /** Hydrate stores for cached transcripts (all at once: one getMany). */
   async hydrateFromCache(convIds: string[], warming = false): Promise<void> {
+    const generation = this.warmGeneration;
     const keys = convIds.map((id) => `cache/conv/${keySegment(id)}`);
     const before = convIds.map((id) => this.stores.get(id));
     const values = await this.persist.getManyJSON(keys);
+    if (warming && generation !== this.warmGeneration) return;
     convIds.forEach((id, i) => {
       const c = values[keys[i]!] as CachedTranscript | undefined;
       if (!c || c.v !== CACHE_VERSION || Date.now() - c.savedAt > CACHE_MAX_AGE_MS || c.state?.convId !== id) return;
@@ -257,7 +279,9 @@ export class Transcripts {
 
   saveSoon(convId: string): void {
     const store = this.stores.get(convId);
-    if (!store) return;
+    // While syncing, toCache() returns null, which would erase the last
+    // good snapshot on a background flush and displace another recent chat.
+    if (!store?.current.loaded) return;
     this.persist.schedule(`cache/conv/${keySegment(convId)}`, 1200, () => store.toCache());
     if (this.cacheIndex[0] !== convId) {
       const evicted = [convId, ...this.cacheIndex.filter((id) => id !== convId)];

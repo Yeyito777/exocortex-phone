@@ -313,6 +313,7 @@ export class App {
         if (this.ui.page.value !== "chat" || this.currentDraftId() !== live.draftId || this.appState.value === "background") void this.voice.suspend();
       }),
       this.bridge.on("memory.warning", () => {
+        this.transcripts.releaseWarm(this.ui.openConvId.peek());
         this.images.releaseUnused();
         this.bridge.send("shell.log", { level: "warn", message: "memory warning" });
       }),
@@ -334,7 +335,8 @@ export class App {
       // The open chat's local live turn lights its sidebar row before the daemon summary does.
       effect(() => {
         const id = this.ui.openConvId.value;
-        const streaming = id ? this.transcripts.peek(id)?.streaming.value ?? false : false;
+        // A cold selection is published before openConversation requests its store.
+        const streaming = id ? this.transcripts.get(id).streaming.value : false;
         this.sidebar.localStreaming.value = streaming ? id : null;
       }),
       // Persist the authoritative (pre-optimistic) sidebar: 500 ms after structural
