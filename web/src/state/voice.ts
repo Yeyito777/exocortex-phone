@@ -417,18 +417,20 @@ export class VoiceStore {
     const live = this.live.peek();
     if (live?.draftId === draftId) {
       this.stopTicker();
-      this.live.value = null;
-      if (live.current) await this.app.bridge.call("audio.cancel").catch(() => {});
-      for (const s of live.segments) void this.app.bridge.call("audio.delete", { recordingId: s.recordingId }).catch(() => {});
-      // The in-progress segment may already exist natively (cancel only discards the live one).
-      if (live.current) void this.app.bridge.call("audio.delete", { recordingId: live.current }).catch(() => {});
-      this.writeSaved(draftId, null);
+      // Release the draft before awaiting native cleanup. By the time it
+      // replies the user may already have recorded again in the same chat.
       batch(() => {
+        this.live.value = null;
+        this.writeSaved(draftId, null);
         this.errorFor(draftId).value = null;
         this.elapsedMs.value = 0;
         this.samples.value = new Array(WAVEFORM_SAMPLES).fill(0);
       });
       this.app.haptic("light");
+      if (live.current) await this.app.bridge.call("audio.cancel").catch(() => {});
+      for (const s of live.segments) void this.app.bridge.call("audio.delete", { recordingId: s.recordingId }).catch(() => {});
+      // The in-progress segment may already exist natively (cancel only discards the live one).
+      if (live.current) void this.app.bridge.call("audio.delete", { recordingId: live.current }).catch(() => {});
       return;
     }
     if (this.jobs.peek().has(draftId)) {
@@ -506,8 +508,10 @@ export class VoiceStore {
       batch(() => {
         this.jobs.value = jobs;
         this.writeSaved(draftId, null);
-        this.elapsedMs.value = 0;
-        this.samples.value = new Array(WAVEFORM_SAMPLES).fill(0);
+        if (!this.live.peek()) {
+          this.elapsedMs.value = 0;
+          this.samples.value = new Array(WAVEFORM_SAMPLES).fill(0);
+        }
         this.inserted.value = { draftId, seq: (this.inserted.peek()?.seq ?? 0) + 1 };
       });
       for (const s of sv.segments) void this.app.bridge.call("audio.delete", { recordingId: s.recordingId }).catch(() => {});

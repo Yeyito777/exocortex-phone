@@ -63,3 +63,43 @@ test("temporary failure to list interrupted audio does not lose the last segment
   await voice.suspend();
   expect(voice.savedFor("c1")?.segments.map(s => s.recordingId)).toEqual([...bridge.recordings.keys()]);
 });
+
+test("a late transcript cannot reset another chat's paused meter", async () => {
+  const { app, voice, daemon, bridge } = await ready();
+  let reply: (() => void) | undefined;
+  daemon.on("transcribe_audio", (cmd, d) => {
+    reply = () => d.reply(cmd, { type: "transcription_result", text: "first" } as Event);
+  });
+  await voice.start("c1");
+  const done = voice.finish("c1");
+  await until(() => !!reply);
+  app.openConversation("c2");
+  await voice.start("c2");
+  voice.onLevel({ recordingId: bridge.recordingId!, level: 0.7, elapsedMs: 1000 });
+  await voice.pause();
+  reply!();
+  await done;
+  expect(app.drafts.get("c1")).toBe("first");
+  expect(app.drafts.get("c2")).toBe("");
+  expect(voice.elapsedMs.peek()).toBe(1000);
+  expect(voice.samples.peek()).toContain(0.7);
+});
+
+test("slow cancel acknowledgement cannot clear the next saved recording", async () => {
+  const { voice, bridge } = await ready();
+  let ack!: () => void;
+  bridge.handlers["audio.cancel"] = () => {
+    bridge.recordingId = null;
+    return new Promise<null>(resolve => { ack = () => resolve(null); });
+  };
+  await voice.start("c1");
+  const cancelling = voice.cancel("c1");
+  await voice.start("c1");
+  const id = bridge.recordingId;
+  expect(id).toBeTruthy();
+  await voice.suspend();
+  ack();
+  await cancelling;
+  expect(voice.savedFor("c1")?.segments.map(s => s.recordingId)).toEqual([id!]);
+  expect(JSON.parse(bridge.storage.get("voice/c1")!).segments[0].recordingId).toBe(id);
+});
