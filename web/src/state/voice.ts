@@ -85,6 +85,7 @@ export class VoiceStore {
   private ticker: ReturnType<typeof setInterval> | null = null;
   private lastLevelAt = 0;
   private restoreState: "loading" | "failed" | "ready" = "loading";
+  private readonly stops = new WeakMap<LiveSession, Promise<Recording | null>>();
   private stopping: Promise<void> | null = null;
 
   constructor(private readonly app: App) {}
@@ -330,14 +331,24 @@ export class VoiceStore {
 
   /** End the live session, keeping its audio as the draft's saved recording. */
   private toSaved(live: LiveSession, last: Recording | null): void {
-    const segments = last ? [...live.segments, last] : live.segments;
+    // Pause may already have appended the same segment while we waited.
+    const segments = last && live.current === last.recordingId ? [...live.segments, last] : live.segments;
     batch(() => {
       this.live.value = null;
       this.writeSaved(live.draftId, segments.length ? { v: 1, draftId: live.draftId, segments, updatedAt: Date.now() } : null);
     });
   }
 
-  private async stopCurrent(live: LiveSession): Promise<Recording | null> {
+  // Pause, finish and background can overlap before the bridge replies.
+  private stopCurrent(live: LiveSession): Promise<Recording | null> {
+    const pending = this.stops.get(live);
+    if (pending) return pending;
+    const stop = this.stopSegment(live);
+    this.stops.set(live, stop);
+    return stop;
+  }
+
+  private async stopSegment(live: LiveSession): Promise<Recording | null> {
     if (!live.current) return null;
     try {
       return await this.app.bridge.call("audio.stop");
@@ -346,7 +357,8 @@ export class VoiceStore {
       try {
         return (await this.app.bridge.call("audio.list")).recordings.find((r) => r.recordingId === live.current) ?? null;
       } catch {
-        return null;
+        // A temporary storage error must not erase our only reference.
+        return { recordingId: live.current, mimeType: "audio/wav", durationMs: Date.now() - live.currentStartedAt, sizeBytes: 0, createdAt: live.currentStartedAt };
       }
     }
   }
@@ -357,7 +369,7 @@ export class VoiceStore {
     this.stopTicker();
     const rec = await this.stopCurrent(live);
     const cur = this.live.peek();
-    if (cur?.attempt !== live.attempt) return;
+    if (cur !== live) return;
     this.live.value = { ...cur, phase: "paused", current: null, segments: rec ? [...cur.segments, rec] : cur.segments };
     this.pushLevel(0);
     this.persistLive();
