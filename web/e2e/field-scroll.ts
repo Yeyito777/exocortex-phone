@@ -54,7 +54,8 @@ try {
   };
   await page.evaluate((reply) => {
     const store = ((window as any).__exoApp as App).transcripts.get("c1");
-    store.state.value = { ...store.current, messages: [...store.current.messages, reply] };
+    store.loading.value = false;
+    store.state.value = { ...store.current, loaded: true, fromCache: false, messages: [...store.current.messages, reply] };
   }, reply);
   await page.locator('[data-key="answer"]').waitFor();
   await frame();
@@ -88,6 +89,54 @@ try {
     console.log(`Character 2700 at y=${top} after rotation to ${viewport.width}`);
     assert.ok(Math.abs(top - y) <= 23, `Lost the line while rotating: ${y} → ${top}`);
   }
+
+  // Work view shows streaming markdown. Keep reading the same columns through token updates.
+  await page.locator(".jump-latest.shown").tap();
+  await frame();
+  const stream = (text: string) => page.evaluate((text) => {
+    const app = (window as any).__exoApp as App;
+    app.setView("work");
+    const store = app.transcripts.get("c1");
+    const pending = store.current.pending ?? {
+      key: "live", metadata: { startedAt: Date.now(), endedAt: null, model: "claude-haiku-5-5", tokens: 0 },
+      blockOffset: 0, committed: [], hydrated: false,
+    };
+    store.state.value = { ...store.current, pending: { ...pending, blocks: [{ type: "text", text }] } };
+  }, text);
+  const code = "```\n" + ("long row " + "x".repeat(170) + "\n").repeat(42);
+  const pre = page.locator(".code-block pre");
+  await stream(code);
+  await pre.waitFor();
+  await pre.evaluate((el) => { el.scrollLeft = 240; });
+  assert.equal(await pre.evaluate((el) => el.scrollLeft), 240);
+  await stream(code + "next line");
+  await page.waitForFunction(() => document.querySelector(".code-block pre")?.textContent?.includes("next line"));
+  const left = await pre.evaluate((el) => el.scrollLeft);
+  await page.locator('[data-code-action="wrap"]').tap();
+  await stream(code + "next line\nwrapped line");
+  await page.waitForFunction(() => document.querySelector(".code-block pre")?.textContent?.includes("wrapped line"));
+  const wrap = await page.locator('[data-code-action="wrap"]').getAttribute("aria-pressed");
+  const full = code + "next line\nwrapped line\n" + "x".repeat(1200) + "end of source";
+  await stream(full);
+  await page.locator(".code-note").waitFor();
+  await page.locator('[data-code-action="copy"]').tap();
+  const copied = await page.evaluate(() => {
+    const bridge = ((window as any).__exoApp as App).bridge as FakeBridge;
+    return bridge.calls.find((c) => c.method === "clipboard.writeText")?.params;
+  });
+  assert.deepEqual(copied, { text: full.slice(4) });
+  const table = full + "\n```\n\n| One | Two | Three | Four | Five |\n|---|---|---|---|---|\n" + "| a | b | c | d | e |\n".repeat(180);
+  await stream(table);
+  const grid = page.locator(".table-scroll");
+  await grid.waitFor();
+  await grid.evaluate((el) => el.scrollTo(140, 1700));
+  const position = () => grid.evaluate((el) => [el.scrollLeft, el.scrollTop]);
+  assert.deepEqual(await position(), [140, 1700]);
+  await stream(table + "| new row | b | c | d | e |\n");
+  await page.waitForFunction(() => document.querySelector(".table-scroll")?.textContent?.includes("new row"));
+  const result = { left, wrap, table: await position() };
+  console.log("Streaming markdown", result);
+  assert.deepEqual(result, { left: 240, wrap: "true", table: [140, 1700] });
   assert.deepEqual(errors, []);
 } finally {
   await browser.close();

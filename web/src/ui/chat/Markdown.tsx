@@ -1,5 +1,5 @@
 import { memo } from "preact/compat";
-import { useEffect, useMemo, useRef, useState } from "preact/hooks";
+import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "preact/hooks";
 import { libsVersion } from "../../markdown/lazy";
 import { renderMarkdown, type RenderedBlock } from "../../markdown/render";
 import { dlog } from "../../util/debug";
@@ -34,6 +34,34 @@ function useThrottledText(text: string, live: boolean): string {
   return interval ? shown : text;
 }
 
+/** Keep the browser's actual scroller (and the Wrap toggle) alive while the
+ * markdown renderer replaces a growing fence or table, even at completion. */
+const ScrollBlock = memo(function ScrollBlock({ html }: { html: string }) {
+  const ref = useRef<HTMLDivElement>(null);
+  useLayoutEffect(() => {
+    const root = ref.current!;
+    const block = root.firstElementChild as HTMLElement | null;
+    if (!block) { root.innerHTML = html; return; }
+    const template = document.createElement("template");
+    template.innerHTML = html;
+    const next = template.content.firstElementChild as HTMLElement;
+    const scroller = block.querySelector(":scope > pre, :scope > .table-scroll");
+    const incoming = next.querySelector(":scope > pre, :scope > .table-scroll");
+    if (!scroller || !incoming || scroller.tagName !== incoming.tagName || block.dataset.lang !== next.dataset.lang) {
+      root.replaceChildren(next);
+      return;
+    }
+    // Open and Copy must use the newest full source even beyond the preview limit.
+    if (next.dataset.src) block.dataset.src = next.dataset.src;
+    scroller.className = incoming.className;
+    scroller.replaceChildren(...incoming.childNodes);
+    block.querySelector(".code-note, .table-note")?.remove();
+    const note = next.querySelector(".code-note, .table-note");
+    if (note) scroller.after(note);
+  }, [html]);
+  return <div class="mdb" ref={ref} />;
+});
+
 /**
  * Markdown text. Each top-level block is its own element keyed by position, so
  * while streaming only the growing tail block's innerHTML changes. If a
@@ -58,7 +86,9 @@ export const Markdown = memo(function Markdown({ text, live = false }: { text: s
   prev.current = blocks;
   return (
     <div class="md">
-      {blocks.map((b, i) => <div class="mdb" key={i} dangerouslySetInnerHTML={{ __html: b.html }} />)}
+      {blocks.map((b, i) => b.html.startsWith('<div class="code-block"') || b.html.startsWith('<div class="md-table"')
+        ? <ScrollBlock key={i} html={b.html} />
+        : <div class="mdb" key={i} dangerouslySetInnerHTML={{ __html: b.html }} />)}
     </div>
   );
 });
