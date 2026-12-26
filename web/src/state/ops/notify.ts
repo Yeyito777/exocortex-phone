@@ -217,11 +217,12 @@ export class CompletionNotifier {
         if (!p) return;
         if (app.ui.navigationRevision !== p.navigation || Date.now() > p.until) { this.pendingTap = null; return; }
         if (convs.has(p.convId)) {
-          this.pendingTap = null;
           queueMicrotask(() => {
-            if (app.ui.navigationRevision === p.navigation && app.sidebar.conversations.peek().has(p.convId)) {
-              app.openConversation(p.convId);
-            }
+            // Another cache page can replace this one before navigation.
+            // Keep the tap until its row is still there at the actual open.
+            if (this.pendingTap !== p || !app.sidebar.conversations.peek().has(p.convId)) return;
+            this.pendingTap = null;
+            if (app.ui.navigationRevision === p.navigation && Date.now() <= p.until) app.openConversation(p.convId);
           });
         }
       }),
@@ -399,7 +400,10 @@ export class CompletionNotifier {
   private async snippet(convId: string, kind: PingKind = "finished"): Promise<string | null> {
     const { app } = this;
     const store = app.transcripts.peek(convId);
-    const s = app.ui.openConvId.peek() === convId ? store?.current : undefined;
+    // A warm transcript can be loaded from the previous subscription
+    // while the reopen or reconnect is still catching up.
+    const s = app.ui.openConvId.peek() === convId && store && !store.loading.peek() && !store.loadError.peek()
+      ? store.current : undefined;
     if (kind === "error" && s?.loaded) {
       for (let i = s.messages.length - 1; i >= 0; i--) {
         const m = s.messages[i]!;

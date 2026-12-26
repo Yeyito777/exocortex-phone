@@ -179,3 +179,58 @@ test("a peer's pin patch cannot mask the refusal of a folder move", async () => 
   expect(await app.sidebarActions.moveItems(["c:a"], "f")).toBe(false);
   expect(app.sidebar.conversations.peek().get("a")).toMatchObject({ pinned: true, folderId: null });
 });
+
+test("switching back to a warm chat before the new load cannot repeat its old banner", async () => {
+  const { app, daemon, bridge } = await setup();
+  app.sidebar.replaceAll([summary("a"), summary("b")], []);
+  const message = (text: string) => ({
+    type: "system", text, metadata: { startedAt: 3, endedAt: 3, model: "m", tokens: 0, kind: "sent_message", sent: { route: "phone" } },
+  });
+  daemon.on("load_conversation", (cmd, d) => d.reply(cmd, loaded("a", [message("Old post")])));
+  app.openConversation("a");
+  await until(() => app.transcripts.get("a").current.loaded);
+  daemon.on("load_conversation", (cmd, d) => {
+    if (cmd.type === "load_conversation" && cmd.peek) d.reply(cmd, loaded("a", [message("New post")]));
+  });
+  app.openConversation("b");
+  app.openConversation("a");
+  bridge.emit({ type: "app.state", state: "background" });
+  daemon.push({ type: "conversation_updated", summary: summary("a"), ownerMessage: true });
+  await until(() => calls(bridge, "notifications.post").length === 1);
+  expect(calls(bridge, "notifications.post")[0]).toMatchObject({ body: "New post" });
+});
+
+test("deferred deletion cleanup cannot undo a notification tap on a restored chat", async () => {
+  const { app, daemon, bridge } = await setup();
+  app.sidebar.replaceAll([summary("a")], []);
+  daemon.on("load_conversation", (cmd, d) => d.reply(cmd, loaded("a", [{ type: "user", text: "History" }])));
+  app.openConversation("a");
+  const store = app.transcripts.get("a");
+  await until(() => store.current.loaded);
+  daemon.push({ type: "sidebar_state_patched", removedConversationIds: ["a"] });
+  daemon.push({ type: "conversation_restored", summary: summary("a") });
+  bridge.emit({ type: "notifications.tapped", tap: { id: "tap-a", data: { convId: "a" } } });
+  await app.client.probe();
+  expect(app.ui.openConvId.peek()).toBe("a");
+  expect(app.transcripts.peek("a")).toBe(store);
+});
+
+test("a tapped chat missing again before the deferred open still opens on reconnect", async () => {
+  const { app, bridge, daemon } = await setup();
+  bridge.dropSSH();
+  await until(() => app.client.status.peek() !== "ready");
+  bridge.emit({ type: "notifications.tapped", tap: { id: "tap-a", threadId: "a" } });
+  await Promise.resolve();
+  // A partial cached sidebar is swapped out before navigation runs.
+  app.sidebar.replaceAll([summary("a")], [], true);
+  app.sidebar.replaceAll([summary("b")], [], true);
+  await Promise.resolve();
+  expect(app.ui.openConvId.peek()).toBeNull();
+  daemon.on("ping", (cmd, d) => {
+    d.reply(cmd, { type: "pong" });
+    d.push({ type: "conversations_list", conversations: [summary("a"), summary("b")], folders: [] });
+  });
+  bridge.setSSH({ state: "connected" });
+  await until(() => app.client.status.peek() === "ready" && app.sidebar.conversations.peek().has("a"));
+  expect(app.ui.openConvId.peek()).toBe("a");
+});

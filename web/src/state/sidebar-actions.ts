@@ -134,7 +134,7 @@ export class SidebarActions {
   }
 
   private forgetOpen(convId: string): void {
-    if (this.app.ui.openConvId.peek() !== convId) return;
+    if (this.app.ui.openConvId.peek() !== convId || this.app.sidebar.authConversations.peek().has(convId)) return;
     batch(() => {
       this.app.ui.openConvId.value = null;
       this.app.sidebar.removeQueuedFor(convId);
