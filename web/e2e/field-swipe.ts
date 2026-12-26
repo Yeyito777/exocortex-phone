@@ -138,6 +138,36 @@ try {
   await editor.fill("/frobnicate now");
   assert.match(await page.locator(".picker-hint.warning").innerText(), /^Unknown command/);
   console.log("PASS command usage and warning");
+
+  // A failed send can restore its reply while the chat is offscreen.
+  await page.evaluate(() => ((window as any).__exoApp as App).setPage("sidebar"));
+  await page.waitForFunction(() => {
+    const pager = document.querySelector(".pager")!;
+    return pager.scrollLeft === pager.clientWidth && document.activeElement?.tagName !== "TEXTAREA";
+  });
+  await page.evaluate(() => {
+    const app = (window as any).__exoApp as App;
+    const sent = app.heldSends.peek().find(h => h.replyTo)!;
+    app.chatReplies.value = new Map([[sent.convId, sent.replyTo!]]);
+  });
+  await page.locator(".reply-bar").waitFor({ state: "attached" });
+  const frames = () => page.evaluate(() => new Promise<void>(resolve =>
+    requestAnimationFrame(() => requestAnimationFrame(() => requestAnimationFrame(() => resolve())))));
+  await frames();
+  const restoredFocus = await editor.evaluate(el => el === document.activeElement);
+
+  // The new-chat focus delay must not outlive the navigation that scheduled it.
+  await page.clock.install();
+  await page.evaluate(() => ((window as any).__exoApp as App).openConversation(null));
+  await page.locator(".new-chat-model").waitFor();
+  await frames();
+  await page.evaluate(() => ((window as any).__exoApp as App).setPage("sidebar"));
+  await frames();
+  await page.clock.runFor(500);
+  const delayedFocus = await editor.evaluate(el => el === document.activeElement);
+  assert.deepEqual({ restoredFocus, delayedFocus }, { restoredFocus: false, delayedFocus: false },
+    "neither a restored reply nor delayed new chat focus should steal the sidebar keyboard");
+  console.log("PASS sidebar focus after reply restoration and quick back");
 } finally {
   await browser.close();
 }

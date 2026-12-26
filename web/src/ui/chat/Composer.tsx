@@ -132,14 +132,19 @@ export function Composer({ draftId, convId }: { draftId: string; convId: string 
   const replyId = convId ? app.chatReplies.value.get(convId)?.id ?? null : null;
   const lastReply = useRef(replyId);
   useEffect(() => {
-    if (replyId && replyId !== lastReply.current) editor.current?.focus();
+    if (replyId && replyId !== lastReply.current && app.ui.page.peek() === "chat") editor.current?.focus();
     lastReply.current = replyId;
   }, [replyId]);
 
   // New chat: focus the composer.
   const rev = app.ui.newChatRevision.value;
   useEffect(() => {
-    if (!convId && rev > 0 && app.ui.page.peek() === "chat") setTimeout(() => editor.current?.focus(), 350);
+    if (convId || !rev || app.ui.page.peek() !== "chat") return;
+    const navigation = app.ui.navigationRevision;
+    const timer = setTimeout(() => {
+      if (app.ui.navigationRevision === navigation && app.ui.page.peek() === "chat") editor.current?.focus();
+    }, 350);
+    return () => clearTimeout(timer);
   }, [rev]);
 
   const focusEditor = () => editor.current?.focus();
