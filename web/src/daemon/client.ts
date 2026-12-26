@@ -89,7 +89,10 @@ export interface DaemonClientOptions {
 }
 
 interface Pending {
-  stop?: { cmd: Extract<Command, { type: "abort" }>; deadline: number };
+  stop?: Extract<Command, { type: "abort" }>;
+  reqId: string;
+  deadline: number;
+  expire(): void;
   history?: { base: HistoryBase; retry: Command };
   type: string;
   generation: number;
@@ -262,17 +265,23 @@ export class DaemonClient {
     const withId = { ...cmd, reqId } as Command;
     return new Promise<E>((resolve, reject) => {
       if (!this.channelId) return reject(new ConnectionLostError("Not connected to the daemon."));
-      const timer = setTimeout(() => {
-        this.pending.delete(reqId);
+      const expire = () => {
+        clearTimeout(pending.timer);
+        if (this.pending.get(reqId) === pending) this.pending.delete(reqId);
         reject(new RequestTimeoutError(cmd.type, timeoutMs));
-      }, remaining);
+      };
       const base = options.historyBase;
       const history = base && withId.type === "load_conversation" && base.convId === withId.convId && !withId.initialBackfill
         ? { base, retry: withId } : undefined;
-      const stop = withId.type === "abort" && withId.expectedTurnId ? { cmd: withId, deadline: started + timeoutMs } : undefined;
-      this.pending.set(reqId, { stop, history, type: cmd.type, generation: this.generation, resolve: resolve as (e: Event) => void, reject, accept: options.accept, resolveOn: options.resolveOn, timer });
-      if (history && withId.type === "load_conversation") this.write({ ...withId, cachedEntryHashes: history.base.hashes });
-      else this.write(withId);
+      const stop = withId.type === "abort" && withId.expectedTurnId ? withId : undefined;
+      const pending: Pending = {
+        reqId, stop, history, type: cmd.type, generation: this.generation,
+        resolve: resolve as (e: Event) => void, reject, accept: options.accept, resolveOn: options.resolveOn,
+        deadline: started + timeoutMs, expire, timer: setTimeout(expire, remaining),
+      };
+      this.pending.set(reqId, pending);
+      if (history && withId.type === "load_conversation") this.write({ ...withId, cachedEntryHashes: history.base.hashes }, pending);
+      else this.write(withId, pending);
     });
   }
 
@@ -342,9 +351,9 @@ export class DaemonClient {
       // Retry only a Stop bound to the original turn. Keep its request id and
       // original timeout, including when the app has been suspended past it.
       for (const p of this.pending.values()) {
-        if (p.stop && p.generation !== generation && Date.now() < p.stop.deadline) {
+        if (p.stop && p.generation !== generation) {
           p.generation = generation;
-          this.write(p.stop.cmd);
+          this.write(p.stop, p);
         }
       }
       const ctx: ConnectedContext = {
@@ -404,13 +413,20 @@ export class DaemonClient {
     if (retry && !this.stopped) this.scheduleRetry();
   }
 
-  private write(cmd: Command): void {
+  private write(cmd: Command, pending?: Pending): void {
     const channelId = this.channelId;
     if (!channelId) return;
     const data = JSON.stringify(cmd) + "\n";
-    this.writeChain = this.writeChain.then(
-      () => this.channelId === channelId ? this.bridge.call("channel.write", { channelId, data }) : null,
-    ).catch((err) => {
+    this.writeChain = this.writeChain.then(() => {
+      if (this.channelId !== channelId) return;
+      // An earlier write may have held the channel past this request's
+      // timeout. After suspension even its timer may not have run yet.
+      if (pending) {
+        if (this.pending.get(pending.reqId) !== pending) return;
+        if (Date.now() >= pending.deadline) return pending.expire();
+      }
+      return this.bridge.call("channel.write", { channelId, data });
+    }).catch((err) => {
       if (this.channelId !== channelId) return;
       this.log("warn", "channel write failed", errorText(err));
       this.handleClosed(errorText(err));
@@ -530,7 +546,7 @@ export class DaemonClient {
         if (!pending || !pending.history) continue;
         const full = expandHistory(page, pending.history.base);
         if (!full) {
-          this.write(pending.history.retry);
+          this.write(pending.history.retry, pending);
           delete pending.history;
           continue;
         }
