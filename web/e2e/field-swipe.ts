@@ -209,6 +209,24 @@ try {
   });
   assert.deepEqual(firstFrame, { onOpen: "Private to B", saved: "Private to B plus this" });
   console.log("PASS first-frame input keeps the saved draft");
+  // A failed send prepends the rejected text to whatever he is typing.
+  // Keep the IME's marked range native until it commits.
+  await editor.fill("Next ");
+  await session.send("Input.imeSetComposition", { text: "あ", selectionStart: 1, selectionEnd: 1 });
+  await page.evaluate(() => {
+    const app = (window as any).__exoApp as App;
+    const store = app.transcripts.get("c2");
+    store.dispatch({ type: "streaming_started", convId: "c2", provider: "anthropic", model: "test", startedAt: Date.now() });
+    store.dispatch({ type: "text_chunk", convId: "c2", text: "partial" });
+    app.failSend("c2", "Earlier", "Rejected");
+  });
+  await frames();
+  assert.equal(await editor.inputValue(), "Next あ");
+  await session.send("Input.imeSetComposition", { text: "あめ", selectionStart: 2, selectionEnd: 2 });
+  await page.keyboard.insertText("雨");
+  assert.equal(await editor.inputValue(), "Earlier\nNext 雨", "IME commit must preserve text restored mid-composition");
+  assert.equal(await page.evaluate(() => ((window as any).__exoApp as App).drafts.get("c2")), "Earlier\nNext 雨");
+  console.log("PASS live chunk and failed send during composition");
 
   // Pause beyond the midpoint, then return to Chat without letting go.
   // Crossing the midpoint alone must not commit a navigation.

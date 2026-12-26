@@ -68,6 +68,7 @@ export function Editor(props: Props) {
   const ta = useRef<HTMLTextAreaElement>(null);
   const mirror = useRef<HTMLDivElement>(null);
   const grow = useRef<HTMLDivElement>(null);
+  const restoredPrefix = useRef("");
   const live = useRef(props);
   live.current = props;
   const st = useRef({ composing: false, touching: false, lastTouchEnd: 0, lastUserScroll: 0, selfScroll: false, revealQueued: false, emitQueued: false, slash: false, capped: false, painted: null as string | null });
@@ -191,7 +192,11 @@ export function Editor(props: Props) {
     const apply = (v: string) => {
       const el = ta.current;
       if (!el) return;
-      if (el.value !== v && !st.current.composing) {
+      if (st.current.composing) {
+        // Failed sends and late draft loads prepend earlier text. Keep it
+        // in the draft without replacing the IME's marked range on screen.
+        restoredPrefix.current = v.length > el.value.length && v.endsWith(el.value) ? v.slice(0, v.length - el.value.length) : "";
+      } else if (el.value !== v) {
         el.value = v;
         reveal();
       }
@@ -239,7 +244,7 @@ export function Editor(props: Props) {
   const onInput = () => {
     const el = ta.current;
     if (!el) return;
-    live.current.onText(el.value);
+    live.current.onText(restoredPrefix.current + el.value);
     paint(el.value);
     // Typing at the end pins the end now (not a frame later); reveal() handles the rest.
     if (el.selectionEnd === el.value.length && el.scrollHeight > el.clientHeight && !st.current.touching) {
@@ -281,7 +286,14 @@ export function Editor(props: Props) {
           if (e.key === "Enter" && (e.metaKey || e.ctrlKey)) { e.preventDefault(); live.current.onSubmitShortcut?.(); }
         }}
         onCompositionStart={() => { st.current.composing = true; emit(); }}
-        onCompositionEnd={() => { st.current.composing = false; onInput(); }}
+        onCompositionEnd={(e) => {
+          st.current.composing = false;
+          if (restoredPrefix.current) {
+            e.currentTarget.setRangeText(restoredPrefix.current, 0, 0, "preserve");
+            restoredPrefix.current = "";
+          }
+          onInput();
+        }}
         onTouchStart={() => { st.current.touching = true; }}
         onTouchEnd={() => { st.current.touching = false; st.current.lastTouchEnd = performance.now(); }}
         onTouchCancel={() => { st.current.touching = false; st.current.lastTouchEnd = performance.now(); }}
