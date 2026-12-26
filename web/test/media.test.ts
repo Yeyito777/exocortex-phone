@@ -440,15 +440,50 @@ describe("queue", () => {
     expect(app.queueOps.delivering.value.size).toBe(0);
   });
 
+  for (const revision of [{ text: "from terminal" }, { timing: "next-turn" }, { images: [IMG] }, null]) {
+    test(`stale queue actions leave a peer's ${revision ? Object.keys(revision)[0] : "removal"} intact`, async () => {
+      const { app, daemon } = await ready();
+      daemon.push({ type: "queue_updated", messages: [entry("q")] });
+      await until(() => !!app.queueOps.entry("q"));
+      const original = app.queueOps.entry("q")!;
+      app.drafts.set("c1", "my draft");
+      const messages = revision ? [entry("q", revision)] : [];
+      daemon.push({ type: "queue_updated", messages });
+      await until(() => app.queueOps.entry("q") !== original);
+      daemon.on("unqueue_message", (cmd, d) => d.reply(cmd, { type: "ack" }));
+      daemon.on("update_queued_message", (cmd, d) => d.reply(cmd, { type: "ack" }));
+      expect(await app.queueOps.pullBack(original)).toBe(false);
+      expect(await app.queueOps.remove(original)).toBe(false);
+      await expect(app.queueOps.update(original, "old edit", "message-end", [])).rejects.toThrow(/changed|removed/);
+      expect(daemon.types()).not.toContain("unqueue_message");
+      expect(daemon.types()).not.toContain("update_queued_message");
+      expect(app.sidebar.queue.value).toEqual(messages);
+      expect(app.drafts.get("c1")).toBe("my draft");
+    });
+  }
+
+  test("a refreshed queue with identical images still allows pull-back", async () => {
+    const { app, daemon } = await ready();
+    const q = entry("q", { images: [IMG] });
+    daemon.push({ type: "queue_updated", messages: [q] });
+    await until(() => !!app.queueOps.entry("q"));
+    const original = app.queueOps.entry("q")!;
+    daemon.push({ type: "queue_updated", messages: [entry("other"), q] });
+    await until(() => app.sidebar.queue.value.length === 2);
+    daemon.on("unqueue_message", (cmd, d) => d.reply(cmd, { type: "ack" }));
+    expect(await app.queueOps.pullBack(original)).toBe(true);
+    expect(app.attachments.get("c1")).toHaveLength(1);
+  });
+
   test("editing a queued message can steer only an OpenAI conversation", async () => {
     const { app, daemon } = await ready();
     daemon.push({ type: "queue_updated", messages: [entry("q"), entry("idle", { source: "global-idle" })] });
     await until(() => app.sidebar.queue.value.length === 2);
     daemon.on("update_queued_message", (cmd, d) => d.reply(cmd, { type: "ack" }));
-    await app.queueOps.update("q", "first", "steer");
+    await app.queueOps.update(app.queueOps.entry("q")!, "first", "steer");
     app.sidebar.patch("c1", { provider: "openai" });
-    await app.queueOps.update("q", "second", "steer");
-    await app.queueOps.update("idle", "third", "steer");
+    await app.queueOps.update(app.queueOps.entry("q")!, "second", "steer");
+    await app.queueOps.update(app.queueOps.entry("idle")!, "third", "steer");
     expect(daemon.received.filter((c) => c.type === "update_queued_message").map((c) => c.timing))
       .toEqual(["next-turn", "steer", "message-end"]);
   });
@@ -459,7 +494,7 @@ describe("queue", () => {
     await until(() => app.sidebar.queue.value.length === 2);
     let held: { reqId?: string } | null = null;
     daemon.on("unqueue_message", (cmd) => { held = cmd; });
-    const p = app.queueOps.remove("q1");
+    const p = app.queueOps.remove(app.queueOps.entry("q1")!);
     await until(() => held !== null);
     expect(app.queueOps.removing.value.has("q1")).toBe(true);
     expect(app.sidebar.queue.value.some((q) => q.id === "q1")).toBe(true);
@@ -469,7 +504,7 @@ describe("queue", () => {
     expect(app.sidebar.queue.value.map((q) => q.id)).toEqual(["q2"]);
 
     daemon.on("unqueue_message", (cmd, d) => d.reply(cmd, { type: "error", message: "locked" } as Event));
-    expect(await app.queueOps.remove("q2")).toBe(false);
+    expect(await app.queueOps.remove(app.queueOps.entry("q2")!)).toBe(false);
     expect(app.sidebar.queue.value.map((q) => q.id)).toEqual(["q2"]);
     expect(app.queueOps.errors.value.get("q2")).toBe("locked");
   });
@@ -480,7 +515,7 @@ describe("queue", () => {
     await until(() => app.sidebar.queue.value.length === 2);
     daemon.on("update_queued_message", (cmd, d) => d.reply(cmd, { type: "ack" }));
     daemon.on("move_queued_message", (cmd, d) => d.reply(cmd, { type: "ack" }));
-    await app.queueOps.update("q1", "edited", "next-turn", [IMG]);
+    await app.queueOps.update(app.queueOps.entry("q1")!, "edited", "next-turn", [IMG]);
     expect(daemon.received.find((c) => c.type === "update_queued_message")).toMatchObject({ queueId: "q1", text: "edited", timing: "next-turn", images: [IMG] });
     await app.queueOps.move("q2", "up");
     expect(daemon.received.find((c) => c.type === "move_queued_message")).toMatchObject({ queueId: "q2", direction: "up" });

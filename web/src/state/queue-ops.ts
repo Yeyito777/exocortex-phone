@@ -18,6 +18,17 @@ import { fromImageAttachments, splitEnvelopes } from "./attachments";
 
 export const QUEUE_TIMEOUT_MS = 20_000;
 
+export const QUEUE_CHANGED = "This queued message changed or was removed. Reopen the queue to see the latest version.";
+
+/** A peer can edit an entry in place while an action sheet or editor stays open. */
+export function sameQueuedContent(a: QueuedMessageInfo, b: QueuedMessageInfo | undefined): boolean {
+  if (a === b) return true;
+  if (!b || a.id !== b.id || a.convId !== b.convId || a.text !== b.text || a.timing !== b.timing) return false;
+  const left = a.images ?? [], right = b.images ?? [];
+  return left.length === right.length && left.every((image, i) =>
+    image.mediaType === right[i]!.mediaType && image.base64 === right[i]!.base64);
+}
+
 const STANDARD_TIMINGS = ["next-turn", "message-end"] as const;
 const OPENAI_TIMINGS = ["steer", ...STANDARD_TIMINGS] as const;
 
@@ -92,7 +103,12 @@ export class QueueOps {
   }
 
   /** `unqueue_message`; the row stays (marked) until the daemon acknowledges. */
-  async remove(queueId: string): Promise<boolean> {
+  async remove(original: QueuedMessageInfo): Promise<boolean> {
+    const queueId = original.id;
+    if (!sameQueuedContent(original, this.entry(queueId))) {
+      this.app.ui.toast(QUEUE_CHANGED, "warning");
+      return false;
+    }
     if (this.removing.peek().has(queueId)) return false;
     this.mark(queueId, true);
     this.setError(queueId, null);
@@ -117,9 +133,11 @@ export class QueueOps {
     }
   }
 
-  async update(queueId: string, text: string, timing: QueueTiming, images?: ImageAttachment[]): Promise<void> {
-    this.setError(queueId, null);
+  async update(original: QueuedMessageInfo, text: string, timing: QueueTiming, images?: ImageAttachment[]): Promise<void> {
+    const queueId = original.id;
     const q = this.entry(queueId);
+    if (!sameQueuedContent(original, q)) throw new Error(QUEUE_CHANGED);
+    this.setError(queueId, null);
     if (q?.source === "global-idle") timing = "message-end";
     else if (timing === "steer") timing = q && !q.automation ? this.timingFor(q.convId, timing) : "next-turn";
     await this.app.client.request({ type: "update_queued_message", queueId, text, timing, ...(images ? { images } : {}) }, { timeoutMs: QUEUE_TIMEOUT_MS, accept: (e) => e.type === "ack" });
@@ -144,7 +162,7 @@ export class QueueOps {
   async pullBack(q: QueuedMessageInfo): Promise<boolean> {
     this.pulls++;
     try {
-      if (!await this.remove(q.id)) return false;
+      if (!await this.remove(q)) return false;
       const { text, files } = splitEnvelopes(q.text);
       this.app.restoreDraft(q.convId, text, [...files, ...fromImageAttachments(q.images ?? [])]);
       return true;

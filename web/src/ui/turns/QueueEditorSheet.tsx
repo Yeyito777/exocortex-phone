@@ -6,7 +6,7 @@
 import { useComputed } from "@preact/signals";
 import { useEffect, useRef, useState } from "preact/hooks";
 import type { ImageAttachment, QueueTiming } from "../../daemon/types";
-import { queueTimingOptions } from "../../state/queue-ops";
+import { QUEUE_CHANGED, queueTimingOptions, sameQueuedContent } from "../../state/queue-ops";
 import { QUEUE_CHOICES } from "../chat/queue-labels";
 import { useApp } from "../context";
 import { IconClose } from "../icons";
@@ -33,21 +33,22 @@ function QueueEditor({ queueId, onDone, setBusy }: { queueId: string; onDone: ()
   const ta = useRef<HTMLTextAreaElement>(null);
   useEffect(() => { setTimeout(() => ta.current?.focus({ preventScroll: true }), 320); }, []);
   const gone = !entry;
-  const q = entry ?? initial.current;
+  const q = initial.current;
   const provider = useComputed(() => q && app.generation.forConversation(q.convId).provider).value;
   if (!q) return <div class="sheet-form"><div class="sheet-note">This entry is no longer queued.</div></div>;
   const imagesIncomplete = images.some((img) => !img.base64);
   const idle = q.source === "global-idle";
   const options = queueTimingOptions(provider);
   const selected = timing === "steer" ? options[0] : timing;
-  const canSave = !busy && !gone && !imagesIncomplete && (text.trim().length > 0 || images.length > 0);
+  const changed = !sameQueuedContent(q, entry);
+  const canSave = !busy && !changed && !imagesIncomplete && (text.trim().length > 0 || images.length > 0);
   const save = async () => {
     if (!canSave) return;
     setBusy(true);
     setBusyState(true);
     setError(null);
     try {
-      await app.queueOps.update(queueId, text, idle ? "message-end" : selected, images);
+      await app.queueOps.update(q, text, idle ? "message-end" : selected, images);
       setBusy(false);
       onDone();
     } catch (err) {
@@ -63,6 +64,7 @@ function QueueEditor({ queueId, onDone, setBusy }: { queueId: string; onDone: ()
     <div class="sheet-form">
       {error && <div class="sheet-error" role="alert">{error}</div>}
       {gone && !error && <div class="sheet-note warning-text">This entry was delivered or removed meanwhile.</div>}
+      {changed && !gone && !busy && !error && <div class="sheet-note warning-text">{QUEUE_CHANGED}</div>}
       {q.command && <div class="sheet-note">Runs {q.command.name} when ready; edit its arguments.</div>}
       {imagesIncomplete && <div class="sheet-note">Some image bytes are not available on this phone, so this entry can't be saved with its images. Remove them to edit.</div>}
       <textarea ref={ta} class="sheet-textarea" rows={6} value={text} onInput={(e) => setText((e.target as HTMLTextAreaElement).value)} aria-label="Queued message text" />

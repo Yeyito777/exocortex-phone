@@ -46,7 +46,7 @@ export function openQueuedActions(app: App, q: QueuedMessageInfo): void {
         { label: "Move later", icon: <IconArrowDown stroke-width="1.8" />, disabled: !bounds.down || optimistic, run: () => void app.queueOps.move(q.id, "down") },
       ] : []),
       { label: "Copy text", icon: <IconCopy />, run: () => app.copy(q.text) },
-      { label: "Remove from queue", icon: <IconTrash />, destructive: true, run: () => void app.queueOps.remove(q.id) },
+      { label: "Remove from queue", icon: <IconTrash />, destructive: true, run: () => void app.queueOps.remove(q) },
     ],
   });
 }
