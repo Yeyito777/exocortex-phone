@@ -390,7 +390,9 @@ export class AttachmentStore {
       const start = this.get(draftId).length;
       const added: ComposerAttachment[] = [];
       let lastError: string | null = null;
-      for (const [i, file] of files.slice(0, this.remaining(draftId)).entries()) {
+      // A paste may have filled slots while the picker was open.
+      const room = this.remaining(draftId);
+      for (const [i, file] of files.slice(0, room).entries()) {
         const name = source === "photos" ? `Photo ${start + i + 1}`
           : source === "camera" ? `Camera photo.${file.mimeType === "image/png" ? "png" : "jpg"}`
           : source === "paste" ? `Pasted image ${start + i + 1}`
@@ -402,8 +404,8 @@ export class AttachmentStore {
         }
       }
       this.add(draftId, added);
-      if (files.length > capacity) lastError = ATTACH_ERRORS.tooMany;
-      err.value = lastError;
+      if (files.length > room) lastError = ATTACH_ERRORS.tooMany;
+      if (lastError) err.value = lastError;
       return added.length;
     } finally {
       pending.value = Math.max(0, pending.value - 1);

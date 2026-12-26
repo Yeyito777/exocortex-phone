@@ -11,7 +11,7 @@
  * transcripts land there even after the user switched chats (PAR-189).
  */
 import { useEffect, useRef } from "preact/hooks";
-import { ATTACH_ERRORS, fromMediaFile, MAX_ATTACHMENTS, type ComposerAttachment } from "../../state/attachments";
+import { ATTACH_ERRORS, AttachError, fromMediaFile, MAX_ATTACHMENTS, type ComposerAttachment } from "../../state/attachments";
 import { VOICE_TEXT } from "../../state/voice";
 import { useApp } from "../context";
 import { IconCamera, IconCheck, IconClose, IconDoc, IconMic, IconPaste, IconPause, IconPhoto, IconPlay, IconPlus, IconWarning } from "../icons";
@@ -257,6 +257,7 @@ export function onComposerPaste(app: ReturnType<typeof useApp>, draftId: string,
 
 async function addBrowserFiles(app: ReturnType<typeof useApp>, draftId: string, files: File[]): Promise<void> {
   const pending = app.attachments.importingFor(draftId);
+  app.attachments.errorFor(draftId).value = null;
   pending.value += 1;
   try {
     const start = app.attachments.get(draftId).length;
@@ -264,20 +265,21 @@ async function addBrowserFiles(app: ReturnType<typeof useApp>, draftId: string, 
     const added: ComposerAttachment[] = [];
     let error: string | null = files.length > room ? ATTACH_ERRORS.tooMany : null;
     for (const [i, f] of files.slice(0, room).entries()) {
-      const base64 = await new Promise<string>((resolve, reject) => {
-        const r = new FileReader();
-        r.onload = () => resolve(String(r.result).replace(/^data:[^,]*,/, ""));
-        r.onerror = () => reject(r.error);
-        r.readAsDataURL(f);
-      });
       try {
+        const base64 = await new Promise<string>((resolve, reject) => {
+          const r = new FileReader();
+          r.onload = () => resolve(String(r.result).replace(/^data:[^,]*,/, ""));
+          r.onerror = r.onabort = () => reject(r.error);
+          r.readAsDataURL(f);
+        });
         added.push(fromMediaFile({ name: f.name, mimeType: f.type, sizeBytes: f.size, base64 }, `Pasted image ${start + i + 1}`));
       } catch (err) {
-        error = err instanceof Error ? err.message : String(err);
+        error = err instanceof AttachError ? err.message : ATTACH_ERRORS.invalidImage;
       }
     }
+    if (added.length > app.attachments.remaining(draftId)) error = ATTACH_ERRORS.tooMany;
     app.attachments.add(draftId, added);
-    app.attachments.errorFor(draftId).value = error;
+    if (error) app.attachments.errorFor(draftId).value = error;
   } finally {
     pending.value = Math.max(0, pending.value - 1);
   }
