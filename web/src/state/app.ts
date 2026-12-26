@@ -201,7 +201,7 @@ export class App {
     });
     this.generation.onSummaryPatch = (id, patch) => this.sidebar.patch(id, patch);
     this.paths = new PathCompletionStore(this.client);
-    this.attachments = new AttachmentStore(bridge, this.persist);
+    this.attachments = new AttachmentStore(bridge, this.persist, () => this.appState.peek() === "background");
     this.voice = new VoiceStore(this);
     this.queueOps = new QueueOps(this);
     this.turns = new TurnOps(this);
