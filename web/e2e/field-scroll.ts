@@ -38,7 +38,7 @@ try {
         storage.set("cache/conv/c1", JSON.stringify({ v: 1, savedAt: Date.now(), state }));
       },
     });
-  }, { state, sidebar: { v: 2, conversations: [summary("c1", { ownerChat: true })], folders: [] } });
+  }, { state, sidebar: { v: 2, conversations: [summary("c1", { ownerChat: true }), summary("c2")], folders: [] } });
   await page.goto("https://offline.test/?bridge=fake&safe=47,34");
   await scroller.waitFor();
   await frame();
@@ -137,6 +137,36 @@ try {
   const result = { left, wrap, table: await position() };
   console.log("Streaming markdown", result);
   assert.deepEqual(result, { left: 240, wrap: "true", table: [140, 1700] });
+
+  // Switch away mid-stream to a history of long tables followed by shorter messages.
+  // Each 180-row table takes only 360px in its own scroller, far below its estimate.
+  const history: Msg[] = Array.from({ length: 36 }, (_, i) => i < 16
+    ? { kind: "assistant", key: "t" + i, blocks: [{ type: "text", text: table.slice(table.indexOf("| One")) }], metadata: null }
+    : user(100 + i));
+  await page.evaluate((history) => {
+    const app = (window as any).__exoApp as App;
+    const store = app.transcripts.get("c2");
+    store.state.value = { ...store.current, messages: history, loaded: true };
+    app.openConversation("c2");
+  }, history);
+  await page.locator('[data-key="u135"]').waitFor();
+  await frame();
+  const firstQuestion = () => scroller.evaluate((sc) => {
+    const item = sc.querySelector('[data-key="u116"]');
+    return item && item.getBoundingClientRect().top - sc.getBoundingClientRect().top;
+  });
+  await scroller.evaluate((sc) => { sc.scrollTop -= 1200; });
+  await page.waitForFunction(() => ((window as any).__exoApp as App).ui.anchors.has("c2"));
+  const before = await firstQuestion();
+  assert.ok(before !== null);
+  await scroller.evaluate((sc) => { sc.scrollTop -= 1200; });
+  await page.waitForFunction(() => {
+    const a = ((window as any).__exoApp as App).ui.anchors.get("c2");
+    return a && !a.bottom && a.key.startsWith("t");
+  });
+  const after = await firstQuestion();
+  console.log("First question after a 1200px scroll", { before, after });
+  assert.ok(after !== null && Math.abs(after - before - 1200) <= 1, "Lost the question when table estimates settled");
   assert.deepEqual(errors, []);
 } finally {
   await browser.close();

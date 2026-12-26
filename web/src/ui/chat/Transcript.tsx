@@ -718,10 +718,12 @@ function TranscriptBody({ store, state, previewing }: { store: TranscriptStore; 
   const normalize = () => {
     const sc = scroller.current;
     if (!sc || Math.abs(drift.current) < 0.5) return;
-    const d = drift.current;
+    // Shrinking the spacer can clamp scrollTop. Compute the target first or
+    // the clamped distance gets subtracted twice when estimates were high.
+    const target = sc.scrollTop - drift.current;
     drift.current = 0;
     applyPad();
-    if (!follow.current) setScrollTop(sc.scrollTop - d);
+    if (!follow.current) setScrollTop(target);
   };
 
   const keyEl = (key: string) => vrows.current?.querySelector<HTMLElement>(`:scope > [data-key="${cssEscape(key)}"]`) ?? null;
