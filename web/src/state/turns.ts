@@ -52,7 +52,7 @@ export class TurnOps {
 
   // ── stop / background ────────────────────────────────────────────
 
-  /** `abort {expectedStartedAt}` bound to the visible turn, so a queued follow-up is never killed. */
+  /** The logical turn survives a daemon restart. Older daemons only supply its clock. */
   async stop(convId: string): Promise<void> {
     if (this.stopping.peek().has(convId)) {
       this.app.ui.toast(TURN_TEXT.stopping, "warning");
@@ -63,7 +63,11 @@ export class TurnOps {
     this.app.haptic("medium");
     try {
       await this.app.client.request(
-        { type: "abort", convId, ...(pending ? { expectedStartedAt: pending.metadata.startedAt } : {}), reason: "user" },
+        {
+          type: "abort", convId, reason: "user",
+          expectedStartedAt: pending?.metadata.startedAt,
+          expectedTurnId: pending?.metadata.streamTurnId,
+        },
         {
           timeoutMs: STOP_TIMEOUT_MS,
           // Stop never waits for readiness (PAR-020/264): it goes out on whatever channel exists.

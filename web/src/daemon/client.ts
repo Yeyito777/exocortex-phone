@@ -89,6 +89,7 @@ export interface DaemonClientOptions {
 }
 
 interface Pending {
+  stop?: { cmd: Extract<Command, { type: "abort" }>; deadline: number };
   history?: { base: HistoryBase; retry: Command };
   type: string;
   generation: number;
@@ -268,7 +269,8 @@ export class DaemonClient {
       const base = options.historyBase;
       const history = base && withId.type === "load_conversation" && base.convId === withId.convId && !withId.initialBackfill
         ? { base, retry: withId } : undefined;
-      this.pending.set(reqId, { history, type: cmd.type, generation: this.generation, resolve: resolve as (e: Event) => void, reject, accept: options.accept, resolveOn: options.resolveOn, timer });
+      const stop = withId.type === "abort" && withId.expectedTurnId ? { cmd: withId, deadline: started + timeoutMs } : undefined;
+      this.pending.set(reqId, { stop, history, type: cmd.type, generation: this.generation, resolve: resolve as (e: Event) => void, reject, accept: options.accept, resolveOn: options.resolveOn, timer });
       if (history && withId.type === "load_conversation") this.write({ ...withId, cachedEntryHashes: history.base.hashes });
       else this.write(withId);
     });
@@ -337,6 +339,14 @@ export class DaemonClient {
     const first = this.connectionsS.value === 0;
     try {
       this.write({ type: "client_capabilities", capabilities: CLIENT_CAPABILITIES, ...this.capabilityExtras?.() });
+      // Retry only a Stop bound to the original turn. Keep its request id and
+      // original timeout, including when the app has been suspended past it.
+      for (const p of this.pending.values()) {
+        if (p.stop && p.generation !== generation && Date.now() < p.stop.deadline) {
+          p.generation = generation;
+          this.write(p.stop.cmd);
+        }
+      }
       const ctx: ConnectedContext = {
         send: (cmd) => { if (this.generation === generation) this.write(cmd); },
         request: (cmd, options) => this.request(cmd, { ...options, waitForReady: false }),
@@ -378,7 +388,7 @@ export class DaemonClient {
 
   private handleClosed(error: string, retry = true): void {
     this.settleUnparsed(true);
-    if (!this.channelId && this.statusS.value === "offline") return;
+    if (!this.channelId && this.statusS.value === "offline" && retry) return;
     this.channelId = null;
     this.generation += 1;
     this.statusS.value = "offline";
@@ -386,6 +396,7 @@ export class DaemonClient {
     this.sidebarFirstPage = null;
     this.writeChain = Promise.resolve();
     for (const [id, p] of this.pending) {
+      if (retry && p.stop) continue;
       clearTimeout(p.timer);
       p.reject(new ConnectionLostError());
       this.pending.delete(id);

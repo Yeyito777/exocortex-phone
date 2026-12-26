@@ -675,6 +675,70 @@ describe("turns", () => {
     });
   }
 
+  for (const snapshotKind of ["start", "catchup", "heartbeat"] as const) {
+    test(`stop: a ${snapshotKind} binds the visible id and supersedes an older clock match`, async () => {
+      const { app, daemon } = await ready();
+      const start = { type: "streaming_started", convId: "c1", startedAt: 77, model: "m", provider: "openai", snapshotKind } as const;
+      daemon.push({ ...start, streamTurnId: "A" }, { type: "text_chunk", convId: "c1", text: "old" },
+        { ...start, streamTurnId: "B", tokens: 2 });
+      await until(() => app.transcripts.peek("c1")!.current.pending?.metadata.tokens === 2);
+      daemon.on("abort", (cmd, d) => d.reply(cmd, { type: "ack" }));
+      await app.abort("c1");
+      expect(daemon.received.find((c) => c.type === "abort")).toMatchObject({ expectedStartedAt: 77, expectedTurnId: "B" });
+      expect(app.transcripts.peek("c1")!.current.pending!.blocks).toEqual([]);
+    });
+  }
+
+  test("stop: a lost request reconnects with the original id before the next load", async () => {
+    const { app, daemon } = await ready();
+    daemon.push({ type: "streaming_started", convId: "c1", startedAt: 77, model: "m", streamTurnId: "A" } as Event);
+    await until(() => app.isStreaming("c1"));
+    const attempts: unknown[] = [];
+    daemon.on("abort", (cmd, d) => {
+      attempts.push(cmd);
+      if (attempts.length === 1) app.client.reconnect();
+      else d.reply(cmd, { type: "ack" });
+    });
+    await app.abort("c1");
+    expect(attempts).toHaveLength(2);
+    expect(attempts[0]).toMatchObject({ expectedTurnId: "A", expectedStartedAt: 77 });
+    expect(attempts[1]).toEqual(attempts[0]);
+    const reconnect = daemon.types().lastIndexOf("client_capabilities");
+    expect(daemon.types().lastIndexOf("abort")).toBeLessThan(daemon.types().lastIndexOf("load_conversation"));
+    expect(reconnect).toBeGreaterThan(daemon.types().indexOf("abort"));
+    expect(app.turns.stopping.value.size).toBe(0);
+  });
+
+  test("stop: a suspended client cannot replay an expired request", async () => {
+    const { app, daemon } = await ready();
+    daemon.push({ type: "streaming_started", convId: "c1", startedAt: 77, model: "m", streamTurnId: "A" } as Event);
+    await until(() => app.isStreaming("c1"));
+    const now = Date.now;
+    try {
+      const stop = app.abort("c1");
+      await until(() => daemon.types().includes("abort"));
+      Date.now = () => now() + 60_000;
+      app.client.reconnect();
+      await until(() => daemon.opens >= 2 && app.client.status.value === "ready");
+      app.client.stop();
+      await stop;
+      expect(daemon.types().filter((type) => type === "abort")).toHaveLength(1);
+    } finally {
+      Date.now = now;
+    }
+  });
+
+  test("stop: a timestamp-only request is never retried", async () => {
+    const { app, daemon } = await ready();
+    daemon.push({ type: "streaming_started", convId: "c1", startedAt: 77, model: "m" } as Event);
+    await until(() => app.isStreaming("c1"));
+    daemon.on("abort", () => app.client.reconnect());
+    await app.abort("c1");
+    await until(() => daemon.opens === 2 && app.client.status.value === "ready");
+    expect(daemon.types().filter((type) => type === "abort")).toHaveLength(1);
+    expect(daemon.received.find((c) => c.type === "abort")).not.toHaveProperty("expectedTurnId");
+  });
+
   test("stop: one at a time, resolves on streaming_stopped, binds expectedStartedAt", async () => {
     const { app, daemon } = await ready();
     daemon.push({ type: "streaming_started", convId: "c1", startedAt: 77, model: "m" } as Event);

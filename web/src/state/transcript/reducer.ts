@@ -83,11 +83,13 @@ export function reduceTranscript(state: TranscriptState, input: TranscriptInput)
         s = { ...s, connectionWait: input.connectionWaitStartedAt == null ? null : { startedAt: input.connectionWaitStartedAt, ...(input.connectionWaitLabel ? { label: input.connectionWaitLabel } : {}) } };
       }
       let p = s.pending;
+      // A reconnect can cross a turn boundary even when the two client clocks agree.
+      if (p?.metadata.streamTurnId && input.streamTurnId && p.metadata.streamTurnId !== input.streamTurnId) p = null;
       if (!p) {
         p = {
           key: liveKey(s.messages, input.startedAt),
           blocks: [],
-          metadata: { startedAt: input.startedAt, endedAt: null, model: input.model, tokens: 0 },
+          metadata: { startedAt: input.startedAt, streamTurnId: input.streamTurnId, endedAt: null, model: input.model, tokens: 0 },
           blockOffset: input.blockOffset ?? 0,
           committed: [],
           hydrated: true,
@@ -98,7 +100,7 @@ export function reduceTranscript(state: TranscriptState, input: TranscriptInput)
           ...p,
           // Re-key only while nothing is visible, so a mounted response never remounts.
           key: !sameClock && !hasVisibleBlocks(p.blocks) && !p.committed.length ? liveKey(s.messages, input.startedAt) : p.key,
-          metadata: { ...p.metadata, startedAt: input.startedAt, model: input.model || p.metadata.model, endedAt: null },
+          metadata: { ...p.metadata, startedAt: input.startedAt, streamTurnId: input.streamTurnId, model: input.model || p.metadata.model, endedAt: null },
         };
       }
       if (input.workTimerStartedAt !== undefined) p = { ...p, metadata: { ...p.metadata, workTimerStartedAt: input.workTimerStartedAt } };
@@ -636,7 +638,8 @@ function onLoaded(state: TranscriptState, ev: ConversationLoadedEvent): Transcri
   if (ev.pendingAI) {
     const fresh = pendingFromPayload(ev.pendingAI, messages, state.pending);
     // A local tail that is already ahead of the snapshot keeps its text.
-    if (state.loaded && state.pending && state.pending.metadata.startedAt === fresh.metadata.startedAt && isStrictExtension(fresh.blocks, state.pending.blocks)) {
+    if (state.loaded && state.pending && state.pending.metadata.startedAt === fresh.metadata.startedAt
+        && state.pending.metadata.streamTurnId === fresh.metadata.streamTurnId && isStrictExtension(fresh.blocks, state.pending.blocks)) {
       pending = { ...state.pending, blockOffset: fresh.blockOffset };
     } else pending = fresh;
   } else if (state.pending && state.messages.some((m) => m.kind === "user" && m.optimistic && m.metadata?.startedAt === state.pending!.metadata.startedAt)) {
