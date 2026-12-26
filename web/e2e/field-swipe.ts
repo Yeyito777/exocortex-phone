@@ -130,6 +130,14 @@ try {
   assert.deepEqual((await held()).at(-1), ["c1", "Caption", null]);
   assert.equal(await page.evaluate(() => ((window as any).__exoApp as App).heldSends.peek().at(-1)?.images?.length), 1);
   console.log("PASS paste with a hardware keyboard");
+
+  await editor.fill("/rename My title");
+  const hint = await page.locator(".picker-hint").innerText();
+  assert.match(hint, /^\/rename \[title\]\nRename chat/);
+  assert.doesNotMatch(hint, /Tap Run to execute/);
+  await editor.fill("/frobnicate now");
+  assert.match(await page.locator(".picker-hint.warning").innerText(), /^Unknown command/);
+  console.log("PASS command usage and warning");
 } finally {
   await browser.close();
 }

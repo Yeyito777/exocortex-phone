@@ -160,7 +160,7 @@ await check("Run button, usage hint, unknown command rejected (never sent)", asy
   const run = await p.locator(".cbtn.send.run").count();
   assert(run === 1, "no Run capsule");
   const hint = await p.locator(".picker-hint").textContent();
-  assert(hint?.includes("Tap Run to execute"), `hint ${hint}`);
+  assert(hint?.startsWith("/rename [title]\nRename chat") && !hint.includes("Tap Run to execute"), `hint ${hint}`);
   await shot("05-run-hint");
   await setText("/frobnicate now");
   await p.waitForTimeout(150);

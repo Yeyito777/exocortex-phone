@@ -103,7 +103,7 @@ export function Composer({ draftId, convId }: { draftId: string; convId: string 
     if (items.length) return null;
     if (unknownCommand) return { text: "Unknown command. Use /help, or start with // to send a literal slash.", warning: true };
     if (!command) return null;
-    return { text: `${command.usage ?? `/${command.name}${command.args ? ` ${command.args}` : ""}`}\n${command.description} · Tap Run to execute.`, warning: false };
+    return { text: `${command.usage ?? `/${command.name}${command.args ? ` ${command.args}` : ""}`}\n${command.description}`, warning: false };
   }, [error, inv, isCommand, extCount, items.length, unknownCommand, command]);
 
   // Picker rows grow with the text size.
