@@ -30,7 +30,7 @@ import { SettingsStore } from "./settings";
 import { SidebarStore, type FolderActivity } from "./sidebar";
 import { packRows } from "../daemon/sidebar-cache";
 import { SidebarActions } from "./sidebar-actions";
-import { TRANSCRIPT_EVENTS } from "./transcript/reducer";
+import { matchesDirectEcho, TRANSCRIPT_EVENTS } from "./transcript/reducer";
 import { PREFETCH_SCREEN_BYTES, bottomScreenRefs, hasElided, refsFromView } from "./transcript/elided";
 import { ElidedLoader } from "./elided-loader";
 import { Transcripts } from "./transcripts";
@@ -1067,10 +1067,18 @@ export class App {
     if (!send.fromHeld) this.drafts.clear(convId);
     this.haptic("light");
     try {
-      // The daemon acknowledges a send only by starting the turn (or echoing our user message).
+      // Older daemons can acknowledge by starting the turn alone. Once a peer
+      // echo claims this timestamp, its stream start cannot confirm our send.
+      let peerEcho = false;
       await this.client.request({ type: "send_message", convId, text, startedAt, ...(images?.length ? { images } : {}), ...(reply ? { replyTo: reply.id } : {}) }, {
         accept: (e) => e.type === "ack",
-        resolveOn: (e) => (e.type === "streaming_started" || e.type === "user_message") && e.convId === convId && e.startedAt === startedAt,
+        resolveOn: (e) => {
+          if ((e.type !== "streaming_started" && e.type !== "user_message") || e.convId !== convId || e.startedAt !== startedAt) return false;
+          if (e.type === "streaming_started") return !peerEcho;
+          if (matchesDirectEcho(e, text, images)) return true;
+          peerEcho = true;
+          return false;
+        },
       });
       store.dispatch({ type: "local_send_accepted", startedAt });
       return true;

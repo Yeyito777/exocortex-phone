@@ -66,6 +66,17 @@ export const TRANSCRIPT_EVENTS = new Set<string>([
   "goal_updated", "conversation_unwound", "system_instructions_updated", "display_blocks_loaded",
 ]);
 
+/** Two clients can send in the same millisecond. A peer echo must not confirm our bubble. */
+export function matchesDirectEcho(e: Extract<Event, { type: "user_message" }>, text: string, images?: ImageAttachment[]): boolean {
+  if (e.queueId || e.automation || e.text !== text || (e.images?.length ?? 0) !== (images?.length ?? 0)) return false;
+  // Large images on the wire can be previews with just the byte count and id.
+  return !images || images.every((image, i) => {
+    const echo = e.images![i]!;
+    return image.mediaType === echo.mediaType && image.sizeBytes === echo.sizeBytes
+      && (!image.base64 || !echo.base64 || image.base64 === echo.base64);
+  });
+}
+
 export function reduceTranscript(state: TranscriptState, input: TranscriptInput): TranscriptState {
   switch (input.type) {
     case "conversation_loaded": return onLoaded(state, input);
@@ -215,10 +226,14 @@ export function reduceTranscript(state: TranscriptState, input: TranscriptInput)
     }
 
     case "user_message": {
-      const dup = input.queueId === undefined && input.startedAt === undefined ? -1 : state.messages.findIndex((m) =>
-        m.kind === "user" && (
-          (input.queueId !== undefined && m.metadata?.queueEntryId === input.queueId)
-          || (input.startedAt !== undefined && m.metadata?.startedAt === input.startedAt)));
+      const dup = state.messages.findIndex((m) => {
+        if (m.kind !== "user") return false;
+        if (input.queueId) return m.metadata?.queueEntryId === input.queueId;
+        if (input.startedAt === undefined || m.metadata?.startedAt !== input.startedAt || m.metadata.queueEntryId) return false;
+        if (m.metadata.messageId && input.messageId) return m.metadata.messageId === input.messageId;
+        if (input.automation || m.automation) return !!input.automation && !!m.automation && m.text === input.text;
+        return matchesDirectEcho(input, m.text, m.images);
+      });
       if (dup >= 0) {
         const existing = state.messages[dup] as UserMsg;
         const newId = !!input.messageId && existing.metadata?.messageId !== input.messageId;
@@ -359,7 +374,7 @@ export function reduceTranscript(state: TranscriptState, input: TranscriptInput)
     }
     case "local_send_failed": {
       const messages = state.messages.filter((m) => !(m.kind === "user" && m.optimistic && m.metadata?.startedAt === input.startedAt));
-      const pending = state.pending && state.pending.metadata.startedAt === input.startedAt && !hasVisibleBlocks(state.pending.blocks) ? null : state.pending;
+      const pending = state.pending && !state.pending.metadata.streamTurnId && state.pending.metadata.startedAt === input.startedAt && !hasVisibleBlocks(state.pending.blocks) ? null : state.pending;
       return { ...state, messages, pending };
     }
     case "local_send_accepted": {
@@ -514,7 +529,7 @@ function restoreOptimistic(prev: readonly Msg[], next: Msg[]): Msg[] {
   return missing.length ? [...next, ...missing] : next;
 }
 
-/** Drop older duplicates of user turns (same queue entry or clock); the newest copy wins. */
+/** Drop older duplicates of user turns (same queue entry or chat message, falling back to its clock); the newest copy wins. */
 function dedupeUsers(msgs: Msg[]): Msg[] {
   const seen = new Set<string>();
   const out: Msg[] = [];
@@ -522,7 +537,7 @@ function dedupeUsers(msgs: Msg[]): Msg[] {
   for (let i = msgs.length - 1; i >= 0; i--) {
     const m = msgs[i]!;
     if (m.kind === "user" && m.metadata) {
-      const id = m.metadata.queueEntryId ? `q:${m.metadata.queueEntryId}` : `t:${m.metadata.startedAt}`;
+      const id = m.metadata.queueEntryId ? `q:${m.metadata.queueEntryId}` : `t:${m.metadata.startedAt}:${m.metadata.messageId ?? ""}`;
       if (seen.has(id)) { dropped = true; continue; }
       seen.add(id);
     }

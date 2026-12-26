@@ -139,6 +139,43 @@ describe("attachments", () => {
     expect(JSON.parse(bridge.storage.get("attachments/c1")!).items).toHaveLength(6);
   });
 
+  for (const peer of [{ text: "terminal", images: [IMG] }, { text: "phone" }, { text: "phone", queueId: "q", images: [IMG] }]) {
+    test(`a peer echo with the same clock cannot acknowledge a rejected image send (${peer.queueId ?? peer.text})`, async () => {
+      const { app, daemon } = await ready();
+      daemon.on("send_message", (cmd, d) => {
+        if (cmd.type !== "send_message") return;
+        const startedAt = cmd.startedAt;
+        d.push({ type: "user_message", convId: "c1", startedAt, ...peer },
+          { type: "streaming_started", convId: "c1", startedAt, provider: "openai", model: "m", streamTurnId: "terminal" });
+        d.reply(cmd, { type: "error", convId: "c1", message: "Already streaming" });
+      });
+      expect(await app.sendMessage("c1", "phone", [IMG], { fromChat: true })).toBe(false);
+      expect(app.failedSends.value[0]).toMatchObject({ text: "phone", images: [IMG] });
+      const current = app.transcripts.peek("c1")!.current;
+      expect(current.messages).toHaveLength(1);
+      expect(current.messages[0]).toMatchObject({ kind: "user", text: peer.text });
+      expect((current.messages[0] as UserMsg).images).toEqual(peer.images);
+      expect(current.pending?.metadata.streamTurnId).toBe("terminal");
+    });
+  }
+
+  test("a compact image echo can acknowledge a direct send", async () => {
+    const { app, daemon } = await ready();
+    daemon.on("send_message", (cmd, d) => {
+      if (cmd.type === "send_message") d.push({ type: "user_message", convId: "c1", text: cmd.text, startedAt: cmd.startedAt, images: [{ ...IMG, base64: "", imageId: "compact" }] });
+    });
+    expect(await app.sendMessage("c1", "phone", [IMG])).toBe(true);
+    expect(app.transcripts.peek("c1")!.current.messages).toHaveLength(1);
+  });
+
+  test("two direct user rows with the same clock keep their distinct chat ids after reload", async () => {
+    const entries = ["first", "second"].map((text, i) => ({
+      type: "user" as const, text, metadata: { startedAt: 20, endedAt: 20, tokens: 0, model: "m", messageId: "msg0" + i },
+    }));
+    const { app } = await ready({ entries });
+    expect(app.transcripts.peek("c1")!.current.messages.map((m) => m.kind === "user" && m.metadata?.messageId)).toEqual(["msg00", "msg01"]);
+  });
+
   test("submit sends images + document envelope; failure restores typed text and attachments", async () => {
     const { app, daemon } = await ready();
     app.attachments.add("c1", [
