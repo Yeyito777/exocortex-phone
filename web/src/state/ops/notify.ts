@@ -165,6 +165,7 @@ export class CompletionNotifier {
   private backgroundActive = false;
   private badge = -1;
   private badgeTimer: ReturnType<typeof setTimeout> | null = null;
+  private authRevision = 0;
   private pushRequested = false;
   private canPeek: Promise<boolean> | null = null;
 
@@ -174,10 +175,23 @@ export class CompletionNotifier {
     return this.app.settings.value.value.notifyOnComplete;
   }
 
+  get authorized(): boolean {
+    const auth = this.authorization.value;
+    return auth === "authorized" || auth === "provisional" || auth === "ephemeral";
+  }
+
   start(): void {
     const { app } = this;
     const b = app.bridge;
     this.disposers.push(
+      // Permission may change in Settings. Wait for the foreground status
+      // read before telling the daemon this phone can replace its fallback.
+      effect(() => {
+        if (app.appState.value !== "active") {
+          this.authRevision++;
+          this.authorization.value = "unknown";
+        }
+      }),
       b.on("push.token", (e) => {
         const v = { token: e.token, environment: e.environment, at: Date.now() };
         this.pushToken.value = v;
@@ -249,9 +263,12 @@ export class CompletionNotifier {
 
   async refreshAuthorization(): Promise<void> {
     try {
+      const revision = ++this.authRevision;
       const s = await this.app.bridge.call("notifications.status");
+      if (revision !== this.authRevision || this.app.appState.peek() !== "active") return;
       this.authorization.value = s.authorization;
       if (s.authorization === "denied" && this.enabled) this.error.value = DENIED_MESSAGE;
+      else if (this.authorized && this.error.peek() === DENIED_MESSAGE) this.error.value = null;
     } catch {
       // older shells / dev
     }
@@ -267,6 +284,7 @@ export class CompletionNotifier {
     }
     try {
       const s = await app.bridge.call("notifications.request");
+      this.authRevision++;
       this.authorization.value = s.authorization;
       if (s.authorization === "denied" || s.authorization === "notDetermined") {
         this.error.value = DENIED_MESSAGE;
@@ -286,8 +304,7 @@ export class CompletionNotifier {
   async maybeRegisterPush(force = false): Promise<void> {
     const b = this.app.bridge;
     if (!b.has("push.register") || (!force && (this.pushRequested || !this.enabled))) return;
-    const auth = this.authorization.peek();
-    if (auth !== "authorized" && auth !== "provisional" && auth !== "ephemeral") return;
+    if (!this.authorized) return;
     this.pushRequested = true;
     try {
       await b.call("push.register");

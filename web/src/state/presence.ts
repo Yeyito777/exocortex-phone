@@ -24,6 +24,7 @@ import type { App } from "./app";
 export const PRESENCE_INPUT_REFRESH_MS = 60_000;
 
 export class PresenceTracker {
+  private announced = false;
   private focused = false;
   private lastInputAt = Date.now();
   private lastSentAt = 0;
@@ -47,14 +48,20 @@ export class PresenceTracker {
     if (focused !== this.lastSentFocused) this.flush(now);
   }
 
+  /** Cached tools do not establish support on the next channel. */
+  disconnected(): void {
+    this.announced = false;
+  }
+
   /** After a (re)connect: the daemon forgot this client's presence. */
   connected(now = Date.now()): void {
+    this.announced = true;
     this.lastSentFocused = undefined;
     this.flush(now);
   }
 
   private flush(now: number): void {
-    if (!this.supported()) return;
+    if (!this.announced || !this.supported()) return;
     this.lastSentAt = now;
     this.lastSentFocused = this.focused;
     this.send({ type: "client_presence", focused: this.focused, lastInputAt: this.lastInputAt });
@@ -64,12 +71,14 @@ export class PresenceTracker {
 /** Wire the tracker to the app: foreground + notifications, touches and typing, (re)connects. */
 export function startPresence(app: App): { tracker: PresenceTracker; dispose: () => void } {
   const tracker = new PresenceTracker(
-    (command) => { if (app.client.status.peek() === "ready") app.client.send(command); },
+    // tools_available may arrive in the same batch as pong, before ready.
+    (command) => { app.client.send(command); },
     () => app.daemon.tools.peek().has(SEND_USER_MESSAGE_TOOL),
   );
   const disposers = [
+    app.client.status.subscribe((s) => { if (s === "offline" || s === "connecting") tracker.disconnected(); }),
     effect(() => {
-      const present = app.appState.value === "active" && app.settings.value.value.notifyOnComplete;
+      const present = app.appState.value === "active" && app.settings.value.value.notifyOnComplete && app.ops.notify.authorized;
       tracker.focus(present);
     }),
     app.ui.touching.subscribe((down) => { if (down) tracker.input(); }),

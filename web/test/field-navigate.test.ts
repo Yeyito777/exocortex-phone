@@ -8,10 +8,16 @@ import { until } from "./helpers";
 let running: App | null = null;
 afterEach(() => { running?.dispose(); running = null; });
 
-async function setup(bridge = new FakeBridge()) {
+const tools = { type: "tools_available", providers: [], tools: [{ name: "send_user_message" }] } as unknown as Event;
+
+async function setup(bridge = new FakeBridge(), bootstrapTools = false) {
   await bridge.start();
   const daemon = new FakeDaemon(bridge);
   daemon.on("get_history_revisions", (cmd, d) => d.reply(cmd, { type: "history_revisions", revs: {} }));
+  if (bootstrapTools) daemon.on("ping", (cmd, d) => {
+    if (cmd.type !== "ping" || cmd.updateStatusOnly) return d.reply(cmd, { type: "pong" });
+    d.push({ type: "pong", reqId: cmd.reqId }, tools, { type: "conversations_list", conversations: [], folders: [] });
+  });
   const app = running = new App(bridge);
   await app.hydrate();
   app.settings.update({ notifyOnComplete: true });
@@ -62,4 +68,56 @@ test("a failed native post does not consume the next owner's banner", async () =
   daemon.push(sent);
   await until(() => app.ops.notify.posted.peek() === 1);
   expect(calls(bridge, "notifications.post")).toHaveLength(2);
+});
+
+function sentPresence(daemon: FakeDaemon) {
+  return daemon.received.flatMap((c) => c.type === "client_presence" ? [c.focused] : []);
+}
+
+test("presence reaches a daemon delivering pong and tools in the same batch, including reconnect", async () => {
+  const { app, daemon, bridge } = await setup(new FakeBridge(), true);
+  await app.client.probe();
+  expect(sentPresence(daemon)).toEqual([true]);
+  bridge.dropSSH();
+  await until(() => app.client.status.peek() !== "ready");
+  bridge.setSSH({ state: "connected" });
+  await until(() => daemon.opens === 2 && app.client.status.peek() === "ready");
+  await app.client.probe();
+  expect(sentPresence(daemon)).toEqual([true, true]);
+});
+
+test("denied phone notifications keep the fallback available until permission returns", async () => {
+  const fake = new FakeBridge();
+  fake.handlers["notifications.status"] = () => ({ authorization: "denied" });
+  const { app, daemon, bridge } = await setup(fake);
+  daemon.push(tools);
+  await until(() => sentPresence(daemon).length > 0);
+  expect(sentPresence(daemon)).toEqual([false]);
+  bridge.emit({ type: "app.state", state: "background" });
+  delete bridge.handlers["notifications.status"];
+  bridge.emit({ type: "app.state", state: "active" });
+  await until(() => sentPresence(daemon).at(-1) === true);
+  expect(app.ops.notify.error.peek()).toBeNull();
+  bridge.emit({ type: "app.state", state: "background" });
+  fake.handlers["notifications.status"] = () => ({ authorization: "denied" });
+  bridge.emit({ type: "app.state", state: "active" });
+  await until(() => app.ops.notify.authorization.peek() === "denied");
+  await app.client.probe();
+  expect(sentPresence(daemon)).toEqual([false, true, false]);
+});
+
+test("an older status read cannot restore presence after permission was revoked", async () => {
+  const { app, daemon, bridge } = await setup();
+  daemon.push(tools);
+  await until(() => sentPresence(daemon).at(-1) === true);
+  let stale!: (result: unknown) => void;
+  bridge.handlers["notifications.status"] = () => new Promise((resolve) => { stale = resolve; });
+  const first = app.ops.notify.refreshAuthorization();
+  bridge.handlers["notifications.status"] = () => ({ authorization: "denied" });
+  await app.ops.notify.refreshAuthorization();
+  stale({ authorization: "authorized" });
+  await first;
+  expect(app.ops.notify.authorization.peek()).toBe("denied");
+  await app.client.probe();
+  expect(sentPresence(daemon)).toEqual([true, false]);
 });
