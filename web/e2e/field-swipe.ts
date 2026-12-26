@@ -209,6 +209,43 @@ try {
   });
   assert.deepEqual(firstFrame, { onOpen: "Private to B", saved: "Private to B plus this" });
   console.log("PASS first-frame input keeps the saved draft");
+
+  // Pause beyond the midpoint, then return to Chat without letting go.
+  // Crossing the midpoint alone must not commit a navigation.
+  const moveBack = (phase: "start" | "reverse" | "finish") => page.evaluate(phase => {
+    const pager = document.querySelector<HTMLElement>(".pager")!;
+    const row = document.querySelector<HTMLElement>(".chat-page")!;
+    const finger = (clientX: number) => new Touch({ identifier: 2, target: row, clientX, clientY: 200 });
+    if (phase === "start") {
+      pager.style.scrollSnapType = "none";
+      row.dispatchEvent(new TouchEvent("touchstart", { bubbles: true, touches: [finger(20)] }));
+      row.dispatchEvent(new TouchEvent("touchmove", { bubbles: true, touches: [finger(280)] }));
+      pager.scrollLeft = pager.clientWidth;
+      pager.dispatchEvent(new Event("scroll"));
+    } else {
+      if (phase === "reverse") pager.scrollLeft = 2 * pager.clientWidth;
+      if (phase === "reverse") pager.dispatchEvent(new Event("scroll"));
+      row.dispatchEvent(new TouchEvent("touchend", { bubbles: true, changedTouches: [finger(280)] }));
+      pager.style.removeProperty("scroll-snap-type");
+    }
+  }, phase);
+  const navigation = () => page.evaluate(() => {
+    const ui = ((window as any).__exoApp as App).ui;
+    return [ui.page.peek(), ui.paging.peek(), ui.composerFocused.peek()];
+  });
+  await moveBack("start");
+  await page.clock.runFor(250);
+  const during = await navigation();
+  await moveBack("reverse");
+  await page.clock.runFor(250);
+  assert.deepEqual(during, ["chat", true, false], "a paused back swipe has not left Chat");
+  assert.deepEqual(await navigation(), ["chat", false, false]);
+  await moveBack("start");
+  await page.clock.runFor(250);
+  await moveBack("finish");
+  await page.clock.runFor(250);
+  assert.deepEqual(await navigation(), ["sidebar", false, false]);
+  console.log("PASS paused, reversed and completed back swipes");
   assert.deepEqual(errors, []);
 } finally {
   await browser.close();

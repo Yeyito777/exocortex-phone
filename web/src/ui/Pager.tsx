@@ -75,16 +75,18 @@ export function Pager({ children }: { children: [ComponentChildren, ComponentChi
 
   const settle = () => {
     const el = ref.current;
-    if (!el) return;
+    // A pause during a drag is not a page change. Release restarts
+    // settling even if the finger stops exactly on the next snap point.
+    if (!el || dragging.current) return;
     // A smooth scroll can pause between events (or report its start before moving): never
     // let that snap the page back to where it came from while it is still on its way.
     const started = programmatic.current;
-    if (started !== null && !dragging.current && performance.now() - started < 1000
+    if (started !== null && performance.now() - started < 1000
       && Math.abs(el.scrollLeft - indexOf(app.ui.page.peek()) * el.clientWidth) > 2) {
       settleTimer.current = setTimeout(settle, 60);
       return;
     }
-    if (!dragging.current) leaveReplyRoom(el);
+    leaveReplyRoom(el);
     const idx = Math.round(el.scrollLeft / Math.max(1, el.clientWidth));
     const p = PAGES[Math.min(PAGES.length - 1, Math.max(0, idx))]!;
     programmatic.current = null;
@@ -137,6 +139,10 @@ export function Pager({ children }: { children: [ComponentChildren, ComponentChi
     touch.current = null;
     // iOS leaves a fast swipe at the end of the room instead of snapping it back.
     if (ref.current) leaveReplyRoom(ref.current);
+    if (app.ui.paging.peek()) {
+      if (settleTimer.current) clearTimeout(settleTimer.current);
+      settleTimer.current = setTimeout(settle, 110);
+    }
   };
 
   return (
