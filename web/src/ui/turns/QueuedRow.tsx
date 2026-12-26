@@ -34,21 +34,22 @@ export function openQueuedActions(app: App, q: QueuedMessageInfo): void {
   const optimistic = app.queueOps.isOptimistic(q.id);
   const bounds = moveBounds(app, q);
   const editable = !optimistic && !q.automation;
-  const target = !optimistic && app.viewOf(q.convId) === "chat" ? queuedReplyTarget(q) : null;
+  const chat = app.viewOf(q.convId) === "chat";
+  const target = !optimistic && chat ? queuedReplyTarget(q) : null;
   app.haptic("medium");
   openActionSheet({
-    title: "Queued message",
-    message: `Delivers ${queueLabel(q)}${q.command ? ` · runs ${q.command.name}` : ""}${optimistic ? " · waiting for Exocortex…" : ""}`,
+    title: chat ? "Message" : "Queued message",
+    message: chat ? "" : `Delivers ${queueLabel(q)}${q.command ? ` · runs ${q.command.name}` : ""}${optimistic ? " · waiting for Exocortex…" : ""}`,
     actions: [
       ...(target ? [{ label: "Reply", icon: <IconReply />, run: () => { app.replyTo(q.convId, target); } }] : []),
-      { label: "Edit…", detail: q.command ? "Arguments of the queued command" : "Text, delivery and images", icon: <IconPencil />, disabled: !editable, run: () => openQueueEditor(q.id) },
-      { label: "Edit in composer", detail: "Remove from the queue and put it back in the draft", icon: <IconRewind />, disabled: !!q.command, run: () => void app.queueOps.pullBack(q) },
+      { label: "Edit…", detail: chat ? "" : q.command ? "Arguments of the queued command" : "Text, delivery and images", icon: <IconPencil />, disabled: !editable, run: () => openQueueEditor(q.id, chat) },
+      { label: "Edit in composer", detail: chat ? "" : "Remove from the queue and put it back in the draft", icon: <IconRewind />, disabled: !!q.command, run: () => void app.queueOps.pullBack(q) },
       ...(bounds.up || bounds.down ? [
         { label: "Move earlier", icon: <IconArrowUp stroke-width="1.8" />, disabled: !bounds.up || optimistic, run: () => void app.queueOps.move(q.id, "up") },
         { label: "Move later", icon: <IconArrowDown stroke-width="1.8" />, disabled: !bounds.down || optimistic, run: () => void app.queueOps.move(q.id, "down") },
       ] : []),
       { label: "Copy text", icon: <IconCopy />, run: () => app.copy(q.text) },
-      { label: "Remove from queue", icon: <IconTrash />, destructive: true, run: () => void app.queueOps.remove(q) },
+      { label: chat ? "Remove" : "Remove from queue", icon: <IconTrash />, destructive: true, run: () => void app.queueOps.remove(q) },
     ],
   });
 }

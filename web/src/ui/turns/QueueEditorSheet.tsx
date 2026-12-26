@@ -13,15 +13,15 @@ import { IconClose } from "../icons";
 import { openSheet } from "../overlay/overlay";
 import "./turns.css";
 
-export function openQueueEditor(queueId: string): void {
+export function openQueueEditor(queueId: string, chat: boolean): void {
   let busy = false;
-  openSheet((close) => <QueueEditor queueId={queueId} onDone={close} setBusy={(b) => { busy = b; }} />, {
-    title: "Edit queued message",
+  openSheet((close) => <QueueEditor queueId={queueId} chat={chat} onDone={close} setBusy={(b) => { busy = b; }} />, {
+    title: chat ? "Edit message" : "Edit queued message",
     canClose: () => !busy,
   });
 }
 
-function QueueEditor({ queueId, onDone, setBusy }: { queueId: string; onDone: () => void; setBusy(b: boolean): void }) {
+function QueueEditor({ queueId, chat, onDone, setBusy }: { queueId: string; chat: boolean; onDone: () => void; setBusy(b: boolean): void }) {
   const app = useApp();
   const entry = app.queueOps.entry(queueId);
   const initial = useRef(entry);
@@ -35,7 +35,7 @@ function QueueEditor({ queueId, onDone, setBusy }: { queueId: string; onDone: ()
   const gone = !entry;
   const q = initial.current;
   const provider = useComputed(() => q && app.generation.forConversation(q.convId).provider).value;
-  if (!q) return <div class="sheet-form"><div class="sheet-note">This entry is no longer queued.</div></div>;
+  if (!q) return <div class="sheet-form"><div class="sheet-note">This message is no longer editable.</div></div>;
   const imagesIncomplete = images.some((img) => !img.base64);
   const idle = q.source === "global-idle";
   const options = queueTimingOptions(provider);
@@ -53,7 +53,7 @@ function QueueEditor({ queueId, onDone, setBusy }: { queueId: string; onDone: ()
       onDone();
     } catch (err) {
       const msg = err instanceof Error ? err.message : String(err);
-      setError(/not found/i.test(msg) ? "This entry was already delivered or removed, so the edit was not saved." : msg);
+      setError(/not found/i.test(msg) ? "This message can no longer be edited." : msg);
       app.notifyHaptic("error");
     } finally {
       setBusy(false);
@@ -63,12 +63,12 @@ function QueueEditor({ queueId, onDone, setBusy }: { queueId: string; onDone: ()
   return (
     <div class="sheet-form">
       {error && <div class="sheet-error" role="alert">{error}</div>}
-      {gone && !error && <div class="sheet-note warning-text">This entry was delivered or removed meanwhile.</div>}
+      {gone && !error && <div class="sheet-note warning-text">This message is no longer editable.</div>}
       {changed && !gone && !busy && !error && <div class="sheet-note warning-text">{QUEUE_CHANGED}</div>}
-      {q.command && <div class="sheet-note">Runs {q.command.name} when ready; edit its arguments.</div>}
-      {imagesIncomplete && <div class="sheet-note">Some image bytes are not available on this phone, so this entry can't be saved with its images. Remove them to edit.</div>}
-      <textarea ref={ta} class="sheet-textarea" rows={6} value={text} onInput={(e) => setText((e.target as HTMLTextAreaElement).value)} aria-label="Queued message text" />
-      {!idle && !q.command && (
+      {!chat && q.command && <div class="sheet-note">Runs {q.command.name} when ready; edit its arguments.</div>}
+      {imagesIncomplete && <div class="sheet-note">One or more images are unavailable.</div>}
+      <textarea ref={ta} class="sheet-textarea" rows={6} value={text} onInput={(e) => setText((e.target as HTMLTextAreaElement).value)} aria-label={chat ? "Message text" : "Queued message text"} />
+      {!chat && !idle && !q.command && (
         <div class="seg fill" role="radiogroup" aria-label="Delivery">
           {options.map((t) => (
             <button key={t} role="radio" aria-checked={selected === t} class={selected === t ? "on" : ""} onClick={() => { app.haptic("selection"); setTiming(t); }}>

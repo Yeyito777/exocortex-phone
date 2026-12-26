@@ -101,10 +101,11 @@ function snippet(text: string): string {
 export function openEditPicker(app: App, convId: string): void {
   const store = app.transcripts.peek(convId);
   const actions: SheetAction[] = [];
+  const chat = app.viewOf(convId) === "chat";
   const queued = orderQueued(app.sidebar.queueByConv.value.get(convId) ?? []).reverse();
   for (const q of queued) {
     actions.push({
-      label: snippet(q.text), detail: `Queued · ${queueLabel(q)} · back to the composer`, icon: <IconPencil />,
+      label: snippet(q.text), detail: chat ? "Edit in composer" : `Queued · ${queueLabel(q)} · back to the composer`, icon: <IconPencil />,
       disabled: !!q.command,
       run: () => void app.queueOps.pullBack(q),
     });
@@ -140,5 +141,5 @@ registerChatMenuActions("turns", (app, convId) => [
   ...(app.isStreaming(convId) && app.turns.toolRunning(convId)
     ? [{ label: "Move tool to background", icon: <IconBackground />, run: () => app.turns.backgroundTool(convId) }]
     : []),
-  { label: "Edit…", detail: "Rewind a sent message or edit the queue", icon: <IconPencil />, run: () => openEditPicker(app, convId) },
+  { label: "Edit…", detail: app.viewOf(convId) === "chat" ? "" : "Rewind a sent message or edit the queue", icon: <IconPencil />, run: () => openEditPicker(app, convId) },
 ]);

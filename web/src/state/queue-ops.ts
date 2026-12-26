@@ -18,7 +18,7 @@ import { fromImageAttachments, splitEnvelopes } from "./attachments";
 
 export const QUEUE_TIMEOUT_MS = 20_000;
 
-export const QUEUE_CHANGED = "This queued message changed or was removed. Reopen the queue to see the latest version.";
+export const QUEUE_CHANGED = "This message changed or was removed.";
 
 /** A peer can edit an entry in place while an action sheet or editor stays open. */
 export function sameQueuedContent(a: QueuedMessageInfo, b: QueuedMessageInfo | undefined): boolean {
