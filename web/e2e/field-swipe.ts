@@ -193,6 +193,23 @@ try {
   await page.locator(".composer .send").tap();
   assert.deepEqual((await held()).at(-1), ["c1", "Private to A", target]);
   console.log("PASS switched-chat drafts and reply targets");
+
+  // The first frame of a newly mounted editor is already editable. Paste
+  // there, before passive effects, while the saved draft is still intact.
+  const firstFrame = await page.evaluate(async () => {
+    const app = (window as any).__exoApp as App;
+    app.openConversation("c2");
+    await new Promise<void>(resolve => requestAnimationFrame(() => resolve()));
+    const el = document.querySelector<HTMLTextAreaElement>(".composer-grow textarea")!;
+    el.focus();
+    const onOpen = el.value;
+    el.setSelectionRange(el.value.length, el.value.length);
+    document.execCommand("insertText", false, " plus this");
+    return { onOpen, saved: app.drafts.get("c2") };
+  });
+  assert.deepEqual(firstFrame, { onOpen: "Private to B", saved: "Private to B plus this" });
+  console.log("PASS first-frame input keeps the saved draft");
+  assert.deepEqual(errors, []);
 } finally {
   await browser.close();
 }

@@ -12,7 +12,7 @@
  *   while the user drags or the editor decelerates from a manual scroll.
  */
 import type { Signal } from "@preact/signals";
-import { useEffect, useRef } from "preact/hooks";
+import { useEffect, useLayoutEffect, useRef } from "preact/hooks";
 import type { Span } from "../../../commands/syntax";
 
 export interface EditorState {
@@ -187,7 +187,7 @@ export function Editor(props: Props) {
   };
 
   // Draft (re)binding and programmatic changes (clear after send, restore after failure).
-  useEffect(() => {
+  useLayoutEffect(() => {
     const apply = (v: string) => {
       const el = ta.current;
       if (!el) return;
