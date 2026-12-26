@@ -14,6 +14,8 @@ export interface UpdatesDeps {
   isSafe(): boolean;
   /** Persist everything (drafts, ui, caches) before reloading. */
   flush(): Promise<void>;
+  /** Recheck after the await, including manual reloads and rollbacks. */
+  draftsSaved(): boolean;
 }
 
 export class UpdatesStore {
@@ -108,6 +110,7 @@ export class UpdatesStore {
         this.busy.value = null;
         return;
       }
+      this.checkDrafts();
       await this.bridge.call("updates.apply");
     } catch (err) {
       this.error.value = String(err instanceof Error ? err.message : err);
@@ -115,10 +118,15 @@ export class UpdatesStore {
     }
   }
 
+  private checkDrafts(): void {
+    if (!this.deps.draftsSaved()) throw new Error("Waiting for drafts to save. Try again in a moment.");
+  }
+
   async rollback(): Promise<void> {
     this.busy.value = "rolling-back";
     try {
       await this.deps.flush();
+      this.checkDrafts();
       await this.bridge.call("updates.rollback");
     } catch (err) {
       this.error.value = String(err instanceof Error ? err.message : err);

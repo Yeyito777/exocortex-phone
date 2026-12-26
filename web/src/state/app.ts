@@ -205,6 +205,7 @@ export class App {
       isIdle: () => this.isIdle(),
       isSafe: () => this.safeToReload() && Date.now() - this.lastTypedAt > 2500,
       flush: () => this.flush(),
+      draftsSaved: () => !this.hasDeferredDrafts() && !this.persist.hasPendingDrafts,
     });
     this.ops = new Ops(this);
     this.scratchpads = new ScratchpadStore(this.persist);
@@ -568,9 +569,13 @@ export class App {
     } catch { /* the next change retries */ }
   }
 
+  private hasDeferredDrafts(): boolean {
+    return this.queueOps.pullingBack || this.drafts.hasDeferredEdits || this.attachments.hasDeferredEdits || this.generation.hasDeferredEdits;
+  }
+
   /** Even an immediate update must wait for work that cannot survive a reload. */
   private safeToReload(): boolean {
-    if (this.drafts.hasDeferredEdits || this.attachments.hasDeferredEdits || this.generation.hasDeferredEdits) return false;
+    if (this.hasDeferredDrafts()) return false;
     if (this.ui.touching.value || this.ui.paging.value || this.ui.sheetOpen.value) return false;
     if (this.voice.busy || this.voice.jobs.peek().size || this.turns.rewinding.peek()) return false;
     return !this.heldSends.peek().length && !this.flushing && !this.composer.submitting.peek().size;

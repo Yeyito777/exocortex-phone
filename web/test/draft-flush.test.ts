@@ -1,0 +1,136 @@
+/** Backgrounding, user edits and reloads with a delayed native storage bridge. */
+import { afterEach, expect, test } from "bun:test";
+import { FakeBridge } from "../src/bridge/fake";
+import { App } from "../src/state/app";
+import { FakeDaemon } from "./fake-daemon";
+import { until } from "./helpers";
+
+let app: App;
+afterEach(() => app.dispose());
+
+async function boot(locked = false) {
+  const bridge = new FakeBridge();
+  if (locked) bridge.handlers["storage.list"] = ({ prefix }) => { if (prefix === "drafts/") throw new Error("locked"); };
+  await bridge.start();
+  const daemon = new FakeDaemon(bridge);
+  app = new App(bridge);
+  await app.hydrate();
+  daemon.on("ping", (cmd, d) => d.reply(cmd, { type: "pong" }));
+  app.start();
+  await until(() => app.draftStorageState !== "loading" && app.client.status.peek() === "ready");
+  return { bridge, daemon };
+}
+
+function holdFirstWrite(bridge: FakeBridge) {
+  let release!: () => void;
+  const gate = new Promise<void>((resolve) => { release = resolve; });
+  let writing = false;
+  bridge.handlers["storage.setMany"] = async () => {
+    if (writing) return;
+    writing = true;
+    await gate;
+  };
+  return { release, writing: () => writing };
+}
+
+for (const action of ["apply", "rollback"] as const) {
+  test(`manual ${action} preserves deferred text until Retry`, async () => {
+    const { bridge } = await boot(true);
+    app.drafts.set("c1", "edit");
+    const reloaded = () => bridge.calls.some((c) => c.method === "updates." + action);
+    await app.updates[action]();
+    expect(reloaded()).toBe(false);
+    delete bridge.handlers["storage.list"];
+    await app.loadDraftStorage();
+    await app.updates[action]();
+    expect(reloaded()).toBe(true);
+    expect(JSON.parse(bridge.storage.get("drafts/c1")!).text).toBe("edit");
+  });
+}
+
+for (const operation of ["set", "remove"] as const) {
+  test(`automatic update retries an unconfirmed draft ${operation} before reload`, async () => {
+    const { bridge } = await boot();
+    app.drafts.set("c1", "edit");
+    if (operation === "remove") {
+      await app.flush();
+      app.drafts.clear("c1");
+    }
+    bridge.handlers["storage.setMany"] = ({ entries }) => { if (entries["drafts/c1"]) throw new Error("full"); };
+    bridge.handlers["storage.remove"] = ({ key }) => { if (key === "drafts/c1") throw new Error("full"); };
+    app.updates.staged.value = { version: "v2", applyImmediately: true };
+    await app.updates.apply(true);
+    const reloaded = () => bridge.calls.some((c) => c.method === "updates.apply");
+    expect(reloaded()).toBe(false);
+    delete bridge.handlers["storage.setMany"];
+    delete bridge.handlers["storage.remove"];
+    await app.updates.apply(true);
+    expect(reloaded()).toBe(true);
+    if (operation === "remove") expect(bridge.storage.has("drafts/c1")).toBe(false);
+    else expect(JSON.parse(bridge.storage.get("drafts/c1")!).text).toBe("edit");
+  });
+}
+
+for (const ack of ["before", "after"] as const) {
+  test(`pull back confirmed ${ack} update flush completes cannot lose queued text`, async () => {
+    const { bridge, daemon } = await boot();
+    const { release, writing } = holdFirstWrite(bridge);
+    app.updates.staged.value = { version: "v2", applyImmediately: true };
+    const loading = app.updates.apply(true);
+    await until(writing);
+    const pulling = app.queueOps.pullBack({ id: "q1", convId: "c1", source: "daemon", timing: "next-turn", createdAt: 1, text: "pull" });
+    await until(() => daemon.types().includes("unqueue_message"));
+    const confirm = async () => {
+      daemon.reply(daemon.received.find((c) => c.type === "unqueue_message")!, { type: "ack" });
+      expect(await pulling).toBe(true);
+    };
+    if (ack === "before") await confirm();
+    release();
+    await loading;
+    const applied = () => bridge.calls.some((c) => c.method === "updates.apply");
+    expect(applied() && !bridge.storage.has("drafts/c1")).toBe(false);
+    if (ack === "after") await confirm();
+    if (!applied()) await app.updates.apply(true);
+    expect(applied()).toBe(true);
+    expect(JSON.parse(bridge.storage.get("drafts/c1")!).text).toBe("pull");
+  });
+}
+
+test("a second background flush cannot be overwritten by a slow first save", async () => {
+  const { bridge } = await boot();
+  const { release, writing } = holdFirstWrite(bridge);
+  app.drafts.set("c1", "first");
+  bridge.emit({ type: "app.state", state: "background" });
+  await until(writing);
+  bridge.emit({ type: "app.state", state: "active" });
+  app.drafts.set("c1", "second");
+  bridge.emit({ type: "app.state", state: "background" });
+  await app.client.probe();
+  release();
+  await app.flush();
+  await until(() => bridge.storage.has("drafts/c1"));
+  expect(JSON.parse(bridge.storage.get("drafts/c1")!).text).toBe("second");
+});
+
+test("an in-flight debounce cannot overwrite a newer edit or let reload finish early", async () => {
+  const { bridge } = await boot();
+  let release!: () => void;
+  const gate = new Promise<void>((resolve) => { release = resolve; });
+  let writing = false;
+  bridge.handlers["storage.set"] = async ({ key }) => {
+    if (key !== "drafts/c1") return;
+    writing = true;
+    await gate;
+  };
+  app.drafts.set("c1", "first");
+  await until(() => writing);
+  app.drafts.set("c1", "second");
+  const updating = app.updates.apply();
+  await app.client.probe();
+  const applied = () => bridge.calls.some((c) => c.method === "updates.apply");
+  expect(applied()).toBe(false);
+  release();
+  await updating;
+  expect(applied()).toBe(true);
+  expect(JSON.parse(bridge.storage.get("drafts/c1")!).text).toBe("second");
+});

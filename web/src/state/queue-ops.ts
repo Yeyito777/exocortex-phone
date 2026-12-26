@@ -27,6 +27,10 @@ export function queueTimingOptions(provider: ProviderId | undefined) {
 }
 
 export class QueueOps {
+  /** A confirmed unqueue can still be awaiting restoration into its draft. */
+  private pulls = 0;
+  get pullingBack(): boolean { return this.pulls > 0; }
+
   /** Queue ids with an unqueue in flight. */
   readonly removing = signal<ReadonlySet<string>>(new Set());
   /** Last error per queue id (rejected removal/edit/move). */
@@ -138,12 +142,15 @@ export class QueueOps {
    * unqueue it, then restore its text, documents and images into the chat's draft.
    */
   async pullBack(q: QueuedMessageInfo): Promise<boolean> {
-    const draftId = q.convId;
-    const ok = await this.remove(q.id);
-    if (!ok) return false;
-    const { text, files } = splitEnvelopes(q.text);
-    this.app.restoreDraft(draftId, text, [...files, ...fromImageAttachments(q.images ?? [])]);
-    return true;
+    this.pulls++;
+    try {
+      if (!await this.remove(q.id)) return false;
+      const { text, files } = splitEnvelopes(q.text);
+      this.app.restoreDraft(q.convId, text, [...files, ...fromImageAttachments(q.images ?? [])]);
+      return true;
+    } finally {
+      this.pulls--;
+    }
   }
 
   /**

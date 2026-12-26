@@ -29,9 +29,13 @@ export function keySegment(id: string): string {
 
 type ReadTiming = (t: { storageMs: number; parseMs: number; kb: Record<string, number> }) => void;
 
+type Producer = () => string | null;
+const isDraft = (key: string) => /^(drafts|attachments|draftcfg)\//.test(key);
+
 export class Persist {
   private timers = new Map<string, ReturnType<typeof setTimeout>>();
-  private pendingValues = new Map<string, () => string | null>();
+  private pendingValues = new Map<string, Producer>();
+  private readonly draftWrites = new Set<Promise<void>>();
 
   constructor(private readonly bridge: Bridge) {}
 
@@ -129,39 +133,68 @@ export class Persist {
     this.pendingValues.delete(key);
   }
 
+  /** Includes edits made while a previous flush was waiting on storage. */
+  get hasPendingDrafts(): boolean {
+    for (const key of this.pendingValues.keys()) if (isDraft(key)) return true;
+    return this.draftWrites.size > 0;
+  }
+
+  /** Retain draft producers until their own write succeeds. A replacement
+   * producer means the user has edited again and needs another flush. */
+  private confirm(write: Promise<unknown>, drafts: Map<string, Producer>): Promise<void> {
+    if (!drafts.size) return write.then(() => {}, () => {});
+    const done = write.then(() => {
+      for (const [key, produce] of drafts) {
+        if (this.pendingValues.get(key) === produce) this.pendingValues.delete(key);
+      }
+    }, () => { /* retry the current draft at the next flush */ })
+      .finally(() => this.draftWrites.delete(done));
+    this.draftWrites.add(done);
+    return done;
+  }
+
   private async flushKey(key: string): Promise<void> {
     const produce = this.pendingValues.get(key);
-    this.timers.delete(key);
-    this.pendingValues.delete(key);
     if (!produce) return;
+    if (isDraft(key)) {
+      while (this.draftWrites.size) await Promise.all(this.draftWrites);
+      if (this.pendingValues.get(key) !== produce) return;
+    }
+    this.timers.delete(key);
+    const drafts = new Map<string, Producer>();
+    if (isDraft(key)) drafts.set(key, produce);
+    else this.pendingValues.delete(key);
     let value: string | null;
     try { value = produce(); } catch { return; }
-    try {
-      if (value === null) await this.bridge.call("storage.remove", { key });
-      else await this.bridge.call("storage.set", { key, value });
-    } catch {
-      // storage failures are non-fatal; the next change retries
-    }
+    await this.confirm(value === null ? this.bridge.call("storage.remove", { key })
+      : this.bridge.call("storage.set", { key, value }), drafts);
   }
 
   /** Write every scheduled value now (before reload / backgrounding). */
   async flush(): Promise<void> {
+    // Never let a slow earlier background write land after the newer edit.
+    while (this.draftWrites.size) await Promise.all(this.draftWrites);
     const entries: Record<string, string> = {};
-    const removals: string[] = [];
+    const drafts = new Map<string, Producer>();
+    const jobs: Promise<void>[] = [];
     for (const [key, produce] of this.pendingValues) {
       const t = this.timers.get(key);
       if (t) clearTimeout(t);
+      const protectedDraft = isDraft(key);
+      if (!protectedDraft) this.pendingValues.delete(key);
       try {
         const v = produce();
-        if (v === null) removals.push(key);
-        else entries[key] = v;
-      } catch { /* skip */ }
+        if (v === null) {
+          const removed = protectedDraft ? new Map([[key, produce]]) : new Map();
+          jobs.push(this.confirm(this.bridge.call("storage.remove", { key }), removed));
+        } else {
+          entries[key] = v;
+          if (protectedDraft) drafts.set(key, produce);
+        }
+      } catch { /* retain failed draft producers */ }
     }
     this.timers.clear();
-    this.pendingValues.clear();
-    const jobs: Promise<unknown>[] = [];
-    if (Object.keys(entries).length) jobs.push(this.bridge.call("storage.setMany", { entries }).catch(() => {}));
-    for (const key of removals) jobs.push(this.bridge.call("storage.remove", { key }).catch(() => {}));
+    if (Object.keys(entries).length) jobs.push(this.confirm(this.bridge.call("storage.setMany", { entries }), drafts));
     await Promise.all(jobs);
   }
 }
