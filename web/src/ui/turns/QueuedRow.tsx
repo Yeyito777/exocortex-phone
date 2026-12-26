@@ -12,9 +12,9 @@ import { orderQueued, queueLabel as tuiQueueLabel } from "../chat/queue-labels";
 import type { App } from "../../state/app";
 import { ImageStrip } from "../chat/blocks";
 import { QuoteRow } from "../chat/sent";
-import { quoteFor } from "../../state/chat-reply";
+import { queuedReplyTarget, quoteFor } from "../../state/chat-reply";
 import { useApp } from "../context";
-import { IconArrowDown, IconArrowUp, IconCopy, IconPencil, IconRewind, IconTrash } from "../icons";
+import { IconArrowDown, IconArrowUp, IconCopy, IconPencil, IconReply, IconRewind, IconTrash } from "../icons";
 import { openActionSheet } from "../overlay/overlay";
 import { openQueueEditor } from "./QueueEditorSheet";
 import "./turns.css";
@@ -34,11 +34,13 @@ export function openQueuedActions(app: App, q: QueuedMessageInfo): void {
   const optimistic = app.queueOps.isOptimistic(q.id);
   const bounds = moveBounds(app, q);
   const editable = !optimistic && !q.automation;
+  const target = !optimistic && app.viewOf(q.convId) === "chat" ? queuedReplyTarget(q) : null;
   app.haptic("medium");
   openActionSheet({
     title: "Queued message",
     message: `Delivers ${queueLabel(q)}${q.command ? ` · runs ${q.command.name}` : ""}${optimistic ? " · waiting for Exocortex…" : ""}`,
     actions: [
+      ...(target ? [{ label: "Reply", icon: <IconReply />, run: () => { app.replyTo(q.convId, target); } }] : []),
       { label: "Edit…", detail: q.command ? "Arguments of the queued command" : "Text, delivery and images", icon: <IconPencil />, disabled: !editable, run: () => openQueueEditor(q.id) },
       { label: "Edit in composer", detail: "Remove from the queue and put it back in the draft", icon: <IconRewind />, disabled: !!q.command, run: () => void app.queueOps.pullBack(q) },
       ...(bounds.up || bounds.down ? [
@@ -72,7 +74,7 @@ export function QueuedRow({ q, delivered = false, group = null }: { q: QueuedMes
   const waking = app.queueOps.delivering.value.has(q.id);
   if (delivered) {
     // His reply (queue_message.replyTo): the quote he picked, else the message its id names.
-    const quote = q.replyTo ? app.queuedReplies.get(q.id) ?? quoteFor(app.transcripts.peek(q.convId)?.current.messages ?? [], q.replyTo) : null;
+    const quote = q.replyTo ? app.queuedReplies.get(q.id) ?? quoteFor(app.transcripts.peek(q.convId)?.current.messages ?? [], q.replyTo, app.sidebar.queueByConv.value.get(q.convId)) : null;
     const agent = app.sidebar.conversations.value.get(q.convId)?.title?.split("\n")[0] || "agent";
     return (
       <div class={`row-user delivered${removing ? " removing" : ""}${groupClass(group)}`} data-key={`q:${q.id}`}>

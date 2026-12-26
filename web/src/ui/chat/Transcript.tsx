@@ -38,7 +38,7 @@ import { registerTranscriptControl } from "./control";
 import { openFileLink } from "./filelinks";
 import { closeFoldsOnShowAll, disclosureSet, loadDisclosures } from "./expansion";
 import { useSwipeReply } from "./swipe-reply";
-import { takesReply } from "../../state/chat-reply";
+import { queuedReplyTarget, takesReply } from "../../state/chat-reply";
 import { chatReactions, chatTurnMetadata, isReaction, isAgentMessage, isSentMessage, ownerRelay, reactionFor, notificationLabel, ownSubagentIds, liveFoldShape, planFold, sameFold, sameGutter, sameRun, type GutterEntry, type AssistantFold, type LiveFold, type MergedFold, type OwnSubagent, type RunFold } from "./fold";
 import { isFoldedView } from "../../state/view";
 import { ChatDayRow } from "./sent";
@@ -536,7 +536,16 @@ function TranscriptBody({ store, state, previewing }: { store: TranscriptStore; 
   rowsNow.current = shownRows;
   const swipeable = useComputed(() => !!app.sidebar.conversations.value.get(store.convId)?.ownerChat).value;
   useSwipeReply(scroller, swipeable && !previewing, (key) => {
-    if (key.startsWith("q:") || key.startsWith("f:")) { app.ui.toast("That message isn't sent yet.", "warning"); return; }
+    if (key.startsWith("q:")) {
+      const id = key.slice(2);
+      const q = app.sidebar.queueByConv.peek().get(store.convId)?.find(item => item.id === id);
+      if (!q) return;
+      if (app.queueOps.isOptimistic(id)) { app.ui.toast("That message isn't sent yet.", "warning"); return; }
+      const target = queuedReplyTarget(q);
+      if (target) app.replyTo(store.convId, target);
+      return;
+    }
+    if (key.startsWith("f:")) { app.ui.toast("That message isn't sent yet.", "warning"); return; }
     const msg = rowsNow.current.find((r) => r.msg.key === key)?.msg;
     if (msg && takesReply(msg)) app.replyTo(store.convId, msg);
   }, () => app.haptic("selection"));

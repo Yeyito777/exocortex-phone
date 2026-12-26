@@ -2,8 +2,9 @@
  * His replies in the chat (Exocortex docs/owner-chat.md "His replies"): the
  * quote a chat message makes, and the message a chat id names.
  */
-import { isOwnerPrompt, SENT_MESSAGE_KIND, type MessageQuote } from "../daemon/types";
-import type { Msg } from "./transcript/model";
+import { isOwnerPrompt, SENT_MESSAGE_KIND, type MessageQuote, type QueuedMessageInfo, type MessageMetadata } from "../daemon/types";
+import { chatMessageId } from "../daemon/protocol/messages";
+import type { Msg, UserMsg } from "./transcript/model";
 
 /** One plain line of a quoted message: markdown marks and newlines out (TUI plainExcerpt). */
 export function plainExcerpt(text: string): string {
@@ -35,11 +36,25 @@ export function chatQuoteOf(m: Msg): MessageQuote | null {
   return { id: m.metadata.messageId, author: "owner", excerpt: plainExcerpt(m.text).slice(0, 200), at: m.metadata.startedAt };
 }
 
-/** The quote for chat id `id` from the loaded messages (a queued reply's bubble before the daemon echoes it). */
-export function quoteFor(msgs: readonly Msg[], id: string): MessageQuote | null {
+/** The daemon uses the same chat id before and after taking this message. */
+export function queuedReplyTarget(q: QueuedMessageInfo): UserMsg | null {
+  if (!q.id || q.automation || q.command) return null;
+  return {
+    kind: "user", key: `q:${q.id}`, text: q.text || (q.images?.length ? "(image)" : ""),
+    metadata: { messageId: chatMessageId(q.id), startedAt: q.createdAt } as MessageMetadata,
+  };
+}
+
+/** Resolve a reply from this conversation, including messages still waiting on another device. */
+export function quoteFor(msgs: readonly Msg[], id: string, queued: readonly QueuedMessageInfo[] = []): MessageQuote | null {
   for (let i = msgs.length - 1; i >= 0; i--) {
     const m = msgs[i]!;
     if ((m.kind === "user" && m.metadata?.messageId === id) || (m.kind === "system" && m.metadata?.sent?.id === id)) return chatQuoteOf(m);
+  }
+  for (const q of queued) {
+    if (chatMessageId(q.id) !== id) continue;
+    const target = queuedReplyTarget(q);
+    if (target) return chatQuoteOf(target);
   }
   return null;
 }

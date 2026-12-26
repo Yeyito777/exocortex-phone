@@ -8,6 +8,7 @@ import { chromium, devices } from "playwright-core";
 import type { FakeBridge } from "../src/bridge/fake";
 import type { App } from "../src/state/app";
 import { emptyTranscript } from "../src/state/transcript/model";
+import { chatMessageId } from "../src/daemon/protocol/messages";
 import type { MessageMetadata } from "../src/daemon/types";
 import { summary } from "../test/fake-daemon";
 
@@ -84,6 +85,30 @@ try {
   assert.equal(await pull("u:1", "touchend"), "m1");
   await page.locator(".reply-bar-close").tap();
   console.log("PASS cancelled and completed reply gestures");
+
+  // Two messages from a daemon snapshot. No local quote cache on this client.
+  const target = chatMessageId("q1");
+  await page.evaluate(replyTo => {
+    const app = (window as any).__exoApp as App;
+    const first = { id: "q1", convId: "c1", text: "Tomorrow", createdAt: Date.now(), timing: "steer", source: "daemon" } as const;
+    app.sidebar.queue.value = [first, { ...first, id: "q2", text: "At noon", replyTo, createdAt: first.createdAt + 1 }];
+  }, target);
+  const first = page.locator('[data-key="q:q1"]');
+  await first.waitFor();
+  const excerpt = await page.locator('[data-key="q:q2"] .sent-quote-excerpt').allTextContents();
+  const selected = await pull("q:q1", "touchend");
+  await page.evaluate(() => ((window as any).__exoApp as App).clearReply("c1"));
+  await first.locator(".bubble").tap();
+  await page.locator(".action-item.cancel").waitFor();
+  const reply = page.locator(".action-item", { hasText: /^Reply$/ });
+  assert.deepEqual({ selected, excerpt, actions: await reply.count() },
+    { selected: target, excerpt: ["Tomorrow"], actions: 1 }, "a waiting chat message takes replies and can be quoted");
+  await reply.tap();
+  assert.match(await page.locator(".reply-bar").innerText(), /Tomorrow/);
+  await editor.fill("Yes");
+  await page.locator(".composer .send").tap();
+  assert.deepEqual((await held()).at(-1), ["c1", "Yes", target]);
+  console.log("PASS waiting message swipe, menu, remote quote and send");
 } finally {
   await browser.close();
 }
