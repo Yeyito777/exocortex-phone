@@ -277,6 +277,22 @@ export class App {
     });
   }
 
+  /** Settings retries only stores whose initial read failed. Re-reading a
+   * successful store could bring back a draft the user already cleared. */
+  get draftStorageState() {
+    const states = [this.drafts.loadState.value, this.attachments.loadState.value, this.generation.loadState.value];
+    return states.includes("loading") ? "loading" : states.includes("failed") ? "failed" : "ok";
+  }
+
+  async loadDraftStorage(): Promise<void> {
+    await Promise.all([this.drafts, this.attachments, this.generation].map(async (store) => {
+      if (store.loadState.peek() === "ok") return;
+      await store.load();
+      if (store.loadState.peek() === "ok" && this.appState.peek() === "background") await this.persist.flush();
+    }));
+    if (this.draftStorageState === "failed") this.ui.toast("Saved drafts could not be read. Retry in Settings when this iPhone is unlocked.", "warning", 6000);
+  }
+
   /** Start network + background work (after first render). */
   start(): void {
     let lastSavedRev = -1;
@@ -363,17 +379,14 @@ export class App {
       }),
     );
     void this.bridge.call("identity.get").then((id) => { this.identity.value = id; }, () => {});
-    const generationLoaded = this.generation.load().catch(() => {});
-    const draftsLoaded = this.drafts.load().then(() => {
-      if (this.drafts.loadState.peek() === "failed") this.ui.toast("Saved drafts could not be read. Retry in Settings when this iPhone is unlocked.", "warning", 6000);
-    });
+    const draftsLoaded = this.loadDraftStorage();
     if (typeof window !== "undefined") {
       const onHide = () => void this.flush();
       window.addEventListener("pagehide", onHide);
       this.disposers.push(() => window.removeEventListener("pagehide", onHide));
     }
     // The old native app's data, once every store it merges into has loaded.
-    void Promise.allSettled([generationLoaded, draftsLoaded, this.attachments.load(), this.voice.load()]).then(() => {
+    void Promise.allSettled([draftsLoaded, this.voice.load()]).then(() => {
       this.legacyReady = true;
       this.importLegacy();
     });
@@ -522,7 +535,7 @@ export class App {
 
   /** Import the old native app's data if the shell left any (state/legacy-import.ts). */
   private importLegacy(): void {
-    if (!this.legacyReady || this.legacyRun) return;
+    if (!this.legacyReady || this.legacyRun || this.draftStorageState !== "ok") return;
     // A one-time migration: its code is a lazy chunk.
     this.legacyRun = import("./legacy-import").then((m) => m.importLegacy(this))
       .catch((e: unknown) => this.bridge.send("shell.log", { level: "warn", message: `legacy import failed: ${String(e)}` }))
@@ -557,6 +570,7 @@ export class App {
 
   /** Even an immediate update must wait for work that cannot survive a reload. */
   private safeToReload(): boolean {
+    if (this.drafts.hasDeferredEdits || this.attachments.hasDeferredEdits || this.generation.hasDeferredEdits) return false;
     if (this.ui.touching.value || this.ui.paging.value || this.ui.sheetOpen.value) return false;
     if (this.voice.busy || this.voice.jobs.peek().size || this.turns.rewinding.peek()) return false;
     return !this.heldSends.peek().length && !this.flushing && !this.composer.submitting.peek().size;

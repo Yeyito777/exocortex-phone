@@ -66,6 +66,10 @@ export class DraftStore {
     this.dirtyBeforeLoad.clear();
   }
 
+  get hasDeferredEdits(): boolean {
+    return this.dirtyBeforeLoad.size > 0;
+  }
+
   get isLoaded(): boolean {
     return this.loadState.value === "ok";
   }

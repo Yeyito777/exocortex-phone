@@ -19,6 +19,7 @@ import type { Bridge, MediaFile } from "../bridge/types";
 import type { ImageAttachment } from "../daemon/types";
 import type { ImageMediaType } from "../daemon/protocol/messages";
 import { uuid } from "../util/id";
+import type { DraftLoadState } from "./drafts";
 import { keySegment, type Persist } from "./persist";
 
 export const MAX_ATTACHMENTS = 6;
@@ -211,6 +212,13 @@ export type ImportSource = "photos" | "camera" | "files" | "paste";
 interface Saved { v: 1; draftId?: string; items: ComposerAttachment[] }
 
 export class AttachmentStore {
+  readonly loadState = signal<DraftLoadState>("loading");
+  private readonly dirtyBeforeLoad = new Set<string>();
+
+  get hasDeferredEdits(): boolean {
+    return this.dirtyBeforeLoad.size > 0;
+  }
+
   private readonly lists = new Map<string, Signal<readonly ComposerAttachment[]>>();
   private readonly importing = new Map<string, Signal<number>>();
   private readonly errors = new Map<string, Signal<string | null>>();
@@ -219,8 +227,14 @@ export class AttachmentStore {
 
   /** Restore saved attachments (cold start). Items added before the load keep their place after the saved ones. */
   async load(): Promise<void> {
-    const keys = await this.persist.list("attachments/");
-    const values = await this.persist.getManyJSON(keys);
+    this.loadState.value = "loading";
+    let values: Record<string, unknown>;
+    try {
+      values = await this.persist.readProtected("attachments/");
+    } catch {
+      this.loadState.value = "failed";
+      return;
+    }
     batch(() => {
       for (const [key, value] of Object.entries(values)) {
         const saved = value as Partial<Saved>;
@@ -229,6 +243,9 @@ export class AttachmentStore {
         const ids = new Set(s.value.map((a) => a.id));
         s.value = [...saved.items.filter((a) => !ids.has(a.id)), ...s.value];
       }
+      this.loadState.value = "ok";
+      for (const id of this.dirtyBeforeLoad) this.schedule(id);
+      this.dirtyBeforeLoad.clear();
     });
   }
 
@@ -260,7 +277,8 @@ export class AttachmentStore {
     const s = this.signalFor(draftId);
     if (s.value === items) return;
     s.value = items;
-    this.schedule(draftId);
+    if (this.loadState.peek() === "ok") this.schedule(draftId);
+    else this.dirtyBeforeLoad.add(draftId);
   }
 
   add(draftId: string, items: readonly ComposerAttachment[]): void {

@@ -52,6 +52,43 @@ async function ready(opts: { entries?: DisplayEntry[]; extra?: Record<string, un
 // ── attachments ─────────────────────────────────────────────────────
 
 describe("attachments", () => {
+  for (const fault of ["delay", "failure"] as const) {
+    test(`cold start preserves saved and newly imported attachments across a read ${fault} and background flush`, async () => {
+      const key = "attachments/c1";
+      const original: FileItem = { id: "old", kind: "file", name: "old.txt", text: "old", sizeBytes: 3, truncated: false };
+      const saved = JSON.stringify({ v: 1, draftId: "c1", items: [original] });
+      let finish!: () => void;
+      const gate = new Promise<void>((resolve) => { finish = resolve; });
+      const { app, bridge } = await ready({ seed(b) {
+        b.storage.set(key, saved);
+        b.handlers["storage.getMany"] = async ({ keys }) => {
+          if (!keys.includes(key)) return;
+          if (fault === "failure") throw new Error("locked");
+          await gate;
+        };
+      } });
+      expect(await app.attachments.import("c1", "paste")).toBe(1);
+      const added = app.attachments.get("c1")[0]!;
+      bridge.emit({ type: "app.state", state: "background" });
+      await app.flush();
+      const during = bridge.storage.get(key);
+      delete bridge.handlers["storage.getMany"];
+      finish();
+      bridge.emit({ type: "app.state", state: "active" });
+      expect(during).toBe(saved);
+      if (fault === "failure") {
+        expect(app.draftStorageState).toBe("failed");
+        await app.loadDraftStorage();
+        expect(app.draftStorageState).toBe("ok");
+      }
+      await until(() => app.attachments.get("c1").length === 2);
+      await app.flush();
+      const restored = new AttachmentStore(bridge, app.persist);
+      await restored.load();
+      expect(restored.get("c1")).toEqual([original, added]);
+    });
+  }
+
   test("document envelope matches the old app byte for byte and round-trips", () => {
     const f: FileItem = { id: "x", kind: "file", name: "notes\nv2.md", text: "line 1\nline 2", sizeBytes: 13, truncated: true };
     const env = fileEnvelope(f);
@@ -574,6 +611,27 @@ const USER = (text: string, startedAt: number, extra: Record<string, unknown> = 
 const AI = (text: string, startedAt: number): DisplayEntry => ({ type: "ai", blocks: [{ type: "text", text }], metadata: { startedAt, endedAt: startedAt + 1, model: "m", tokens: 5 } } as DisplayEntry);
 
 describe("turns", () => {
+  for (const prefix of ["drafts/", "attachments/"]) {
+    test(`rewind cannot overwrite unread ${prefix} during a partial restore`, async () => {
+      const key = prefix + "c1";
+      const saved = prefix === "drafts/" ? JSON.stringify({ text: "keep", updatedAt: 1 })
+        : JSON.stringify({ v: 1, draftId: "c1", items: [fromMediaFile({ name: "old.png", ...IMG, mimeType: IMG.mediaType })] });
+      const { app, bridge, daemon } = await ready({
+        entries: [USER("first", 10, { images: [IMG] }), AI("a", 11)],
+        seed(b) {
+          b.storage.set(key, saved);
+          b.handlers["storage.list"] = (p) => { if (p.prefix === prefix) throw new Error("locked"); };
+        },
+      });
+      daemon.on("unwind_conversation", (cmd, d) => d.reply(cmd, { type: "error", message: "unexpected" } as Event));
+      const target = app.transcripts.peek("c1")!.current.messages[0] as UserMsg;
+      const error = await app.turns.rewind("c1", target, "edit").catch((e: Error) => e);
+      expect(bridge.storage.get(key)).toBe(saved);
+      expect(daemon.received.some((c) => c.type === "unwind_conversation")).toBe(false);
+      expect(error).toBeInstanceOf(Error);
+    });
+  }
+
   test("stop: one at a time, resolves on streaming_stopped, binds expectedStartedAt", async () => {
     const { app, daemon } = await ready();
     daemon.push({ type: "streaming_started", convId: "c1", startedAt: 77, model: "m" } as Event);

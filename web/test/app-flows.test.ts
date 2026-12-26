@@ -266,6 +266,61 @@ describe("composing", () => {
 });
 
 describe("drafts", () => {
+  test("retry reads only failed draft stores and applies patches once, including removals", async () => {
+    const id = "draft:root", key = "draftcfg/draft.root";
+    const saved = JSON.stringify({ schemaVersion: 2, model: "old", effort: "high", delegation: true });
+    const { app, bridge } = await boot((b) => {
+      b.storage.set(key, saved);
+      b.storage.set("drafts/c1", JSON.stringify({ text: "old" }));
+      b.handlers["storage.list"] = ({ prefix }) => { if (prefix === "draftcfg/") throw new Error("locked"); };
+    });
+    await app.loadDraftStorage();
+    expect(app.draftStorageState).toBe("failed");
+    app.generation.patchDraftConfig(id, { effort: "low", delegation: false });
+    app.generation.patchDraftConfig(id, { fastMode: true });
+    await app.flush();
+    expect(bridge.storage.get(key)).toBe(saved);
+    app.drafts.clear("c1");
+    delete bridge.handlers["storage.list"];
+    await app.loadDraftStorage();
+    expect(app.draftStorageState).toBe("ok");
+    expect(app.drafts.get("c1")).toBe("");
+    await app.flush();
+    expect(JSON.parse(bridge.storage.get(key)!)).toEqual({ schemaVersion: 2, model: "old", effort: "low", fastMode: true });
+  });
+
+  for (const change of ["reset", "patch", "replace"] as const) {
+    test(`cold start draft model ${change} survives a deferred config read and background flush`, async () => {
+      const id = "draft:root", key = "draftcfg/draft.root";
+      const saved = { schemaVersion: 2, model: "old", effort: "high" };
+      const { app, bridge, daemon } = await boot((b) => b.storage.set(key, JSON.stringify(saved)));
+      await app.hydrate();
+      let release!: () => void;
+      const gate = new Promise<void>((resolve) => { release = resolve; });
+      bridge.handlers["storage.getMany"] = async ({ keys }) => {
+        if (keys.includes(key)) {
+          await gate;
+          return { [key]: JSON.stringify(saved) };
+        }
+      };
+      daemon.on("ping", (cmd, d) => d.reply(cmd, { type: "pong" }));
+      app.start();
+      await until(() => app.client.status.peek() === "ready");
+      if (change === "patch") app.generation.patchDraftConfig(id, { effort: "low" });
+      else if (change === "replace") app.generation.setDraftConfig(id, { model: "new" });
+      else app.generation.inheritDefaults(id);
+      bridge.emit({ type: "app.state", state: "background" });
+      await app.flush();
+      release();
+      bridge.emit({ type: "app.state", state: "active" });
+      await until(() => app.draftStorageState === "ok");
+      const expected = change === "reset" ? {} : change === "replace" ? { model: "new" } : { model: "old", effort: "low" as const };
+      expect(app.generation.wireOverrides(id)).toEqual(expected);
+      await app.flush();
+      expect(bridge.storage.get(key) && JSON.parse(bridge.storage.get(key)!)).toEqual(change === "reset" ? undefined : { schemaVersion: 2, ...expected });
+    });
+  }
+
   test("debounced persistence; empty draft removes the key", async () => {
     const { app, bridge } = await boot();
     await app.hydrate();
@@ -316,6 +371,29 @@ describe("drafts", () => {
 });
 
 describe("hot updates", () => {
+  test("a staged update waits for typed draft edits behind a slow storage read", async () => {
+    const { app, bridge, daemon } = await boot();
+    await app.hydrate();
+    let release!: () => void;
+    const gate = new Promise<void>((resolve) => { release = resolve; });
+    bridge.handlers["storage.list"] = ({ prefix }) => prefix === "drafts/" ? gate : undefined;
+    daemon.on("ping", (cmd, d) => d.reply(cmd, { type: "pong" }));
+    app.start();
+    await until(() => app.client.status.peek() === "ready");
+    app.drafts.set("c1", "offline");
+    app.lastTypedAt = 0;
+    bridge.emit({ type: "updates.staged", version: "v2", applyImmediately: true });
+    await app.client.probe();
+    await app.flush();
+    const applied = () => bridge.calls.some((c) => c.method === "updates.apply");
+    expect(applied()).toBe(false);
+    release();
+    await until(() => app.drafts.isLoaded);
+    app.updates.maybeApply();
+    await until(applied);
+    expect(JSON.parse(bridge.storage.get("drafts/c1")!).text).toBe("offline");
+  });
+
   test("staged bundle applies at once when idle, otherwise waits behind the chip", async () => {
     const { app, bridge } = await boot();
     await app.hydrate();

@@ -17,6 +17,7 @@ import type { DaemonClient } from "../daemon/client";
 import type { ConversationDefaults } from "../daemon/protocol/config";
 import type { ConversationDefaultsEvent, ConversationSummary } from "../daemon/types";
 import type { DaemonInfoStore } from "./daemon-info";
+import type { DraftLoadState } from "./drafts";
 import { keySegment, type Persist } from "./persist";
 import {
   defaultEffort,
@@ -84,6 +85,15 @@ export function parseDraftConfig(raw: unknown): DraftConfig {
 }
 
 export class GenerationStore {
+  readonly loadState = signal<DraftLoadState>("loading");
+  // A patch inherits unedited fields from disk. A replacement (including a
+  // reset to defaults) supersedes every stored field, even if it is empty.
+  private readonly beforeLoad = new Map<string, DraftConfig | null>();
+
+  get hasDeferredEdits(): boolean {
+    return this.beforeLoad.size > 0;
+  }
+
   readonly configs = signal<ReadonlyMap<string, DraftConfig>>(new Map());
   /** Bumped on every change of a draft's config (defaults replies must not reset newer edits). */
   private readonly revisions = new Map<string, number>();
@@ -99,16 +109,27 @@ export class GenerationStore {
   ) {}
 
   async load(): Promise<void> {
-    const keys = await this.persist.list("draftcfg/");
-    const values = await this.persist.getManyJSON(keys);
+    this.loadState.value = "loading";
+    let values: Record<string, unknown>;
+    try {
+      values = await this.persist.readProtected("draftcfg/");
+    } catch {
+      this.loadState.value = "failed";
+      return;
+    }
     const next = new Map(this.configs.value);
     for (const [key, value] of Object.entries(values)) {
       const id = idFromStorage(key.slice("draftcfg/".length));
-      if (next.has(id)) continue; // edited before the load finished
-      const cfg = parseDraftConfig(value);
+      const patch = this.beforeLoad.get(id);
+      if (patch === null) continue;
+      const saved = parseDraftConfig(value);
+      const cfg = patch ? this.cleanConfig({ ...saved, ...patch }) : saved;
       if (!isEmptyConfig(cfg)) next.set(id, cfg);
     }
     this.configs.value = next;
+    this.loadState.value = "ok";
+    for (const id of this.beforeLoad.keys()) this.save(id);
+    this.beforeLoad.clear();
   }
 
   // ── drafts ──────────────────────────────────────────────────────
@@ -121,17 +142,35 @@ export class GenerationStore {
     return this.revisions.get(draftId) ?? 0;
   }
 
-  setDraftConfig(draftId: string, cfg: DraftConfig): void {
+  private cleanConfig(cfg: DraftConfig): DraftConfig {
     const clean: DraftConfig = {};
     for (const k of KEYS) {
       const v = cfg[k];
       if (v === undefined || ((k === "delegation" || k === "legacy") && !v)) continue;
       (clean as Record<string, unknown>)[k] = v;
     }
+    return clean;
+  }
+
+  setDraftConfig(draftId: string, cfg: DraftConfig): void {
+    this.editDraftConfig(draftId, cfg, false);
+  }
+
+  private editDraftConfig(draftId: string, cfg: DraftConfig, patch: boolean): void {
     const next = new Map(this.configs.value);
+    const clean = this.cleanConfig(patch ? { ...this.draftConfig(draftId), ...cfg } : cfg);
     if (isEmptyConfig(clean)) next.delete(draftId); else next.set(draftId, clean);
     this.configs.value = next;
     this.revisions.set(draftId, this.revision(draftId) + 1);
+    if (this.loadState.peek() !== "ok") {
+      const previous = this.beforeLoad.get(draftId);
+      this.beforeLoad.set(draftId, patch && previous !== null ? { ...previous, ...cfg } : null);
+      return;
+    }
+    this.save(draftId);
+  }
+
+  private save(draftId: string): void {
     this.persist.schedule(`draftcfg/${storageId(draftId)}`, SAVE_DELAY_MS, () => {
       const c = this.configs.value.get(draftId);
       return c ? { schemaVersion: 2, ...c } : null;
@@ -139,13 +178,12 @@ export class GenerationStore {
   }
 
   patchDraftConfig(draftId: string, patch: DraftConfig): void {
-    this.setDraftConfig(draftId, { ...this.draftConfig(draftId), ...patch });
+    this.editDraftConfig(draftId, patch, true);
   }
 
   /** "Use daemon defaults for this draft": drop the model selection, keep delegation/legacy. */
   inheritDefaults(draftId: string): void {
-    const c = this.draftConfig(draftId);
-    this.setDraftConfig(draftId, { ...(c.delegation ? { delegation: true } : {}), ...(c.legacy ? { legacy: true } : {}) });
+    this.patchDraftConfig(draftId, { provider: undefined, model: undefined, effort: undefined, fastMode: undefined });
   }
 
   /** Fields for `new_conversation` / global-idle new-chat queue: only explicit overrides. */

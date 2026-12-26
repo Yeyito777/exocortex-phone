@@ -138,6 +138,8 @@ export class TurnOps {
     if (!check.ok) throw new Error(check.reason);
     const images = msg.images ?? [];
     if (images.some((img) => !img.base64)) throw new Error(TURN_TEXT.imagesMissing);
+    // The protected write below bypasses the normal draft save queue.
+    if (!this.app.drafts.isLoaded || this.app.attachments.loadState.peek() !== "ok") throw new Error(TURN_TEXT.draftNotSaved);
     const { attachments } = this.editableParts(msg);
     const draftId = convId;
     const before = { text: this.app.drafts.get(draftId), attachments: this.app.attachments.get(draftId) };

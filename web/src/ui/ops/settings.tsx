@@ -144,7 +144,7 @@ function StorageSection() {
       app.ui.toast("Cached chats cleared");
     },
   });
-  const drafts = app.drafts.loadState.value;
+  const drafts = app.draftStorageState;
   return (
     <>
       <div class="ops-settings-note">Drafts and failed recordings are protected on this iPhone. Clearing chat snapshots does not erase them.</div>
@@ -153,7 +153,7 @@ function StorageSection() {
       {drafts === "failed" && (
         <>
           <div class="meta error-text ops-settings-note">Saved drafts could not be read. They are left untouched; new typing is kept in memory until they load. Retry when this iPhone is unlocked.</div>
-          <button class="ops-row-btn" onClick={() => void app.drafts.load()}>Retry protected draft storage</button>
+          <button class="ops-row-btn" onClick={() => void app.loadDraftStorage()}>Retry protected draft storage</button>
         </>
       )}
       <button class="ops-row-btn" onClick={clear}>Clear cached chats</button>
