@@ -1,5 +1,7 @@
 import { afterEach, expect, test } from "bun:test";
 import { FakeBridge } from "../src/bridge/fake";
+import type { Block, ConversationLoadedEvent, Event, MessageMetadata } from "../src/daemon/types";
+import { TranscriptStore } from "../src/state/transcripts";
 import { DaemonClient, RequestTimeoutError, type DaemonClientOptions } from "../src/daemon/client";
 import { FakeDaemon } from "./fake-daemon";
 import { until } from "./helpers";
@@ -114,4 +116,71 @@ test("brief inactive/active transitions after foreground do not keep probing", a
   client.send({ type: "list_tasks" });
   await until(() => daemon.types().includes("list_tasks"));
   expect(daemon.types().filter((x) => x === "ping")).toHaveLength(2);
+});
+
+const metadata: MessageMetadata = { startedAt: 1, endedAt: null, model: "m", tokens: 0, streamTurnId: "turn" };
+const call = { toolCallId: "tool-1", toolName: "send_user_message", input: {}, summary: "send" };
+const result = { toolCallId: call.toolCallId, toolName: call.toolName, output: "sent", isError: false };
+const round: Block[] = [{ type: "tool_call", ...call }, { type: "tool_result", ...result }];
+
+async function runningTurn() {
+  const { bridge, client, daemon } = await setup();
+  const store = new TranscriptStore("c");
+  const page: ConversationLoadedEvent = {
+    type: "conversation_loaded", convId: "c", provider: "anthropic", model: "m", effort: "low", fastMode: false,
+    entries: [{ type: "user", text: "check in", metadata }], contextTokens: 0, toolOutputsIncluded: false,
+    pendingAI: { metadata, blocks: [], blockOffset: 0 },
+  };
+  client.onEvents((events) => {
+    for (const e of events) if ("convId" in e && e.convId === "c") store.dispatch(e);
+  });
+  client.onConnected((ctx) => ctx.send({ type: "load_conversation", convId: "c" }));
+  // The daemon follows the requested page with a catch-up snapshot, then live chunks.
+  daemon.on("load_conversation", (_, d) => d.push(page, {
+    type: "streaming_started", convId: "c", snapshotKind: "catchup", provider: "anthropic", model: "m",
+    startedAt: metadata.startedAt, streamTurnId: metadata.streamTurnId, blocks: page.pendingAI!.blocks,
+    blockOffset: page.pendingAI!.blockOffset,
+  }));
+  client.start();
+  await client.waitForReady();
+  const old = daemon.channel!;
+  async function reconnect() {
+    old.close();
+    await until(() => client.connections.value === 2);
+    const late: Event = { type: "text_chunk", convId: "c", text: "old channel" };
+    bridge.emit({ type: "channel.lines", channelId: old.channelId, lines: [JSON.stringify(late)] });
+    await client.probe();
+    expect(bridge.channels.size).toBe(1);
+  }
+  return { daemon, store, page, reconnect };
+}
+
+test("reconnect during send_user_message keeps exactly one copy after the tool returns", async () => {
+  const { daemon, store, page, reconnect } = await runningTurn();
+  const sent: MessageMetadata = { startedAt: 2, endedAt: 2, model: "m", tokens: 0, kind: "sent_message", sent: { route: "chat", id: "notice" } };
+  const text = "Still working";
+  daemon.push({ type: "tool_call", convId: "c", ...call }, { type: "system_message", convId: "c", text, metadata: sent });
+  await until(() => store.current.tail.length === 1);
+  // The core persists the marker before broadcasting it, even when the tool hasn't returned.
+  page.entries.push({ type: "system", text, metadata: sent });
+  page.pendingAI!.blocks = round.slice(0, 1);
+  await reconnect();
+  daemon.push({ type: "tool_result", convId: "c", ...result }, {
+    type: "message_complete", convId: "c", blocks: round, endedAt: 3, tokens: 1,
+  });
+  await until(() => !store.current.pending);
+  expect(store.current.messages.filter((m) => m.kind === "system" && m.metadata?.sent?.id === "notice")).toHaveLength(1);
+});
+
+test("a completed tool round that moved into history while offline leaves the live tail", async () => {
+  const { daemon, store, page, reconnect } = await runningTurn();
+  daemon.push({ type: "tool_call", convId: "c", ...call }, { type: "tool_result", convId: "c", ...result });
+  await until(() => store.current.pending?.blocks.length === 2);
+  page.entries.push({ type: "ai", blocks: round, metadata: { ...metadata, endedAt: 2 } });
+  page.pendingAI!.blockOffset = round.length;
+  await reconnect();
+  daemon.push({ type: "text_chunk", convId: "c", text: "next round" });
+  await until(() => store.current.pending?.blocks.at(-1)?.type === "text");
+  expect(store.current.pending?.blocks).toEqual([{ type: "text", text: "next round" }]);
+  expect(store.current.messages.filter((m) => m.kind === "assistant")).toHaveLength(1);
 });

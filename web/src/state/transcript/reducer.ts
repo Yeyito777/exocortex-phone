@@ -651,6 +651,19 @@ function windowFrom(ev: { historyStartIndex?: number; historyStartBlockIndex?: n
   };
 }
 
+/** A send can reach history before its tool result reaches this client.
+ * Once the page contains it, that result must not append it again. */
+function remainingTail(tail: Msg[], messages: Msg[]): Msg[] {
+  if (!tail.length) return tail;
+  return tail.filter((m) => {
+    if (m.kind !== "system" || !m.afterCall) return true;
+    const id = m.metadata?.sent?.id;
+    return !messages.some((row) => row.kind === "system" && (id
+      ? row.metadata?.sent?.id === id
+      : row.metadata?.kind === m.metadata?.kind && row.metadata?.startedAt === m.metadata?.startedAt && row.text === m.text));
+  });
+}
+
 function onLoaded(state: TranscriptState, ev: ConversationLoadedEvent): TranscriptState {
   let window = windowFrom(ev, ev.entries);
   const { instructions, msgs } = entriesToMsgs(ev.entries, window.startIndex, window.startBlockIndex);
@@ -670,10 +683,12 @@ function onLoaded(state: TranscriptState, ev: ConversationLoadedEvent): Transcri
   let pending: PendingAI | null = null;
   if (ev.pendingAI) {
     const fresh = pendingFromPayload(ev.pendingAI, messages, state.pending);
-    // A local tail that is already ahead of the snapshot keeps its text.
-    if (state.loaded && state.pending && state.pending.metadata.startedAt === fresh.metadata.startedAt
+    // Only compare tails at the same boundary. A new offset moves the
+    // completed rounds into history, even if the fresh tail is empty.
+    if (state.loaded && state.pending && state.pending.blockOffset === fresh.blockOffset
+        && state.pending.metadata.startedAt === fresh.metadata.startedAt
         && state.pending.metadata.streamTurnId === fresh.metadata.streamTurnId && isStrictExtension(fresh.blocks, state.pending.blocks)) {
-      pending = { ...state.pending, blockOffset: fresh.blockOffset };
+      pending = state.pending;
     } else pending = fresh;
   } else if (state.pending && state.messages.some((m) => m.kind === "user" && m.optimistic && m.metadata?.startedAt === state.pending!.metadata.startedAt)) {
     // Our own send is still in flight; the daemon has not started the turn yet.
@@ -687,7 +702,7 @@ function onLoaded(state: TranscriptState, ev: ConversationLoadedEvent): Transcri
     cachedRun: null,
     messages: finalize(state, messages),
     pending,
-    tail: pending ? state.tail : [],
+    tail: pending ? remainingTail(state.tail, messages) : [],
     window,
     provider: ev.provider,
     model: ev.model,
@@ -773,7 +788,7 @@ function onHistoryUpdated(state: TranscriptState, ev: HistoryUpdatedEvent): Tran
     fromCache: false,
     messages: finalize(state, messages),
     pending,
-    tail: pending ? state.tail : [],
+    tail: pending ? remainingTail(state.tail, messages) : [],
     window,
     contextTokens: ev.contextTokens,
     toolOutputsIncluded: ev.toolOutputsIncluded,
