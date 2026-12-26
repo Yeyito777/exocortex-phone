@@ -28,7 +28,7 @@ import { ScratchpadStore } from "./scratchpad";
 import { QueueOps } from "./queue-ops";
 import { SettingsStore } from "./settings";
 import { SidebarStore, type FolderActivity } from "./sidebar";
-import { decodeRows, packRows, unpackRows } from "../daemon/sidebar-cache";
+import { packRows } from "../daemon/sidebar-cache";
 import { SidebarActions } from "./sidebar-actions";
 import { TRANSCRIPT_EVENTS } from "./transcript/reducer";
 import { PREFETCH_SCREEN_BYTES, bottomScreenRefs, hasElided, refsFromView } from "./transcript/elided";
@@ -493,12 +493,9 @@ export class App {
    */
   private async loadSidebarRows(): Promise<void> {
     const t0 = performance.now();
-    const packed = await this.persist.getText(SIDEBAR_ROWS_KEY);
-    const text = packed ? await unpackRows(packed).catch(() => null) : null;
-    const stored = text ? decodeRows(text) : null;
-    if (!stored) return;
-    this.client.sidebarCache.load(stored.scope, stored.rows, stored.foldersJson);
-    startup.set("sidebarRows", { kb: Math.round(packed!.length / 1024), rows: stored.rows.size, ms: Math.round(performance.now() - t0) });
+    const restored = await this.client.sidebarCache.restore(this.persist.getText(SIDEBAR_ROWS_KEY));
+    if (!restored) return;
+    startup.set("sidebarRows", { ...restored, ms: Math.round(performance.now() - t0) });
     // The whole stored list fills the sidebar only when the daemon's is slow to come (offline, a slow link):
     // parsing MBs right away would hold up the connection the live list arrives on.
     setTimeout(() => {

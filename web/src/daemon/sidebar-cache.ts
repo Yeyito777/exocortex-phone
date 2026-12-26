@@ -162,13 +162,38 @@ export class SidebarCache {
     return this.rows.size;
   }
 
-  load(scope: string, rows: Map<string, string>, foldersJson: string): void {
-    if (this.rows.size) return; // a live list already arrived
-    this.scope = scope;
-    this.rows = rows;
-    this.foldersJson = foldersJson;
-    this.revision++;
-    this.prewarm();
+  private restoring: Event[] | null = null;
+
+  /** Open-chat traffic can arrive while native storage is reading the list.
+   * Replay only sidebar changes onto the stored base, never onto a live list. */
+  async restore(read: Promise<string | null>): Promise<{ kb: number; rows: number } | null> {
+    const changes: Event[] = [];
+    this.restoring = changes;
+    try {
+      const packed = await read;
+      if (!packed || this.foldersJson !== null) return null;
+      const text = await unpackRows(packed).catch(() => null);
+      const stored = text ? decodeRows(text) : null;
+      // A live list has foldersJson even when it has no conversations.
+      if (!stored || this.foldersJson !== null || (this.scope !== null && this.scope !== stored.scope)) return null;
+      // A patch can expose a damaged stored row. Keep the live state and
+      // bootstrap without a digest if replay cannot read that row.
+      const base = new SidebarCache();
+      base.scope = stored.scope;
+      base.rows = stored.rows;
+      base.foldersJson = stored.foldersJson;
+      try {
+        for (const change of changes) base.receive(change, stored.scope);
+      } catch { return null; }
+      this.scope = stored.scope;
+      this.rows = base.rows;
+      this.foldersJson = base.foldersJson;
+      this.revision++;
+      this.prewarm();
+      return { kb: Math.round(packed.length / 1024), rows: this.rows.size };
+    } finally {
+      this.restoring = null;
+    }
   }
 
   /** Serialized for storage, or null with nothing worth keeping. */
@@ -215,10 +240,22 @@ export class SidebarCache {
    */
   receive(event: Event, scope: string): Event | null {
     if (this.scope !== scope) {
+      if (this.restoring) this.restoring.length = 0;
       this.rows = new Map();
       this.foldersJson = null;
       this.pinned = null;
       this.scope = scope;
+    }
+    if (this.restoring && this.foldersJson === null) {
+      switch (event.type) {
+        case "conversation_updated": case "conversation_restored": case "conversation_unwound":
+          this.restoring.push({ type: "conversation_updated", summary: event.summary });
+          break;
+        case "conversation_deleted": case "conversation_marked": case "conversation_pinned":
+        case "sidebar_items_reordered": case "sidebar_state_patched":
+          this.restoring.push(event);
+          break;
+      }
     }
     switch (event.type) {
       case "conversations_list": {
