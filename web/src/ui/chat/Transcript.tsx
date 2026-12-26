@@ -417,7 +417,11 @@ function TranscriptBody({ store, state, previewing }: { store: TranscriptStore; 
   const content = useRef<HTMLDivElement>(null);
   const vrows = useRef<HTMLDivElement>(null);
   const follow = useRef(true);
-  const anchor = useRef<{ key: string; offset: number } | null>(null);
+  const anchor = useRef<{
+    key: string;
+    offset: number;
+    line?: { range: Range; top: number; width: number };
+  } | null>(null);
   const positioned = useRef(false);
   const lastScrollAt = useRef(0);
   const lastTop = useRef(0);
@@ -664,6 +668,19 @@ function TranscriptBody({ store, state, previewing }: { store: TranscriptStore; 
     anchor.current = key ? { key, offset: el!.getBoundingClientRect().top - top } : null;
   };
 
+  // Pixel offsets into long paragraphs become meaningless after rotation.
+  // Remember the visible line once scrolling settles, outside the gesture path.
+  const rememberLine = () => {
+    const sc = scroller.current;
+    const a = anchor.current;
+    if (!sc || !a || follow.current || a.offset >= -24) return;
+    const rect = sc.getBoundingClientRect();
+    const range = document.caretRangeFromPoint?.(rect.left + rect.width / 2, rect.top + 12);
+    if (!range || range.startContainer.nodeType !== Node.TEXT_NODE || !keyEl(a.key)?.contains(range.startContainer)) return;
+    const top = range.getBoundingClientRect().top - rect.top;
+    if (Math.abs(top) < 40) a.line = { range, top, width: sc.clientWidth };
+  };
+
   const foldPin = useRef<{ fold: string; top: number } | null>(null);
   const lastSetTop = useRef<number | null>(null);
   const setScrollTop = (v: number) => {
@@ -772,6 +789,12 @@ function TranscriptBody({ store, state, previewing }: { store: TranscriptStore; 
     if (!a) return;
     const el = keyEl(a.key);
     if (!el) return;
+    const line = a.line;
+    if (line && line.width !== sc.clientWidth && el.contains(line.range.startContainer)) {
+      const rect = line.range.getBoundingClientRect();
+      if (rect.height) a.offset = line.top - (rect.top - el.getBoundingClientRect().top);
+      line.width = sc.clientWidth;
+    }
     const delta = el.getBoundingClientRect().top - sc.getBoundingClientRect().top - a.offset;
     if (Math.abs(delta) > 0.5) {
       // Absorb the shift in the padding above the rows: no scrollTop write, momentum survives.
@@ -904,6 +927,7 @@ function TranscriptBody({ store, state, previewing }: { store: TranscriptStore; 
       idleTimer.current = null;
       if (scrolling()) { scheduleIdle(); return; }
       normalize();
+      rememberLine();
       layout.current.updateWindow();
       layout.current.maybeLoadOlder();
     }, IDLE_MS + 20);

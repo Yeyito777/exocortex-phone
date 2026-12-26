@@ -65,6 +65,29 @@ try {
   await frame();
   assert.ok(await scroller.evaluate((sc) => sc.scrollHeight - sc.clientHeight - sc.scrollTop <= 1));
   console.log(`Jump cue at ${gap}px, returned to tail`);
+
+  // Turn the phone while halfway through a single very tall paragraph.
+  const lineTop = () => page.evaluate(() => {
+    const text = document.querySelector('[data-key="answer"] .md p')!.firstChild!;
+    const range = document.createRange();
+    range.setStart(text, 2700);
+    range.setEnd(text, 2701);
+    return range.getBoundingClientRect().top - document.querySelector(".transcript")!.getBoundingClientRect().top;
+  });
+  await scroller.evaluate((sc, dy) => { sc.scrollTop += dy; }, await lineTop() - 10);
+  await page.waitForFunction(() => {
+    const a = ((window as any).__exoApp as App).ui.anchors.get("c1");
+    return a && !a.bottom && a.key === "answer";
+  });
+  const y = await lineTop();
+  assert.ok(Math.abs(y - 10) <= 1, String(y));
+  for (const viewport of [{ width: 844, height: 390 }, portrait]) {
+    await page.setViewportSize(viewport);
+    await frame();
+    const top = await lineTop();
+    console.log(`Character 2700 at y=${top} after rotation to ${viewport.width}`);
+    assert.ok(Math.abs(top - y) <= 23, `Lost the line while rotating: ${y} → ${top}`);
+  }
   assert.deepEqual(errors, []);
 } finally {
   await browser.close();
