@@ -38,7 +38,7 @@ try {
         storage.set("cache/conv/c1", JSON.stringify({ v: 1, savedAt: Date.now(), state }));
       },
     });
-  }, { state, sidebar: { v: 2, conversations: [summary("c1", { ownerChat: true }), summary("c2")], folders: [] } });
+  }, { state, sidebar: { v: 2, conversations: [summary("c1", { ownerChat: true }), summary("c2"), summary("c3")], folders: [] } });
   await page.goto("https://offline.test/?bridge=fake&safe=47,34");
   await scroller.waitFor();
   await frame();
@@ -167,6 +167,58 @@ try {
   const after = await firstQuestion();
   console.log("First question after a 1200px scroll", { before, after });
   assert.ok(after !== null && Math.abs(after - before - 1200) <= 1, "Lost the question when table estimates settled");
+
+  // An older page can prepend blocks *inside* the row being read.
+  const meta = { startedAt: 2000, endedAt: 3000, model: "claude-haiku-5-5", tokens: 100 };
+  await page.evaluate((metadata) => {
+    const app = (window as any).__exoApp as App;
+    app.transcripts.get("c3").dispatch({
+      type: "conversation_loaded", convId: "c3", provider: "anthropic", model: metadata.model, effort: "low", fastMode: false,
+      entries: [{ type: "ai", metadata, blocks: [{ type: "text", text: "**Reading here** " + "more words ".repeat(320) }] }],
+      contextTokens: 100, toolOutputsIncluded: true, historyStartIndex: 1, historyStartBlockIndex: 1, historyTotalEntries: 2, hasOlderHistory: true,
+    });
+    app.openConversation("c3");
+  }, meta);
+  const marker = page.getByText("Reading here", { exact: true });
+  await marker.waitFor();
+  const markerY = () => marker.evaluate((m) => m.getBoundingClientRect().top - m.closest(".transcript")!.getBoundingClientRect().top);
+  await scroller.evaluate((sc) => { sc.scrollTop = 65; });
+  await frame();
+  const initial = await markerY();
+  await page.evaluate((metadata) => {
+    const store = ((window as any).__exoApp as App).transcripts.get("c3");
+    store.dispatch({
+      type: "conversation_history_loaded", convId: "c3",
+      entries: [{ type: "user", text: "Older question" }, { type: "ai", metadata, blocks: [{ type: "text", text: "Earlier lines ".repeat(140) }] }],
+      historyStartIndex: 0, historyStartUserIndex: 0, historyEndIndex: 1, historyEndBlockIndex: 1, historyTotalEntries: 2, hasOlderHistory: false,
+    });
+  }, meta);
+  await page.getByText(/^Earlier lines/).waitFor();
+  await page.waitForFunction(() => ((window as any).__exoApp as App).ui.anchors.has("c3"));
+  await frame();
+  const joined = await markerY();
+  console.log("Joined split reply", { initial, joined });
+  assert.ok(Math.abs(joined - initial) <= 1, "Reading position moved when earlier blocks joined the reply");
+  const keyboard = async (visible: boolean) => {
+    await page.evaluate((visible) => {
+      const bridge = ((window as any).__exoApp as App).bridge as FakeBridge;
+      bridge.emit({ type: "keyboard", visible, height: visible ? 336 : 0, duration: 0, curve: "linear" });
+    }, visible);
+    await frame();
+  };
+  const fullHeight = await scroller.evaluate((sc) => sc.clientHeight);
+  for (const visible of [true, false]) {
+    await keyboard(visible);
+    const height = await scroller.evaluate((sc) => sc.clientHeight);
+    assert.ok(visible ? height < fullHeight - 250 : height === fullHeight);
+    assert.ok(Math.abs(await markerY() - initial) <= 1, "Keyboard moved the reading position");
+  }
+  await page.locator(".jump-latest.shown").tap();
+  await frame();
+  for (const visible of [true, false]) {
+    await keyboard(visible);
+    assert.ok(await scroller.evaluate((sc) => sc.scrollHeight - sc.clientHeight - sc.scrollTop <= 1));
+  }
   assert.deepEqual(errors, []);
 } finally {
   await browser.close();

@@ -421,6 +421,7 @@ function TranscriptBody({ store, state, previewing }: { store: TranscriptStore; 
     key: string;
     offset: number;
     line?: { range: Range; top: number; width: number };
+    partial?: { start: number; height: number };
   } | null>(null);
   const positioned = useRef(false);
   const lastScrollAt = useRef(0);
@@ -656,6 +657,10 @@ function TranscriptBody({ store, state, previewing }: { store: TranscriptStore; 
 
   // ── anchoring ─────────────────────────────────────────────────────
   const rowEls = () => vrows.current!.children as HTMLCollectionOf<HTMLElement>;
+  const partialStart = (key: string) => {
+    const first = messages[0]?.kind === "instructions" ? messages[1] : messages[0];
+    return first?.kind === "assistant" && first.key === key ? first.blockStart ?? 0 : 0;
+  };
   const captureAnchor = () => {
     const sc = scroller.current;
     if (!sc || !vrows.current) return;
@@ -674,7 +679,10 @@ function TranscriptBody({ store, state, previewing }: { store: TranscriptStore; 
       if (k && !k.startsWith("__") && !k.startsWith("day:") && k !== "instructions") { el = kids[i]!; break; }
     }
     const key = el?.dataset.key;
-    anchor.current = key ? { key, offset: el!.getBoundingClientRect().top - top } : null;
+    if (!key || !el) { anchor.current = null; return; }
+    const rect = el.getBoundingClientRect();
+    const start = partialStart(key);
+    anchor.current = { key, offset: rect.top - top, partial: start ? { start, height: rect.height } : undefined };
   };
 
   // Pixel offsets into long paragraphs become meaningless after rotation.
@@ -800,6 +808,14 @@ function TranscriptBody({ store, state, previewing }: { store: TranscriptStore; 
     if (!a) return;
     const el = keyEl(a.key);
     if (!el) return;
+    // At a block cursor the older page extends this same row upward.
+    // Its existing suffix stays fixed relative to the bottom of the row.
+    const start = partialStart(a.key);
+    if (a.partial || start) {
+      const height = el.getBoundingClientRect().height;
+      if (a.partial && start < a.partial.start) a.offset -= height - a.partial.height;
+      a.partial = start ? { start, height } : undefined;
+    }
     const line = a.line;
     if (line && line.width !== sc.clientWidth && el.contains(line.range.startContainer)) {
       const rect = line.range.getBoundingClientRect();
