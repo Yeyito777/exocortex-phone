@@ -143,6 +143,59 @@ describe("attachments", () => {
 // ── voice ───────────────────────────────────────────────────────────
 
 describe("voice", () => {
+  test("an unreadable recording index blocks the mic until a retry recovers the original", async () => {
+    const { app, bridge } = await ready({ seed(b) {
+      b.recordingId = "original";
+      const recording = b.stopFakeRecording();
+      b.storage.set("voice/c1", JSON.stringify({ v: 1, draftId: "c1", segments: [recording], updatedAt: 1 }));
+      b.handlers["storage.list"] = ({ prefix }) => {
+        if (prefix === "voice/") throw new Error("locked");
+      };
+    } });
+    await app.voice.start("c1");
+    expect(bridge.recordingId).toBeNull();
+    expect(bridge.calls.some((c) => c.method === "audio.start")).toBe(false);
+    delete bridge.handlers["storage.list"];
+    await app.voice.start("c1");
+    await until(() => !!app.voice.savedFor("c1"));
+    expect(app.voice.savedFor("c1")!.segments.map((s) => s.recordingId)).toEqual(["original"]);
+    expect(bridge.recordingId).toBeNull();
+  });
+
+  for (const waitFor of ["audio.list", "storage.getMany"] as const) {
+    test(`cold start protects the previous recording during a slow ${waitFor}`, async () => {
+      let finish!: () => void;
+      const gate = new Promise<void>((resolve) => { finish = resolve; });
+      let reading = false;
+      const { app, bridge } = await ready({ seed(b) {
+        b.recordingId = "original";
+        const recording = b.stopFakeRecording();
+        b.storage.set("voice/c1", JSON.stringify({ v: 1, draftId: "c1", segments: [recording], updatedAt: 1 }));
+        b.handlers[waitFor] = async (p) => {
+          if (waitFor === "storage.getMany" && !p.keys.includes("voice/c1")) return;
+          reading = true;
+          await gate;
+        };
+      } });
+      await until(() => reading);
+      await app.voice.start("c1");
+      bridge.emit({ type: "app.state", state: "background" });
+      await until(() => !app.voice.busy);
+      finish();
+      await until(() => !!app.voice.savedFor("c1"));
+      expect(JSON.parse(bridge.storage.get("voice/c1")!).segments.map((s: { recordingId: string }) => s.recordingId)).toEqual(["original"]);
+      expect(app.voice.savedFor("c1")!.segments.map((s) => s.recordingId)).toEqual(["original"]);
+      expect(bridge.calls.some((c) => c.method === "audio.start")).toBe(false);
+      bridge.emit({ type: "app.state", state: "active" });
+      await app.voice.start("c1");
+      expect(app.voice.errorFor("c1").peek()).toBe(VOICE_TEXT.blocked);
+      app.voice.discard("c1");
+      await app.voice.start("c1");
+      expect(app.voice.phaseFor("c1")).toBe("recording");
+      await app.voice.cancel("c1");
+    });
+  }
+
   test("record → finish → transcribe_audio (audio/wav) → text inserted with a space → audio deleted", async () => {
     const { app, bridge, daemon } = await ready();
     daemon.on("transcribe_audio", (cmd, d) => {

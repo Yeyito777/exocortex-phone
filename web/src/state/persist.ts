@@ -27,6 +27,8 @@ export function keySegment(id: string): string {
   return id.replace(KEY_SEGMENT, "_") || "_";
 }
 
+type ReadTiming = (t: { storageMs: number; parseMs: number; kb: Record<string, number> }) => void;
+
 export class Persist {
   private timers = new Map<string, ReturnType<typeof setTimeout>>();
   private pendingValues = new Map<string, () => string | null>();
@@ -43,24 +45,30 @@ export class Persist {
   }
 
   /** `timing` gets how long the read and the parse took and how big each value was (startup timing). */
-  async getManyJSON(keys: string[], timing?: (t: { storageMs: number; parseMs: number; kb: Record<string, number> }) => void): Promise<Record<string, unknown>> {
+  async getManyJSON(keys: string[], timing?: ReadTiming): Promise<Record<string, unknown>> {
+    return this.readManyJSON(keys, timing).catch(() => ({}));
+  }
+
+  /** For user work, a failed read must not look like an empty store. */
+  async readProtected(prefix: string): Promise<Record<string, unknown>> {
+    const { keys } = await this.bridge.call("storage.list", { prefix });
+    return this.readManyJSON(keys);
+  }
+
+  private async readManyJSON(keys: string[], timing?: ReadTiming): Promise<Record<string, unknown>> {
     if (!keys.length) return {};
-    try {
-      const t0 = performance.now();
-      const raw = await this.bridge.call("storage.getMany", { keys });
-      const t1 = performance.now();
-      const out: Record<string, unknown> = {};
-      const kb: Record<string, number> = {};
-      for (const [k, v] of Object.entries(raw)) {
-        if (v == null) continue;
-        kb[k] = Math.round(v.length / 1024);
-        try { out[k] = JSON.parse(v); } catch { /* corrupt entry */ }
-      }
-      timing?.({ storageMs: Math.round(t1 - t0), parseMs: Math.round(performance.now() - t1), kb });
-      return out;
-    } catch {
-      return {};
+    const t0 = performance.now();
+    const raw = await this.bridge.call("storage.getMany", { keys });
+    const t1 = performance.now();
+    const out: Record<string, unknown> = {};
+    const kb: Record<string, number> = {};
+    for (const [k, v] of Object.entries(raw)) {
+      if (v == null) continue;
+      kb[k] = Math.round(v.length / 1024);
+      try { out[k] = JSON.parse(v); } catch { /* corrupt entry */ }
     }
+    timing?.({ storageMs: Math.round(t1 - t0), parseMs: Math.round(performance.now() - t1), kb });
+    return out;
   }
 
   setJSON(key: string, value: unknown): Promise<void> {

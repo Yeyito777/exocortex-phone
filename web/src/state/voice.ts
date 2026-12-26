@@ -84,6 +84,7 @@ export class VoiceStore {
   private attemptSeq = 0;
   private ticker: ReturnType<typeof setInterval> | null = null;
   private lastLevelAt = 0;
+  private restoreState: "loading" | "failed" | "ready" = "loading";
   private stopping: Promise<void> | null = null;
 
   constructor(private readonly app: App) {}
@@ -116,8 +117,14 @@ export class VoiceStore {
   /** Restore saved recordings, dropping references the shell no longer has. */
   async load(): Promise<void> {
     const persist = this.app.persist;
-    const keys = await persist.list("voice/");
-    const values = await persist.getManyJSON(keys);
+    this.restoreState = "loading";
+    let values: Record<string, unknown>;
+    try {
+      values = await persist.readProtected("voice/");
+    } catch {
+      this.restoreState = "failed";
+      return;
+    }
     let present: Map<string, Recording> | null = null;
     try {
       const res = await this.app.bridge.call("audio.list");
@@ -140,6 +147,7 @@ export class VoiceStore {
       if (restored.segments !== sv.segments || sv.current) void persist.setJSON(this.key(sv.draftId), restored);
     }
     this.saved.value = out;
+    this.restoreState = "ready";
   }
 
   /**
@@ -148,6 +156,7 @@ export class VoiceStore {
    * draft already holds another one or is recording.
    */
   adopt(draftId: string, recording: Recording): boolean {
+    if (this.restoreState !== "ready") return false;
     const cur = this.saved.peek().get(draftId);
     if (cur) return cur.segments.some((s) => s.recordingId === recording.recordingId);
     if (this.live.peek()?.draftId === draftId) return false;
@@ -187,6 +196,19 @@ export class VoiceStore {
       return;
     }
     if (this.jobs.peek().has(draftId)) return;
+    // Starting now would replace the only durable reference to a previous
+    // recording. Never start the mic later on behalf of a stale tap.
+    if (this.restoreState !== "ready") {
+      if (this.restoreState === "failed") {
+        await this.load();
+        if (this.restoreState === "failed") {
+          this.app.ui.toast("Saved recordings could not be read. Try again when this iPhone is unlocked.", "warning");
+          return;
+        }
+      }
+      if (!this.saved.peek().has(draftId)) this.app.ui.toast("Checking saved recordings. Tap the mic again in a moment.");
+      return;
+    }
     if (this.saved.peek().has(draftId)) {
       err.value = VOICE_TEXT.blocked;
       this.app.notifyHaptic("warning");
