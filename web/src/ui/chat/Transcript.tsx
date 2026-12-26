@@ -797,6 +797,9 @@ function TranscriptBody({ store, state, previewing }: { store: TranscriptStore; 
     const vh = sc.clientHeight;
     const viewTop = sc.scrollTop;
     const viewBot = viewTop + vh;
+    // A reply or a keyboard resize can move the tail without a scroll event.
+    const showJump = sc.scrollHeight - viewBot > JUMP_THRESHOLD;
+    if (showJump !== jump) setJump(showJump);
     let nLo = curLo, nHi = curHi;
     const first = all[0], last = all[all.length - 1];
     const firstTop = first ? first.offsetTop : box.offsetTop;
@@ -937,8 +940,6 @@ function TranscriptBody({ store, state, previewing }: { store: TranscriptStore; 
       scheduleIdle();
     }
     lastTop.current = top;
-    const showJump = dist > JUMP_THRESHOLD;
-    if (showJump !== jump) setJump(showJump);
     updateWindow();
     maybeLoadOlder();
   };
