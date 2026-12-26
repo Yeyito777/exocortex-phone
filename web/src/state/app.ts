@@ -161,7 +161,8 @@ export class App {
   readonly ssh: ReadonlySignal<SSHState | null>;
   /** SSH + daemon state in the app's one wording (state/connection.ts). */
   readonly connection: ReadonlySignal<ConnectionView>;
-  readonly appState = signal<"active" | "inactive" | "background">("active");
+  readonly appState;
+  private started = false;
   readonly identity = signal<{ publicKey: string; fingerprint: string } | null>(null);
   /** Last time the user typed into a composer (ms). */
   lastTypedAt = 0;
@@ -177,6 +178,9 @@ export class App {
   private readonly disposers: (() => void)[] = [];
 
   constructor(readonly bridge: Bridge) {
+    // A bundle can boot in the background, or change state while storage loads.
+    this.appState = signal(bridge.hello.appState);
+    this.disposers.push(bridge.on("app.state", (e) => this.onAppState(e.state)));
     this.persist = new Persist(bridge);
     this.client = new DaemonClient(bridge, {
       log: (level, message, data) => {
@@ -301,6 +305,7 @@ export class App {
 
   /** Start network + background work (after first render). */
   start(): void {
+    this.started = true;
     let lastSavedRev = -1;
     const saveSidebar = (delay: number) => this.persist.schedule("cache/sidebar", delay, () => ({
       v: 2,
@@ -324,7 +329,6 @@ export class App {
         if (ms > 16) dlog(`[app] slow event batch ${ms.toFixed(1)} ms`, events.map((e) => e.type).join(","));
       }),
       this.client.onConnected((ctx) => this.onConnected(ctx)),
-      this.bridge.on("app.state", (e) => this.onAppState(e.state)),
       this.bridge.on("keyboard", (e) => { const { type: _t, ...k } = e; this.ui.keyboard.value = k; }),
       this.bridge.on("notifications.tapped", (e) => this.onNotificationTap(e.tap.data, e.tap.threadId)),
       this.bridge.on("url.open", (e) => this.openURL(e.url)),
@@ -524,6 +528,7 @@ export class App {
 
   private onAppState(state: "active" | "inactive" | "background"): void {
     this.appState.value = state;
+    if (!this.started) return; // No flush or imports before hydration.
     this.ops.onAppState(state);
     if (state === "background") void this.flush();
     if (state === "active") {
