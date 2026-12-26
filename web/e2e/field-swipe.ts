@@ -168,6 +168,31 @@ try {
   assert.deepEqual({ restoredFocus, delayedFocus }, { restoredFocus: false, delayedFocus: false },
     "neither a restored reply nor delayed new chat focus should steal the sidebar keyboard");
   console.log("PASS sidebar focus after reply restoration and quick back");
+
+  // The selected conversation can change before Preact has replaced its
+  // textarea. The old shortcut must never send that text into the next chat.
+  await page.evaluate(() => ((window as any).__exoApp as App).openConversation("c1"));
+  await page.locator(".reply-bar").waitFor();
+  await frames();
+  await editor.fill("Private to A");
+  const beforeSwitch = await held();
+  await editor.evaluate(el => {
+    const app = (window as any).__exoApp as App;
+    app.drafts.set("c2", "Private to B");
+    app.openConversation("c2");
+    el.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", metaKey: true, bubbles: true }));
+  });
+  await frames();
+  assert.deepEqual(await held(), beforeSwitch, "a stale editor cannot submit into the next chat");
+  assert.equal(await editor.inputValue(), "Private to B");
+  assert.equal(await page.locator(".reply-bar").count(), 0);
+  await page.evaluate(() => ((window as any).__exoApp as App).openConversation("c1"));
+  await page.locator(".reply-bar").waitFor();
+  await frames();
+  assert.equal(await editor.inputValue(), "Private to A");
+  await page.locator(".composer .send").tap();
+  assert.deepEqual((await held()).at(-1), ["c1", "Private to A", target]);
+  console.log("PASS switched-chat drafts and reply targets");
 } finally {
   await browser.close();
 }

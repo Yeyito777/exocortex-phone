@@ -200,6 +200,9 @@ export function Composer({ draftId, convId }: { draftId: string; convId: string 
   };
 
   const submit = async (timing?: QueueTiming) => {
+    // submit() resolves the destination from navigation, which can already
+    // have moved on while the old editor or delivery sheet is still mounted.
+    if (app.currentDraftId() !== draftId) return;
     // A shortcut can arrive before the button rerenders. Marked text is
     // provisional, and the editor cannot clear it until composition ends.
     const state = editor.current?.state();
