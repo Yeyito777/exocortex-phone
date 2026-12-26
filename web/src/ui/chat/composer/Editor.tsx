@@ -50,13 +50,27 @@ interface Props {
 
 const USER_SCROLL_GRACE_MS = 450;
 
+// The hidden mirror only sizes the grid. Five hard breaks already guarantee
+// its six-line CSS cap, independent of wrapping, font scale and keyboard width.
+const MAX_LINES = 6; // composer.css max-height
+const FULL_HEIGHT = "\n".repeat(MAX_LINES - 1) + " ";
+function fillsEditor(text: string): boolean {
+  let offset = 0;
+  for (let i = 1; i < MAX_LINES; i++) {
+    const end = text.indexOf("\n", offset);
+    if (end < 0) return false;
+    offset = end + 1;
+  }
+  return true;
+}
+
 export function Editor(props: Props) {
   const ta = useRef<HTMLTextAreaElement>(null);
   const mirror = useRef<HTMLDivElement>(null);
   const grow = useRef<HTMLDivElement>(null);
   const live = useRef(props);
   live.current = props;
-  const st = useRef({ composing: false, touching: false, lastTouchEnd: 0, lastUserScroll: 0, selfScroll: false, revealQueued: false, emitQueued: false, slash: false, painted: null as string | null });
+  const st = useRef({ composing: false, touching: false, lastTouchEnd: 0, lastUserScroll: 0, selfScroll: false, revealQueued: false, emitQueued: false, slash: false, capped: false, painted: null as string | null });
 
   const state = (): EditorState => {
     const el = ta.current;
@@ -87,7 +101,10 @@ export function Editor(props: Props) {
     if (!m || !g || st.current.painted === text) return;
     const spans = text.includes("/") ? live.current.highlight(text) : [];
     st.current.painted = text;
-    if (!spans.length) {
+    const full = !spans.length && fillsEditor(text);
+    if (full) {
+      if (!st.current.capped) m.textContent = FULL_HEIGHT;
+    } else if (!spans.length) {
       m.textContent = `${text} `;
     } else {
       const frag = document.createDocumentFragment();
@@ -103,6 +120,7 @@ export function Editor(props: Props) {
       frag.append(`${text.slice(pos)} `);
       m.replaceChildren(frag);
     }
+    st.current.capped = full;
     g.classList.toggle("hl", spans.length > 0);
     // Autocorrect/capitalisation off for commands (PAR-181).
     const slash = text.trimStart().startsWith("/");
