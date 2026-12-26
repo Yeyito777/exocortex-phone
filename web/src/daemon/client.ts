@@ -229,9 +229,11 @@ export class DaemonClient {
     this.appActive = state === "active";
     if (state === "background") this.backgroundedAt = Date.now();
     if (this.appActive && !wasActive) {
-      if (this.statusS.value === "ready" && this.backgroundedAt && Date.now() - this.backgroundedAt > 3000) {
+      const away = this.backgroundedAt ? Date.now() - this.backgroundedAt : 0;
+      this.backgroundedAt = 0;
+      if (this.statusS.value === "ready" && away > 3000) {
         // A warm session keeps its stream; only a failed probe warrants a new channel.
-        void this.probe(4000);
+        void this.probe(Math.min(4000, this.opts.probeTimeoutMs), true);
       } else if (!this.channelId) {
         this.attempt = 0;
         this.connectSoon(0);
@@ -403,6 +405,7 @@ export class DaemonClient {
     this.statusS.value = "offline";
     if (error && error !== "stopped") this.errorS.value = error;
     this.sidebarFirstPage = null;
+    this.probing = null;
     this.writeChain = Promise.resolve();
     for (const [id, p] of this.pending) {
       if (retry && p.stop) continue;
@@ -607,28 +610,31 @@ export class DaemonClient {
     void this.probe(this.opts.probeTimeoutMs);
   }
 
-  private probing = false;
+  private probing: symbol | null = null;
   /** Cheap ping; a timeout means the channel is dead even if SSH did not notice. */
-  async probe(timeoutMs = this.opts.probeTimeoutMs): Promise<boolean> {
-    if (this.probing || !this.channelId) return false;
-    this.probing = true;
-    const generation = this.generation;
+  async probe(timeoutMs = this.opts.probeTimeoutMs, resume = false): Promise<boolean> {
+    // A ping sent before suspension, or bytes queued by the shell while
+    // suspended, cannot prove the resumed channel still works both ways.
+    if (!this.channelId || (this.probing && !resume)) return false;
+    const probe = this.probing = Symbol();
     const t0 = Date.now();
     try {
       await this.request({ type: "ping", updateStatusOnly: true }, { timeoutMs, waitForReady: false, accept: (e) => e.type === "pong" });
+      if (this.probing !== probe) return false;
       this.latencyS.value = Date.now() - t0;
       return true;
     } catch (err) {
+      if (this.probing !== probe) return false;
       // Bytes arrived while the pong waited behind them (a catch-up on a slow link): the channel is alive.
-      if (this.generation === generation && err instanceof RequestTimeoutError && this.lastInboundAt > t0) return true;
-      if (this.generation === generation && !(err instanceof ConnectionLostError)) {
+      if (!resume && err instanceof RequestTimeoutError && this.lastInboundAt > t0) return true;
+      if (!(err instanceof ConnectionLostError)) {
         this.log("warn", "daemon liveness probe failed; reconnecting", errorText(err));
         this.reconnect("The daemon stopped answering.");
         void this.bridge.call("ssh.connect").catch(() => {});
       }
       return false;
     } finally {
-      this.probing = false;
+      if (this.probing === probe) this.probing = null;
     }
   }
 }

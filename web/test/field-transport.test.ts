@@ -57,3 +57,61 @@ test("a queued mutation past its deadline cannot escape before suspended timers 
     Date.now = now;
   }
 });
+
+/** Suspend wall time without running any of the page's timers. */
+function resumeHoursLater(client: DaemonClient) {
+  const now = Date.now;
+  try {
+    Date.now = () => now() - 3 * 60 * 60 * 1000;
+    client.setAppState("background");
+  } finally {
+    Date.now = now;
+  }
+  client.setAppState("active");
+}
+
+test("a pre-suspension probe and its delayed pong cannot verify a resumed connection", async () => {
+  const { client, daemon } = await setup();
+  client.start();
+  await client.waitForReady();
+  daemon.on("ping", () => {});
+  const oldProbe = client.probe();
+  await until(() => daemon.received.length === 3);
+  const oldPing = daemon.received.at(-1)!;
+  resumeHoursLater(client);
+  daemon.reply(oldPing, { type: "pong" });
+  await oldProbe;
+  // Barrier on the same write chain after any foreground probe.
+  client.send({ type: "list_tasks" });
+  await until(() => daemon.types().includes("list_tasks"));
+  const pings = daemon.received.filter((c) => c.type === "ping");
+  expect(pings).toHaveLength(3);
+  expect(pings.at(-1)?.reqId).not.toBe(oldPing.reqId);
+  daemon.reply(pings.at(-1)!, { type: "pong" });
+});
+
+test("queued inbound traffic cannot conceal a blackholed foreground ping", async () => {
+  const { client, daemon } = await setup({ probeTimeoutMs: 100 });
+  client.start();
+  await client.waitForReady();
+  daemon.on("ping", (cmd, d) => {
+    if (d.opens > 1) d.reply(cmd, { type: "pong" });
+    else d.push({ type: "text_chunk", convId: "c", text: "buffered before suspension" });
+  });
+  resumeHoursLater(client);
+  await until(() => client.connections.value === 2, 4600);
+  expect(daemon.opens).toBe(2);
+});
+
+test("brief inactive/active transitions after foreground do not keep probing", async () => {
+  const { client, daemon } = await setup();
+  client.start();
+  await client.waitForReady();
+  resumeHoursLater(client);
+  await until(() => daemon.types().filter((x) => x === "ping").length === 2);
+  client.setAppState("inactive");
+  client.setAppState("active");
+  client.send({ type: "list_tasks" });
+  await until(() => daemon.types().includes("list_tasks"));
+  expect(daemon.types().filter((x) => x === "ping")).toHaveLength(2);
+});
