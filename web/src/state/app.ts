@@ -406,6 +406,7 @@ export class App {
       return ssh?.state === "connected" ? `${ssh.host}|${ssh.hostKeyFingerprint}` : null;
     };
     this.client.sidebarCacheLoaded = this.loadSidebarRows();
+    this.client.setAppState(this.appState.peek());
     this.client.start();
     this.updates.start();
     this.ops.start();
