@@ -505,7 +505,8 @@ export class VoiceStore {
       this.app.notifyHaptic("error");
     };
     try {
-      if (this.app.client.status.peek() !== "ready") await this.app.client.waitForReady(10_000).catch(() => { throw new Error(VOICE_TEXT.offline); });
+      const waitForConnection = () => this.app.client.waitForReady(10_000).catch(() => { throw new Error(VOICE_TEXT.offline); });
+      if (this.app.client.status.peek() !== "ready") await waitForConnection();
       const parts: Uint8Array[] = [];
       let mimeType = sv.segments[0]?.mimeType || "audio/wav";
       for (const s of sv.segments) {
@@ -518,9 +519,13 @@ export class VoiceStore {
       const audio = concatWav(parts);
       if (!audio) throw new Error("The recording segments could not be joined. Retry or discard it.");
       if (/wav/.test(mimeType) && wavDataBytes(audio) < MIN_PCM_BYTES) throw new Error(VOICE_TEXT.tooShort);
+      // The link can drop during audio.read. Wait here so a cancelled
+      // attempt never sends its audio from inside request() on reconnect.
+      if (this.app.client.status.peek() !== "ready") await waitForConnection();
+      if (!current()) return;
       const res = await this.app.client.request<TranscriptionResultEvent>(
         { type: "transcribe_audio", audioBase64: bytesToBase64(audio), mimeType: parts.length > 1 ? "audio/wav" : mimeType },
-        { timeoutMs: TRANSCRIBE_TIMEOUT_MS, accept: (e) => e.type === "transcription_result" },
+        { timeoutMs: TRANSCRIBE_TIMEOUT_MS, waitForReady: false, accept: (e) => e.type === "transcription_result" },
       );
       if (!current()) return;
       const text = res.text.trim();

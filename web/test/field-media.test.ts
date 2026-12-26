@@ -408,3 +408,36 @@ test("a picker answering after the background flush promptly saves the selected 
   expect(await picking).toBe(1);
   expect(bridge.storage.has("attachments/c1")).toBe(true);
 });
+
+test("a link drop during audio.read cannot upload discarded audio on reconnect", async () => {
+  const { app, bridge, daemon, voice } = await ready();
+  daemon.on("transcribe_audio", (cmd, d) => d.reply(cmd, { type: "transcription_result", text: "stale" } as Event));
+  await voice.start("c1");
+  bridge.handlers["audio.read"] = () => { app.client.stop(); };
+  const done = voice.finish("c1");
+  await until(() => app.client.status.peek() === "offline");
+  await voice.cancel("c1");
+  voice.discard("c1");
+  app.client.start();
+  await done;
+  await until(() => app.client.status.peek() === "ready");
+  await app.client.probe();
+  expect(daemon.types()).not.toContain("transcribe_audio");
+  expect(app.drafts.get("c1")).toBe("");
+});
+
+test("double finish then immediately sending a photo preserves both on refusal", async () => {
+  const { app, voice, daemon, bridge } = await ready();
+  bridge.mediaFiles["media.pickPhotos"] = [image];
+  await app.attachments.import("c1", "photos");
+  daemon.on("transcribe_audio", (cmd, d) => d.reply(cmd, { type: "transcription_result", text: "describe this" } as Event));
+  daemon.on("send_message", (cmd, d) => d.reply(cmd, { type: "error", message: "refused", convId: "c1" }));
+  await voice.start("c1");
+  await Promise.all([voice.finish("c1"), voice.finish("c1")]);
+  expect(await app.submit(app.drafts.get("c1"))).toBe(false);
+  expect(daemon.types().filter(type => type === "transcribe_audio")).toHaveLength(1);
+  expect(daemon.types().filter(type => type === "send_message")).toHaveLength(1);
+  expect(app.drafts.get("c1")).toBe("describe this");
+  expect(app.attachments.get("c1")).toHaveLength(1);
+  expect(bridge.recordings.size).toBe(0);
+});
