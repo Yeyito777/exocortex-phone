@@ -134,3 +134,23 @@ test("an in-flight debounce cannot overwrite a newer edit or let reload finish e
   expect(applied()).toBe(true);
   expect(JSON.parse(bridge.storage.get("drafts/c1")!).text).toBe("second");
 });
+
+test("automatic reload waits for a photo import after changing drafts", async () => {
+  const { bridge } = await boot();
+  let release!: () => void;
+  const gate = new Promise<void>((resolve) => { release = resolve; });
+  bridge.handlers["media.pickPhotos"] = () => gate;
+  app.openConversation(null, { folderId: "first" });
+  const importing = app.attachments.import("draft:first", "photos");
+  app.openConversation(null, { folderId: "another" });
+  app.updates.staged.value = { version: "v2", applyImmediately: true };
+  await app.updates.apply(true);
+  const applied = () => bridge.calls.some((c) => c.method === "updates.apply");
+  const early = applied();
+  release();
+  expect(await importing).toBe(1);
+  expect(early).toBe(false);
+  await app.updates.apply(true);
+  expect(applied()).toBe(true);
+  expect(JSON.parse(bridge.storage.get("attachments/draft_first")!).items).toHaveLength(1);
+});
