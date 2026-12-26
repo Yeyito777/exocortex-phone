@@ -850,6 +850,29 @@ describe("turns", () => {
     expect(app.turns.stopping.value.size).toBe(0);
   });
 
+  for (const loadedTurns of [0, 1, 2]) {
+    test(`peer rewind retains live turns after ${loadedTurns} loaded turns`, async () => {
+      const kept = [USER("one", 10), AI("first", 11), USER("two", 20), AI("second", 21)];
+      const { app, daemon } = await ready({ entries: kept.slice(0, 2 * loadedTurns) });
+      const store = app.transcripts.peek("c1")!;
+      for (let i = loadedTurns; i < 3; i++) {
+        const startedAt = (i + 1) * 10;
+        daemon.push({ type: "user_message", convId: "c1", startedAt, text: ["one", "two", "cut"][i]! },
+          { type: "streaming_started", convId: "c1", startedAt, model: "m", provider: "openai" },
+          { type: "text_chunk", convId: "c1", text: ["first", "second", "last"][i]! },
+          { type: "streaming_stopped", convId: "c1" });
+      }
+      await until(() => store.current.messages.length === 6);
+      daemon.on("load_conversation", (cmd, d) => d.reply(cmd, loaded("c1", kept)));
+      daemon.push({ type: "conversation_unwound", status: "applied", operationId: "terminal", convId: "c1",
+        userMessageIndex: 2, historyTotalEntries: 4, contextTokens: 20, summary: summary("c1") });
+      await until(() => store.current.messages.length !== 6 && !store.loading.peek());
+      expect(store.current.messages.filter((m) => m.kind === "user").map((m) => m.text)).toEqual(["one", "two"]);
+      expect(store.current.messages).toHaveLength(4);
+      expect(daemon.types().filter((type) => type === "load_conversation")).toHaveLength(loadedTurns === 2 ? 1 : 2);
+    });
+  }
+
   test("rewind eligibility: fingerprint, compaction lock, missing image bytes, streaming", async () => {
     const entries = [USER("one", 10), AI("a", 11), USER("locked", 20, { contextCheckpoint: { contextTokens: 1, editable: false } }), AI("b", 21),
       USER("pic", 30, { images: [{ mediaType: "image/png", base64: "", sizeBytes: 9, imageId: "i1" }] }), AI("c", 31), USER("nofp", 40, { unwindFingerprint: undefined })];

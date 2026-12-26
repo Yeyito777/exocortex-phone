@@ -344,7 +344,9 @@ export function reduceTranscript(state: TranscriptState, input: TranscriptInput)
         tail: [],
         contextTokens: input.contextTokens,
         window: { ...state.window, total, startIndex: Math.min(state.window.startIndex, total) },
-        needsReload: kept.every((m) => m.kind === "instructions") && total > 0,
+        // Turns received live lack absolute indices. A peer can rewind a
+        // later turn while those earlier rows still belong in the history.
+        needsReload: total > 0 && !kept.some((m) => m.idx === total - 1),
       };
     }
 

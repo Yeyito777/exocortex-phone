@@ -708,7 +708,13 @@ export class App {
       default:
         if (this.sidebar.apply(e)) {
           this.sidebarActions.reconcileSelection(e);
-          if (e.type === "conversation_unwound") this.transcripts.route(e);
+          if (e.type === "conversation_unwound") {
+            const store = this.transcripts.route(e);
+            if (store && e.convId === this.ui.openConvId.peek() && (store.current.needsReload || store.loading.peek())) {
+              // Supersede a page requested before the cut, or refill an incomplete prefix.
+              this.requestLoad(e.convId);
+            } else if (store) this.transcripts.saveSoon(e.convId);
+          }
           break;
         }
         if (this.daemon.apply(e)) {
