@@ -24,6 +24,7 @@ import { RequestTimeoutError } from "../daemon/client";
 import type { TranscriptionResultEvent } from "../daemon/types";
 import { base64ToBytes, bytesToBase64, concatWav, wavDataBytes } from "../util/wav";
 import type { App } from "./app";
+import { storageId } from "./drafts";
 import { keySegment } from "./persist";
 
 export type VoicePhase = "idle" | "permission" | "recording" | "paused" | "transcribing";
@@ -44,6 +45,7 @@ export const VOICE_TEXT = {
   noSpeech: "No speech was detected in the recording.",
   timeout: "Voice transcription took too long. Try again.",
   couldNotStart: "The microphone recording could not start.",
+  storage: "The transcript could not be saved. Your recording is still available.",
   offline: "Connect to Exocortex to transcribe voice.",
   busy: "Another recording is in progress.",
 } as const;
@@ -81,6 +83,7 @@ export class VoiceStore {
   /** Bumped with the draft id after a transcript is inserted (the composer refocuses). */
   readonly inserted = signal<{ draftId: string; seq: number } | null>(null);
   private readonly errors = new Map<string, Signal<string | null>>();
+  private readonly undoInsert = new Map<string, () => void>();
   private attemptSeq = 0;
   private ticker: ReturnType<typeof setInterval> | null = null;
   private lastLevelAt = 0;
@@ -448,6 +451,7 @@ export class VoiceStore {
       return;
     }
     if (this.jobs.peek().has(draftId)) {
+      this.undoInsert.get(draftId)?.();
       const jobs = new Map(this.jobs.peek());
       jobs.delete(draftId);
       this.jobs.value = jobs;
@@ -520,8 +524,24 @@ export class VoiceStore {
       if (!current()) return;
       const text = res.text.trim();
       if (!text) throw new Error(VOICE_TEXT.noSpeech);
-      // Success: the text goes into the originating draft, then the audio may go.
+      // The background flush may have run before the transcript arrived.
+      // Keep the recording until this draft's own write is acknowledged.
+      const drafts = this.app.drafts;
+      if (!drafts.isLoaded) throw new Error(VOICE_TEXT.storage);
+      const previous = drafts.get(draftId);
       this.insert(draftId, text);
+      const inserted = drafts.get(draftId);
+      this.undoInsert.set(draftId, () => {
+        this.undoInsert.delete(draftId);
+        if (drafts.get(draftId) === inserted) drafts.set(draftId, previous);
+      });
+      const stored = await this.app.persist.flushDraft(`drafts/${storageId(draftId)}`);
+      if (!current()) return;
+      if (!stored) {
+        this.undoInsert.get(draftId)?.();
+        throw new Error(VOICE_TEXT.storage);
+      }
+      this.undoInsert.delete(draftId);
       const jobs = new Map(this.jobs.peek());
       jobs.delete(draftId);
       batch(() => {

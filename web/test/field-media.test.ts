@@ -260,3 +260,89 @@ test("cancelling while audio.start replies still deletes the interrupted recordi
   expect(bridge.recordings.size).toBe(0);
   expect(voice.savedFor("c1")).toBeUndefined();
 });
+
+test("a transcript arriving after background flush reaches storage before audio deletion", async () => {
+  const { app, voice, bridge, daemon } = await ready();
+  let reply!: () => void;
+  daemon.on("transcribe_audio", (cmd, d) => {
+    reply = () => d.reply(cmd, { type: "transcription_result", text: "from voice" } as Event);
+  });
+  app.drafts.set("c1", "prefix");
+  await voice.start("c1");
+  const done = voice.finish("c1");
+  await until(() => !!reply);
+  bridge.emit({ type: "app.state", state: "background" });
+  await until(() => app.appState.peek() === "background" && !app.persist.hasPendingDrafts);
+  let atDelete: string | undefined;
+  bridge.handlers["audio.delete"] = () => {
+    atDelete = JSON.parse(bridge.storage.get("drafts/c1")!).text;
+  };
+  reply();
+  await done;
+  expect(atDelete).toBe("prefix from voice");
+  expect(bridge.recordings.size).toBe(0);
+});
+
+test("draft write failure keeps the recording retryable without duplicating text", async () => {
+  const { app, voice, bridge, daemon } = await ready();
+  daemon.on("transcribe_audio", (cmd, d) => d.reply(cmd, { type: "transcription_result", text: "hello" } as Event));
+  app.drafts.set("c1", "prefix");
+  await app.persist.flush();
+  await voice.start("c1");
+  const id = bridge.recordingId!;
+  bridge.handlers["storage.set"] = bridge.handlers["storage.setMany"] = ({ key, entries }) => {
+    if (key === "drafts/c1" || entries?.["drafts/c1"]) throw new Error("locked");
+  };
+  await voice.finish("c1");
+  expect(voice.savedFor("c1")?.segments.map(s => s.recordingId)).toEqual([id]);
+  expect(bridge.recordings.has(id)).toBe(true);
+  expect(voice.errorFor("c1").peek()).toBeTruthy();
+  expect(app.drafts.get("c1")).toBe("prefix");
+  delete bridge.handlers["storage.set"];
+  delete bridge.handlers["storage.setMany"];
+  await voice.finish("c1");
+  expect(app.drafts.get("c1")).toBe("prefix hello");
+  expect(JSON.parse(bridge.storage.get("drafts/c1")!).text).toBe("prefix hello");
+  expect(bridge.recordings.size).toBe(0);
+});
+
+test("an unreadable draft retains both the saved recording and on-disk text", async () => {
+  const { app, voice, bridge, daemon } = await ready();
+  bridge.storage.set("drafts/c1", JSON.stringify({ text: "older", updatedAt: 0 }));
+  bridge.handlers["storage.list"] = ({ prefix }) => {
+    if (prefix === "drafts/") throw new Error("locked");
+  };
+  await app.drafts.load();
+  expect(app.drafts.loadState.peek()).toBe("failed");
+  daemon.on("transcribe_audio", (cmd, d) => d.reply(cmd, { type: "transcription_result", text: "hello" } as Event));
+  await voice.start("c1");
+  await voice.finish("c1");
+  expect(bridge.recordings.size).toBe(1);
+  expect(JSON.parse(bridge.storage.get("drafts/c1")!).text).toBe("older");
+  delete bridge.handlers["storage.list"];
+  await app.drafts.load();
+  await voice.finish("c1");
+  expect(app.drafts.get("c1")).toBe("older hello");
+});
+
+test("cancel while the draft is being saved preserves the audio and prior text", async () => {
+  const { app, voice, bridge, daemon } = await ready();
+  daemon.on("transcribe_audio", (cmd, d) => d.reply(cmd, { type: "transcription_result", text: "hello" } as Event));
+  app.drafts.set("c1", "prior");
+  await app.persist.flush();
+  await voice.start("c1");
+  let release: (() => void) | undefined;
+  bridge.handlers["storage.set"] = ({ key }) => {
+    if (key === "drafts/c1") return new Promise<void>(resolve => { release = resolve; });
+  };
+  const done = voice.finish("c1");
+  await until(() => !!release || !bridge.recordings.size);
+  await voice.cancel("c1");
+  delete bridge.handlers["storage.set"];
+  release?.();
+  await done;
+  await app.persist.flush();
+  expect(app.drafts.get("c1")).toBe("prior");
+  expect(JSON.parse(bridge.storage.get("drafts/c1")!).text).toBe("prior");
+  expect(bridge.recordings.size).toBe(1);
+});

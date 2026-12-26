@@ -153,6 +153,14 @@ export class Persist {
     return done;
   }
 
+  /** Finish a protected draft write before deleting its source recording. */
+  async flushDraft(key: string): Promise<boolean> {
+    const timer = this.timers.get(key);
+    if (timer) clearTimeout(timer);
+    await this.flushKey(key);
+    return !this.pendingValues.has(key);
+  }
+
   private async flushKey(key: string): Promise<void> {
     const produce = this.pendingValues.get(key);
     if (!produce) return;
