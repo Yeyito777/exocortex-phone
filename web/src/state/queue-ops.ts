@@ -93,7 +93,12 @@ export class QueueOps {
     this.mark(queueId, true);
     this.setError(queueId, null);
     try {
-      await this.app.client.request({ type: "unqueue_message", queueId }, { timeoutMs: QUEUE_TIMEOUT_MS, accept: (e) => e.type === "ack" });
+      await this.app.client.request({ type: "unqueue_message", queueId }, {
+        timeoutMs: QUEUE_TIMEOUT_MS,
+        accept: (e) => e.type === "ack",
+        // Absence alone could mean delivery. Require this client's settlement.
+        resolveOn: (e) => e.type === "queue_updated" && !!e.settledQueueIds?.includes(queueId) && !e.messages.some((m) => m.id === queueId),
+      });
       // The settling queue_updated arrives with the ack; drop the row if it somehow did not.
       if (this.entry(queueId)) this.app.sidebar.removeQueued(queueId);
       this.app.haptic("light");
@@ -168,7 +173,12 @@ export class QueueOps {
         type: "queue_message", queueId, convId, text: opts.text, timing: "message-end", source: "global-idle", target, waitTarget: opts.waitTarget,
         ...(newChat ? { folderId: app.ui.newChatFolderId.value, ...app.newChatOverrides(draftId) } : {}),
         ...(images ? { images } : {}), ...(opts.command ? { command: opts.command } : {}),
-      }, { timeoutMs: QUEUE_TIMEOUT_MS, accept: (e) => e.type === "ack" });
+      }, {
+        timeoutMs: QUEUE_TIMEOUT_MS,
+        accept: (e) => e.type === "ack",
+        // A canonical row proves acceptance even if the link drops before the ack.
+        resolveOn: (e) => e.type === "queue_updated" && e.messages.some((m) => m.id === queueId),
+      });
     } catch (err) {
       app.sidebar.removeQueued(queueId);
       app.failSend(draftId, opts.origin?.restoreText ?? opts.text, `Not queued: ${err instanceof Error ? err.message : String(err)}`);

@@ -518,6 +518,49 @@ describe("queue", () => {
     expect(await app.submit("send")).toBe(true);
   });
 
+  test("/queue keeps a confirmed entry across a disconnect before the ack", async () => {
+    const { app, daemon } = await ready();
+    const pending = app.submit("/queue 5m later");
+    await until(() => daemon.types().includes("queue_message"));
+    const command = daemon.received.find((c) => c.type === "queue_message")!;
+    if (command.type !== "queue_message") throw new Error("missing queue command");
+    const id = command.queueId!;
+    daemon.push({ type: "queue_updated", messages: [entry(id, { source: "global-idle", text: "later" })] });
+    await until(() => !app.sidebar.isOptimisticQueued(id));
+    daemon.channel!.close("link lost");
+    expect(await pending).toBe(true);
+    expect(app.queueOps.entry(id)?.text).toBe("later");
+    expect(app.drafts.get("c1")).toBe("");
+    expect(daemon.types().filter((type) => type === "queue_message")).toHaveLength(1);
+  });
+
+  test("pull back recovers a conclusively removed message across a lost ack", async () => {
+    const { app, daemon } = await ready();
+    daemon.push({ type: "queue_updated", messages: [entry("q", { images: [IMG] })] });
+    await until(() => !!app.queueOps.entry("q"));
+    const pending = app.queueOps.pullBack(app.queueOps.entry("q")!);
+    await until(() => daemon.types().includes("unqueue_message"));
+    daemon.push({ type: "queue_updated", messages: [], settledQueueIds: ["q"] });
+    await until(() => !app.queueOps.entry("q"));
+    daemon.channel!.close("link lost");
+    expect(await pending).toBe(true);
+    expect(app.drafts.get("c1")).toBe("text q");
+    expect(app.attachments.get("c1")).toHaveLength(1);
+  });
+
+  test("an unrelated queue change cannot confirm pull back or override a refusal", async () => {
+    const { app, daemon } = await ready();
+    daemon.push({ type: "queue_updated", messages: [entry("q")] });
+    await until(() => !!app.queueOps.entry("q"));
+    const pending = app.queueOps.pullBack(app.queueOps.entry("q")!);
+    await until(() => daemon.types().includes("unqueue_message"));
+    daemon.push({ type: "queue_updated", messages: [entry("q")], settledQueueIds: ["q"] },
+      { type: "queue_updated", messages: [], settledQueueIds: ["other"] });
+    daemon.reply(daemon.received.find((c) => c.type === "unqueue_message")!, { type: "error", message: "already delivered" } as Event);
+    expect(await pending).toBe(false);
+    expect(app.drafts.get("c1")).toBe("");
+  });
+
   test("queue_message settles on queue_updated even without an ack; failure restores the draft", async () => {
     const { app, daemon } = await ready({ extra: {} });
     daemon.on("send_message", (cmd, d) => d.push({ type: "streaming_started", convId: "c1", startedAt: (cmd as { startedAt: number }).startedAt, model: "m" } as Event));
