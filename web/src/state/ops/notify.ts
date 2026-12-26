@@ -161,6 +161,7 @@ export class CompletionNotifier {
   private readonly recent = new Map<string, Delivery>();
   private pendingTap: { convId: string; until: number; navigation: number } | null = null;
   private readonly disposers: (() => void)[] = [];
+  private readonly inFlight = signal(0);
   private backgroundActive = false;
   private badge = -1;
   private badgeTimer: ReturnType<typeof setTimeout> | null = null;
@@ -231,7 +232,8 @@ export class CompletionNotifier {
         if (app.settings.value.value.notifyOnComplete) {
           for (const c of app.sidebar.conversations.value.values()) if (c.streaming && !c.notificationsMuted) { other = true; break; }
         }
-        this.setBackgroundWork(visible || other);
+        // Ending the last stream can still leave a snippet read and native post in flight.
+        this.setBackgroundWork(visible || other || this.inFlight.value > 0);
       }),
     );
     void app.persist.getJSON<{ token: string; environment: string; at: number }>("push/token").then((t) => { if (t && !this.pushToken.peek()) this.pushToken.value = t; });
@@ -339,7 +341,8 @@ export class CompletionNotifier {
     const delivery = { at: now, pending: true };
     this.recent.set(next.id, delivery);
     if (this.recent.size > 100) for (const [k, t] of this.recent) if (now - t.at > 60_000) this.recent.delete(k);
-    void this.post(next, delivery, kind);
+    this.inFlight.value++;
+    void this.post(next, delivery, kind).finally(() => { this.inFlight.value--; });
   }
 
   private async post(summary: ConversationSummary, delivery: Delivery, kind: PingKind): Promise<void> {
@@ -357,14 +360,19 @@ export class CompletionNotifier {
     // An owner turn that ended with no reply pings only when an error ended it.
     if (kind === "error" && !found) return;
     const body = found ?? (kind === "sent" ? "New message" : "Response finished");
-    this.app.bridge.send("notifications.post", {
-      id: `done-${summary.id}-${delivery.at}`,
-      title: notificationTitle(summary.title),
-      body,
-      threadId: summary.id,
-      data: { convId: summary.id },
-    });
-    this.posted.value += 1;
+    try {
+      await this.app.bridge.call("notifications.post", {
+        id: `done-${summary.id}-${delivery.at}`,
+        title: notificationTitle(summary.title),
+        body,
+        threadId: summary.id,
+        data: { convId: summary.id },
+      });
+      this.posted.value += 1;
+    } catch {
+      // A rejected native post shouldn't throttle the next message.
+      if (this.recent.get(summary.id) === delivery) this.recent.delete(summary.id);
+    }
   }
 
   /**
