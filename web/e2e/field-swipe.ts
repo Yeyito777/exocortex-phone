@@ -62,6 +62,28 @@ try {
   assert.equal(await editor.inputValue(), "");
   assert.deepEqual(errors, []);
   console.log("PASS composition, commit and submit");
+  // Control the pager offset directly so the threshold and cancellation are
+  // deterministic. Native scroll snap and touch arbitration need an iPhone.
+  const pull = (key: string, finish: "touchend" | "touchcancel") =>
+    page.locator(`[data-key="${key}"]`).evaluate((row, finish) => {
+      const pager = row.closest<HTMLElement>(".pager")!;
+      const finger = new Touch({ identifier: 1, target: row, clientX: 240, clientY: 300 });
+      const rest = 2 * pager.clientWidth;
+      pager.style.scrollSnapType = "none";
+      row.dispatchEvent(new TouchEvent("touchstart", { bubbles: true, touches: [finger] }));
+      pager.scrollLeft = rest + 70;
+      pager.dispatchEvent(new Event("scroll"));
+      if (!row.classList.contains("swipe-armed")) throw Error("pull failed to arm");
+      row.dispatchEvent(new TouchEvent(finish, { bubbles: true, changedTouches: [finger] }));
+      pager.scrollLeft = rest;
+      pager.dispatchEvent(new Event("scroll"));
+      pager.style.removeProperty("scroll-snap-type");
+      return ((window as any).__exoApp as App).chatReplies.peek().get("c1")?.id ?? null;
+    }, finish);
+  assert.equal(await pull("u:1", "touchcancel"), null, "an interrupted swipe must not start a reply");
+  assert.equal(await pull("u:1", "touchend"), "m1");
+  await page.locator(".reply-bar-close").tap();
+  console.log("PASS cancelled and completed reply gestures");
 } finally {
   await browser.close();
 }

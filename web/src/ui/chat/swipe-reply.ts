@@ -64,14 +64,14 @@ export function useSwipeReply(scroller: RefObject<HTMLElement | null>, enabled: 
       if (armed && !d.armed) onArm();
       d.armed = armed;
     };
-    const release = () => {
+    const release = (e: TouchEvent) => {
       const d = drag;
       drag = null;
       if (!d) return;
       if (replyPull(pager) === 0) rest();
       // The way back runs on: the probe keeps counting it.
       if (d.probe) setTimeout(() => d.probe!.end(), 350);
-      if (d.armed) onReply(d.key);
+      if (e.type === "touchend" && d.armed) onReply(d.key);
     };
     el.addEventListener("touchstart", start, { passive: true });
     pager.addEventListener("scroll", scrolled, { passive: true });
