@@ -44,9 +44,9 @@ import { applyDisplayBlocks, keepFetched } from "./elided";
 
 /** Local (client-originated) actions. */
 export type TranscriptAction =
-  | { type: "local_send"; text: string; startedAt: number; model?: string; images?: ImageAttachment[]; replyTo?: MessageQuote }
-  | { type: "local_send_failed"; startedAt: number }
-  | { type: "local_send_accepted"; startedAt: number }
+  | { type: "local_send"; directSendId?: string; text: string; startedAt: number; model?: string; images?: ImageAttachment[]; replyTo?: MessageQuote }
+  | { type: "local_send_failed"; directSendId?: string; startedAt: number }
+  | { type: "local_send_accepted"; directSendId?: string; startedAt: number }
   /** Replay/compaction started locally: an empty live tail (no user row) until the daemon's stream adopts it. */
   | { type: "local_turn_start"; startedAt: number; model?: string; compaction?: boolean }
   | { type: "local_turn_failed"; startedAt: number }
@@ -68,7 +68,7 @@ export const TRANSCRIPT_EVENTS = new Set<string>([
 
 /** Two clients can send in the same millisecond. A peer echo must not confirm our bubble. */
 export function matchesDirectEcho(e: Extract<Event, { type: "user_message" }>, text: string, images?: ImageAttachment[]): boolean {
-  // Phone sends carry no directSendId. A tagged echo belongs to another client.
+  // Only untagged sends may use the legacy text and image comparison.
   if (e.directSendId || e.queueId || e.automation || e.text !== text || (e.images?.length ?? 0) !== (images?.length ?? 0)) return false;
   // Large images on the wire can be previews with just the byte count and id.
   return !images || images.every((image, i) => {
@@ -371,7 +371,11 @@ export function reduceTranscript(state: TranscriptState, input: TranscriptInput)
       let s = state;
       if (s.pending) s = commitPendingSegment(s);
       // His reply shows its quote on the optimistic bubble at once.
-      const metadata: MessageMetadata = { startedAt: input.startedAt, endedAt: input.startedAt, model: input.model ?? s.model ?? "", tokens: 0, ...(input.replyTo ? { replyTo: input.replyTo } : {}) };
+      const metadata: MessageMetadata = {
+        startedAt: input.startedAt, endedAt: input.startedAt, model: input.model ?? s.model ?? "", tokens: 0,
+        ...(input.directSendId ? { directSendId: input.directSendId } : {}),
+        ...(input.replyTo ? { replyTo: input.replyTo } : {}),
+      };
       const user: UserMsg = { kind: "user", key: nextKey(s.messages, identityBase("user", input.startedAt, undefined)), text: input.text, metadata, optimistic: true };
       if (input.images?.length) user.images = input.images;
       const messages = [...s.messages, user];
@@ -386,12 +390,12 @@ export function reduceTranscript(state: TranscriptState, input: TranscriptInput)
       return { ...s, messages, pending, retry: null };
     }
     case "local_send_failed": {
-      const messages = state.messages.filter((m) => !(m.kind === "user" && m.optimistic && m.metadata?.startedAt === input.startedAt));
+      const messages = state.messages.filter((m) => !(m.kind === "user" && m.optimistic && m.metadata?.startedAt === input.startedAt && m.metadata.directSendId === input.directSendId));
       const pending = state.pending && !state.pending.metadata.streamTurnId && state.pending.metadata.startedAt === input.startedAt && !hasVisibleBlocks(state.pending.blocks) ? null : state.pending;
       return { ...state, messages, pending };
     }
     case "local_send_accepted": {
-      const i = state.messages.findIndex((m) => m.kind === "user" && m.optimistic && m.metadata?.startedAt === input.startedAt);
+      const i = state.messages.findIndex((m) => m.kind === "user" && m.optimistic && m.metadata?.startedAt === input.startedAt && m.metadata.directSendId === input.directSendId);
       if (i < 0) return state;
       const messages = state.messages.slice();
       const { optimistic: _o, ...rest } = messages[i] as UserMsg;
@@ -537,9 +541,9 @@ function pendingFromPayload(payload: AIMessagePayload, messages: readonly Msg[],
 function restoreOptimistic(prev: readonly Msg[], next: Msg[]): Msg[] {
   const optimistic = prev.filter((m): m is UserMsg => m.kind === "user" && !!m.optimistic);
   if (!optimistic.length) return next;
-  const have = new Set(next.filter((m): m is UserMsg => m.kind === "user" && !m.metadata?.directSendId)
-    .map((m) => m.metadata?.startedAt));
-  const missing = optimistic.filter((m) => !have.has(m.metadata?.startedAt));
+  const missing = optimistic.filter(m => !next.some(row => row.kind === "user"
+    && !row.metadata?.queueEntryId && row.metadata?.startedAt === m.metadata?.startedAt
+    && row.metadata?.directSendId === m.metadata?.directSendId));
   return missing.length ? [...next, ...missing] : next;
 }
 

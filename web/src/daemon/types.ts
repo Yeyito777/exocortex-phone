@@ -6,6 +6,8 @@
 declare module "./protocol/protocol" {
   interface AbortCommand { expectedTurnId?: string }
   interface StreamingStartedEvent { streamTurnId?: string }
+  interface PongEvent { directSendIds?: true }
+  interface SendMessageCommand { directSendId?: string }
   interface UserMessageEvent { directSendId?: string }
 }
 declare module "./protocol/messages" {

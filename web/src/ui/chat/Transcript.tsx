@@ -277,7 +277,7 @@ function withFailedSends(rows: Row[], failed: readonly (FailedSend & { sending?:
       const t = rowTime(out[i]!.msg);
       if (t !== null && t > f.at && !out[i]!.msg.key.startsWith("f:")) { at = i; break; }
     }
-    const msg: UserMsg = { kind: "user", key: `f:${f.id}`, text: f.text, ...(f.images?.length ? { images: f.images } : {}), metadata: { startedAt: f.at, ...(f.replyTo ? { replyTo: f.replyTo } : {}) } as MessageMetadata, failed: { id: f.id, convId: f.convId, reason: f.reason, restored: f.restored, ...(f.sending ? { sending: true } : {}) } };
+    const msg: UserMsg = { kind: "user", key: `f:${f.id}`, text: f.text, ...(f.images?.length ? { images: f.images } : {}), metadata: { startedAt: f.at, ...(f.replyTo ? { replyTo: f.replyTo } : {}) } as MessageMetadata, failed: { id: f.id, convId: f.convId, reason: f.reason, restored: f.restored, ...(f.unconfirmed ? { unconfirmed: f.unconfirmed } : {}), ...(f.sending ? { sending: true } : {}) } };
     out.splice(at, 0, { msg, meta: null, fold: null, folded: false, run: null, merged: null, gutter: null, note: null, chatHidden: false });
   }
   return out;

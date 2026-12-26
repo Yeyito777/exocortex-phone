@@ -13,6 +13,8 @@ import { keySegment, type Persist } from "./persist";
 export interface Draft {
   text: string;
   updatedAt: number;
+  /** Reconnect can undo an automatic restore until the first edit. */
+  restoredFrom?: string;
 }
 
 export function newDraftId(folderId: string | null | undefined): string {
@@ -34,6 +36,7 @@ const MAX_DRAFT_CHARS = 32 * 1024 * 1024;
 export type DraftLoadState = "loading" | "ok" | "failed";
 
 export class DraftStore {
+  private readonly restored = new Map<string, string>();
   private readonly drafts = new Map<string, Signal<string>>();
   /** Ids edited before the saved drafts were readable; written once loading succeeds. */
   private readonly dirtyBeforeLoad = new Set<string>();
@@ -57,9 +60,15 @@ export class DraftStore {
       let d: Partial<Draft>;
       try { d = JSON.parse(raw) as Partial<Draft>; } catch { continue; }
       if (typeof d?.text !== "string") continue;
-      const s = this.signalFor(idFromStorage(key.slice("drafts/".length)));
-      if (!s.value) s.value = d.text;
-      else if (s.value !== d.text && !s.value.startsWith(d.text)) s.value = `${d.text}\n${s.value}`;
+      const id = idFromStorage(key.slice("drafts/".length));
+      const s = this.signalFor(id);
+      if (!s.value) {
+        if (typeof d.restoredFrom === "string" && !this.dirtyBeforeLoad.has(id)) this.restored.set(id, d.restoredFrom);
+        s.value = d.text;
+      } else if (s.value !== d.text && !s.value.startsWith(d.text)) {
+        this.restored.delete(id);
+        s.value = `${d.text}\n${s.value}`;
+      }
     }
     this.loadState.value = "ok";
     for (const id of this.dirtyBeforeLoad) this.save(id);
@@ -85,10 +94,16 @@ export class DraftStore {
     return this.drafts.get(id)?.value ?? "";
   }
 
-  set(id: string, text: string): void {
+  restoredFrom(id: string): string | undefined {
+    return this.restored.get(id);
+  }
+
+  set(id: string, text: string, restoredFrom?: string): void {
     const s = this.signalFor(id);
     const value = text.length > MAX_DRAFT_CHARS ? text.slice(0, MAX_DRAFT_CHARS) : text;
-    if (s.value === value) return;
+    if (s.value === value && this.restored.get(id) === restoredFrom) return;
+    if (restoredFrom) this.restored.set(id, restoredFrom);
+    else this.restored.delete(id);
     s.value = value;
     if (this.loadState.peek() !== "ok") {
       this.dirtyBeforeLoad.add(id);
@@ -100,7 +115,8 @@ export class DraftStore {
   private save(id: string): void {
     this.persist.schedule(`drafts/${storageId(id)}`, SAVE_DELAY_MS, () => {
       const v = this.get(id);
-      return v ? ({ text: v, updatedAt: Date.now() } satisfies Draft) : null;
+      const restoredFrom = this.restored.get(id);
+      return v || restoredFrom ? ({ text: v, updatedAt: Date.now(), ...(restoredFrom ? { restoredFrom } : {}) } satisfies Draft) : null;
     });
   }
 

@@ -8,7 +8,7 @@ import { dlog } from "../util/debug";
 import { newConversationId, uuid } from "../util/id";
 import { batch, computed, effect, signal, type ReadonlySignal } from "@preact/signals";
 import type { Bridge, Hello, SSHState } from "../bridge/types";
-import { DaemonClient, DaemonError, type ConnectedContext } from "../daemon/client";
+import { ConnectionLostError, DaemonClient, DaemonError, RequestTimeoutError, type ConnectedContext } from "../daemon/client";
 import type {
   ConversationCreatedEvent,
   ConversationLoadedEvent,
@@ -54,7 +54,7 @@ import { currentView, flagsForView, isFoldedView, offersChat, type TranscriptVie
 import { reportResume, startup } from "./ops/startup";
 import { startPresence, type PresenceTracker } from "./presence";
 
-/** A message sent from the chat view that the daemon refused: its bubble stays, marked (TUI failedSends). */
+/** The Chat bubble for a refused send or a send still awaiting proof of delivery. */
 export interface FailedSend {
   id: string;
   convId: string;
@@ -65,8 +65,25 @@ export interface FailedSend {
   reason: string;
   /** The text went back into the (empty) composer. */
   restored: boolean;
+  /** Connection failure or timeout. A later receipt can resolve the uncertainty. */
+  unconfirmed?: "direct" | "queue" | "legacy";
+  restoredFiles?: string[];
   /** The chat message it replied to. */
   replyTo?: MessageQuote;
+}
+
+function uncertainDelivery(err: unknown): boolean {
+  return err instanceof ConnectionLostError || err instanceof RequestTimeoutError;
+}
+
+/** A lost reply never warrants repeating a send or matching by clock or text alone. */
+function hasReceipt(e: Event, convId: string, kind: "direct" | "queue", id: string, at: number): boolean {
+  if (e.type === "queue_updated") return kind === "queue" && e.messages.some(m => m.convId === convId && m.id === id);
+  if (e.type === "user_message") return e.convId === convId && (kind === "queue"
+    ? e.queueId === id : e.directSendId === id && e.startedAt === at);
+  if (e.type !== "conversation_loaded" && e.type !== "conversation_history_loaded" && e.type !== "history_updated") return false;
+  return e.convId === convId && e.entries.some(entry => entry.type === "user" && (kind === "queue"
+    ? entry.metadata?.queueEntryId === id : entry.metadata?.directSendId === id && entry.metadata.startedAt === at));
 }
 
 const OLDER_PAGE_TURNS = 15;
@@ -168,6 +185,8 @@ export class App {
   lastTypedAt = 0;
   /** Chat-view sends the daemon refused (their bubbles stay, marked), newest last. */
   readonly failedSends = signal<readonly FailedSend[]>([]);
+  /** The reconnect page can beat the protected draft read at startup. */
+  private readonly earlyReceipts = new WeakSet<FailedSend>();
   /** Chat sends made while the link is down: held as `sending…` bubbles, sent once it's back (F9). */
   readonly heldSends = signal<readonly HeldSend[]>([]);
   /** His next chat message's reply target, per conversation (`↩ Replying: …` above the composer). */
@@ -300,6 +319,7 @@ export class App {
       await store.load();
       if (store.loadState.peek() === "ok" && this.appState.peek() === "background") await this.persist.flush();
     }));
+    this.reconcileFailedSends();
     if (this.draftStorageState === "failed") this.ui.toast("Saved drafts could not be read. Retry in Settings when this iPhone is unlocked.", "warning", 6000);
   }
 
@@ -629,6 +649,10 @@ export class App {
         startup.mark("sidebarFirstPage");
       }
       return;
+    }
+    if (this.failedSends.peek().length && (e.type === "user_message" || e.type === "queue_updated"
+      || e.type === "conversation_loaded" || e.type === "conversation_history_loaded" || e.type === "history_updated")) {
+      this.reconcileFailedSends(e);
     }
     if (this.turns.suppresses(e)) return;
     const convId = (e as { convId?: string }).convId;
@@ -996,10 +1020,11 @@ export class App {
     const body = attachments.some((a) => a.kind === "file") ? resolveText(d.body, attachments) : d.body;
     const images = [...(d.images ?? []), ...toImageAttachments(attachments)];
     this.attachments.clear(draftId);
-    const origin = { ...d.origin, draftId, restoreAttachments: attachments };
+    const fromChat = !!d.convId && !d.idle && (d.origin.fromChat ?? this.viewOf(d.convId) === "chat");
+    const origin = { ...d.origin, draftId, fromChat, restoreAttachments: attachments };
     const ok = await this.deliverNow({ ...d, origin, body, ...(images.length ? { images } : {}) });
-    // Failed: the typed text came back through failSend; the attachments come back here.
-    if (!ok) this.attachments.restore(draftId, attachments);
+    // Chat restores a caption, its photos and its reply together in recordFailedSend.
+    if (!ok && !fromChat) this.attachments.restore(draftId, attachments);
     return ok;
   }
 
@@ -1071,20 +1096,26 @@ export class App {
     const store = this.transcripts.get(convId);
     const startedAt = Date.now();
     const chat = send.fromChat ?? this.viewOf(convId) === "chat";
+    const directSendId = this.client.directSendIds ? uuid().toLowerCase() : undefined;
+    const identity = directSendId ? { directSendId } : {};
     // Held sends already cleared older failures on submit. Draining the
     // backlog must not hide a refusal that arrived after that tap.
     if (chat && !send.fromHeld) this.clearFailedSends(convId);
     const summary = this.sidebar.conversations.value.get(convId);
-    store.dispatch({ type: "local_send", text, startedAt, ...(summary?.model ? { model: summary.model } : {}), ...(images ? { images } : {}), ...(reply ? { replyTo: reply } : {}) });
+    store.dispatch({ type: "local_send", text, startedAt, ...identity, ...(summary?.model ? { model: summary.model } : {}), ...(images ? { images } : {}), ...(reply ? { replyTo: reply } : {}) });
     if (!send.fromHeld) this.drafts.clear(convId);
     this.haptic("light");
     try {
       // Older daemons can acknowledge by starting the turn alone. Once a peer
       // echo claims this timestamp, its stream start cannot confirm our send.
       let peerEcho = false;
-      await this.client.request({ type: "send_message", convId, text, startedAt, ...(images?.length ? { images } : {}), ...(reply ? { replyTo: reply.id } : {}) }, {
+      await this.client.request({
+        type: "send_message", convId, text, startedAt, ...(directSendId ? { directSendId, acceptAck: true } : {}),
+        ...(images?.length ? { images } : {}), ...(reply ? { replyTo: reply.id } : {}),
+      }, {
         accept: (e) => e.type === "ack",
         resolveOn: (e) => {
+          if (directSendId) return hasReceipt(e, convId, "direct", directSendId, startedAt);
           if ((e.type !== "streaming_started" && e.type !== "user_message") || e.convId !== convId || e.startedAt !== startedAt) return false;
           if (e.type === "streaming_started") return !peerEcho;
           if (matchesDirectEcho(e, text, images)) return true;
@@ -1092,14 +1123,17 @@ export class App {
           return false;
         },
       });
-      store.dispatch({ type: "local_send_accepted", startedAt });
+      store.dispatch({ type: "local_send_accepted", startedAt, ...identity });
       return true;
     } catch (err) {
       // Never leave a message looking sent after telling the user it failed.
-      store.dispatch({ type: "local_send_failed", startedAt });
+      store.dispatch({ type: "local_send_failed", startedAt, ...identity });
       const reason = err instanceof Error ? err.message : String(err);
       if (!chat && reply) this.restoreReply(convId, reply);
-      if (chat) this.recordFailedSend({ id: `s${startedAt}`, convId, at: startedAt, text, images, reason, ...(reply ? { replyTo: reply } : {}) }, send);
+      if (chat) this.recordFailedSend({
+        id: directSendId ?? `s${startedAt}`, convId, at: startedAt, text, images, reason, ...(reply ? { replyTo: reply } : {}),
+        ...(uncertainDelivery(err) ? { unconfirmed: directSendId ? "direct" : "legacy" } : {}),
+      }, send);
       else this.failSend(send.draftId ?? convId, send.restoreText ?? text, `Not sent: ${reason}`);
       return false;
     }
@@ -1119,14 +1153,18 @@ export class App {
         timeoutMs: 20_000,
         accept: (e) => e.type === "ack",
         // Settled by the authoritative snapshot even if the ack is lost.
-        resolveOn: (e) => e.type === "queue_updated" && (e.messages.some((m) => m.id === queueId) || !!e.settledQueueIds?.includes(queueId)),
+        resolveOn: (e) => hasReceipt(e, convId, "queue", queueId, optimistic.createdAt)
+          || (e.type === "queue_updated" && !!e.settledQueueIds?.includes(queueId)),
       });
       return true;
     } catch (err) {
       this.sidebar.removeQueued(queueId);
       const reason = err instanceof Error ? err.message : String(err);
       if (send.fromChat) {
-        this.recordFailedSend({ id: queueId, convId, at: optimistic.createdAt, text, images, reason, ...(reply ? { replyTo: reply } : {}) }, send);
+        this.recordFailedSend({
+          id: queueId, convId, at: optimistic.createdAt, text, images, reason, ...(reply ? { replyTo: reply } : {}),
+          ...(uncertainDelivery(err) ? { unconfirmed: "queue" } : {}),
+        }, send);
         return false;
       }
       if (reply) this.restoreReply(convId, reply);
@@ -1284,37 +1322,56 @@ export class App {
         const next = held.find((send) => !this.signedOutProvider(send.convId));
         if (!next) break;
         this.heldSends.value = held.filter((send) => send !== next);
-        const ok = await this.deliverNow({
+        await this.deliverNow({
           convId: next.convId, body: next.text, images: next.images,
           origin: { ...next.origin, fromHeld: true }, reply: next.replyTo,
         });
-        // deliver() returned when this was held. Recover the original files
-        // here, without reading or consuming a newer draft on reconnect.
-        if (!ok && next.origin.restoreAttachments) {
-          this.attachments.restore(next.origin.draftId ?? next.convId, next.origin.restoreAttachments);
-        }
       }
     } finally {
       this.flushing = false;
     }
   }
 
-  /**
-   * A chat send the daemon refused (F8): its bubble stays where he sent it,
-   * marked `✗ not delivered: <reason>`, kept across reloads; the text goes back
-   * to an empty composer.
-   */
+  /** Restore the original message only to an empty composer. Keep the bubble until the next send or a receipt. */
   private recordFailedSend(f: Omit<FailedSend, "restored">, send: SendOrigin): void {
     const draftId = send.draftId ?? f.convId;
-    const restored = !(this.drafts.get(draftId) ?? "").trim();
+    const restored = !this.drafts.get(draftId);
     if (restored) {
-      this.restoreDraft(draftId, send.restoreText ?? f.text);
+      this.drafts.set(draftId, send.restoreText ?? f.text, f.unconfirmed ? f.id : undefined);
+      if (send.restoreAttachments?.length) {
+        this.attachments.restore(draftId, send.restoreAttachments);
+        if (f.unconfirmed) f.restoredFiles = send.restoreAttachments.map(a => a.id);
+      }
       if (f.replyTo) this.restoreReply(f.convId, f.replyTo);
     }
     const { images, ...rest } = f;
     this.failedSends.value = [...this.failedSends.peek(), { ...rest, ...(images?.length ? { images } : {}), restored }];
     this.saveFailedSends();
     this.notifyHaptic("error");
+  }
+
+  private reconcileFailedSends(e?: Event): void {
+    const failures = this.failedSends.peek();
+    const keep = failures.filter(f => {
+      if (!f.unconfirmed || f.unconfirmed === "legacy") return true;
+      const confirmed = e ? hasReceipt(e, f.convId, f.unconfirmed, f.id, f.at) : this.earlyReceipts.has(f);
+      if (!confirmed) return true;
+      if (f.restored && (!this.drafts.isLoaded || (f.restoredFiles?.length && this.attachments.loadState.peek() !== "ok"))) {
+        this.earlyReceipts.add(f);
+        return true;
+      }
+      // An edit, even one that reproduces the same caption, owns the draft.
+      if (f.restored && this.drafts.restoredFrom(f.convId) === f.id) {
+        this.drafts.clear(f.convId);
+        for (const id of f.restoredFiles ?? []) this.attachments.remove(f.convId, id);
+        if (f.replyTo && this.chatReplies.peek().get(f.convId) === f.replyTo) this.clearReply(f.convId);
+      }
+      return false;
+    });
+    if (keep.length !== failures.length) {
+      this.failedSends.value = keep;
+      this.saveFailedSends();
+    }
   }
 
   private clearFailedSends(convId: string): void {

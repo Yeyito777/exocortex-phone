@@ -8,12 +8,12 @@ import { until } from "./helpers";
 let running: App | undefined;
 afterEach(() => { running?.dispose(); running = undefined; });
 
-async function phone(launch: "active" | "inactive" | "background" = "active", transition?: "background" | "active") {
+async function phone(launch: "active" | "inactive" | "background" = "active", transition?: "background" | "active", identify = false) {
   const bridge = new FakeBridge({ hello: { appState: launch } });
   await bridge.start();
   const daemon = new FakeDaemon(bridge);
   daemon.on("ping", (cmd, d) => {
-    d.reply(cmd, { type: "pong" });
+    d.reply(cmd, { type: "pong", ...(identify ? { directSendIds: true } : {}) });
     d.push(
       { type: "conversations_list", conversations: [summary("c1", { ownerChat: true }), summary("c2", { ownerChat: true })], folders: [] },
       { type: "queue_updated", messages: [] },
@@ -63,3 +63,182 @@ for (const initial of ["active", "background"] as const) {
     }
   });
 }
+
+const picture = { kind: "image", id: "bus", name: "bus.png", mediaType: "image/png", sizeBytes: 3, base64: "AQID" } as const;
+const quote = { id: "original", author: "agent" as const, excerpt: "Where?", at: 1 };
+
+async function loseReply(queued: boolean) {
+  const { app, daemon, bridge } = await phone("active", undefined, true);
+  app.openConversation("c1");
+  await until(() => !!app.transcripts.peek("c1")?.current.loaded);
+  app.setView("chat");
+  if (queued) app.sidebar.upsert(summary("c1", { ownerChat: true, streaming: true }));
+  app.chatReplies.value = new Map([["c1", quote]]);
+  app.attachments.set("c1", [picture]);
+  app.drafts.set("c1", "bus");
+  const sending = app.submit("bus", { timing: "message-end" });
+  const type = queued ? "queue_message" : "send_message";
+  await until(() => daemon.types().includes(type));
+  const cmd = daemon.received.find(c => c.type === type)!;
+  if (cmd.type !== "send_message" && cmd.type !== "queue_message") throw new Error("not sent");
+  bridge.dropSSH();
+  expect(await sending).toBe(false);
+  expect(app.drafts.get("c1")).toBe("bus");
+  expect(app.attachments.get("c1")).toEqual([picture]);
+  expect(app.failedSends.peek()).toHaveLength(1);
+  const receipt = cmd.type === "queue_message" ? { queueEntryId: cmd.queueId } : { directSendId: cmd.directSendId };
+  const at = cmd.type === "send_message" ? cmd.startedAt : 500;
+  const entry = { type: "user" as const, text: "bus", images: cmd.images,
+    metadata: { model: "m", tokens: 0, startedAt: at, endedAt: at, ...receipt } };
+  return { app, daemon, bridge, cmd, entry };
+}
+
+for (const queued of [false, true]) {
+  test(`a saved ${queued ? "follow-up" : "prompt"} supersedes a lost reply without a second send`, async () => {
+    const { app, daemon, bridge, entry, cmd } = await loseReply(queued);
+    daemon.on("load_conversation", (req, d) => d.reply(req, {
+      type: "conversation_loaded", convId: "c1", entries: [entry], historyTotalEntries: 1, hasOlderHistory: false,
+      provider: "anthropic", model: "m", effort: "low", fastMode: false, toolOutputsIncluded: false, contextTokens: 0,
+    } as Event));
+    bridge.setSSH({ state: "connected" });
+    await until(() => app.client.status.peek() === "ready" && !!app.transcripts.peek("c1")?.current.messages.some(m => m.kind === "user"));
+    expect(app.failedSends.peek()).toEqual([]);
+    expect(app.drafts.get("c1")).toBe("");
+    expect(app.attachments.get("c1")).toEqual([]);
+    expect(app.chatReplies.peek().get("c1")).toBeUndefined();
+    expect(daemon.types().filter(type => type === cmd.type)).toHaveLength(1);
+    expect(app.transcripts.peek("c1")?.current.messages.filter(m => m.kind === "user")).toHaveLength(1);
+    await app.flush();
+    expect(JSON.parse(bridge.storage.get("chat/failedSends")!)).toEqual([]);
+  });
+}
+
+test("a confirmed follow-up still waiting on reconnect keeps the new draft and its photo", async () => {
+  const { app, cmd } = await loseReply(true);
+  if (cmd.type !== "queue_message") throw new Error("no follow-up");
+  app.drafts.set("c1", "new caption");
+  const fresh = { ...picture, id: "new" };
+  app.attachments.set("c1", [fresh]);
+  app.chatReplies.value = new Map([["c1", { ...quote, id: "new" }]]);
+  const item = { id: cmd.queueId!, convId: "c1", createdAt: 1, text: "bus", source: "daemon" as const, timing: "message-end" as const };
+  app.handleEvent({ type: "queue_updated", messages: [{ ...item, convId: "c2" }] });
+  expect(app.failedSends.peek()).toHaveLength(1);
+  app.handleEvent({ type: "queue_updated", messages: [item] });
+  expect(app.failedSends.peek()).toEqual([]);
+  expect(app.drafts.get("c1")).toBe("new caption");
+  expect(app.attachments.get("c1")).toEqual([fresh]);
+  expect(app.chatReplies.peek().get("c1")?.id).toBe("new");
+});
+
+test("the exact receipt clears a warning, without clearing a retyped identical draft", async () => {
+  const { app, cmd } = await loseReply(false);
+  if (cmd.type !== "send_message") throw new Error("no direct send");
+  expect(cmd.acceptAck).toBe(true);
+  expect(cmd.directSendId).toBeTruthy();
+  app.drafts.set("c1", "another message");
+  app.drafts.set("c1", "bus");
+  const event = { type: "user_message" as const, convId: "c1", text: cmd.text, startedAt: cmd.startedAt };
+  app.handleEvent({ ...event, directSendId: "other" });
+  app.handleEvent(event);
+  expect(app.failedSends.peek()).toHaveLength(1);
+  app.handleEvent({ ...event, directSendId: cmd.directSendId! });
+  expect(app.failedSends.peek()).toEqual([]);
+  expect(app.drafts.get("c1")).toBe("bus");
+  expect(app.attachments.get("c1")).toEqual([picture]);
+});
+
+test("a restored caption takes its own files only, even when another photo was picked offline", async () => {
+  const { app, cmd } = await loseReply(false);
+  if (cmd.type !== "send_message" || !cmd.directSendId) throw new Error("no direct receipt");
+  const second = { ...picture, id: "second" };
+  app.attachments.add("c1", [second]);
+  app.handleEvent({ type: "user_message", convId: "c1", text: "bus", directSendId: cmd.directSendId, startedAt: cmd.startedAt });
+  expect(app.drafts.get("c1")).toBe("");
+  expect(app.attachments.get("c1")).toEqual([second]);
+});
+
+test("an unconfirmed send with no matching history keeps the recoverable caption and photo", async () => {
+  const { app, bridge, daemon } = await loseReply(false);
+  bridge.setSSH({ state: "connected" });
+  await until(() => app.client.status.peek() === "ready" && daemon.types().filter(t => t === "load_conversation").length >= 2);
+  expect(app.failedSends.peek()).toMatchObject([{ unconfirmed: "direct", text: "bus" }]);
+  expect(app.attachments.get("c1")).toEqual([picture]);
+  expect(app.drafts.get("c1")).toBe("bus");
+  expect(daemon.types().filter(type => type === "send_message")).toHaveLength(1);
+});
+
+test("a tagged send is confirmed by its own echo even after identical peer text and an open refresh", async () => {
+  const { app, daemon } = await phone("active", undefined, true);
+  const send = app.sendMessage("c1", "same", undefined, { fromChat: true });
+  await until(() => daemon.types().includes("send_message"));
+  const cmd = daemon.received.find(c => c.type === "send_message")!;
+  if (cmd.type !== "send_message" || !cmd.directSendId) throw new Error("no direct receipt");
+  const at = cmd.startedAt;
+  const metadata = { startedAt: at, endedAt: at, model: "m", tokens: 0 };
+  const entry = (directSendId: string) => ({ type: "user" as const, text: "same", metadata: { ...metadata, directSendId } });
+  const page = (ids: string[]) => ({ type: "history_updated", convId: "c1", entries: ids.map(entry), historyTotalEntries: ids.length } as Event);
+  app.handleEvent(page(["peer"]));
+  const current = () => app.transcripts.get("c1").current.messages;
+  expect(current()).toHaveLength(2);
+  app.handleEvent(page(["peer", cmd.directSendId]));
+  expect(current()).toHaveLength(2);
+  daemon.push({ type: "user_message", convId: "c1", text: "same", startedAt: at, directSendId: cmd.directSendId });
+  expect(await send).toBe(true);
+  expect(current()).toHaveLength(2);
+});
+
+test("the next legacy channel does not inherit support for direct identifiers", async () => {
+  const { app, daemon, bridge } = await phone("active", undefined, true);
+  bridge.dropSSH();
+  daemon.on("ping", (cmd, d) => d.reply(cmd, { type: "pong" }));
+  bridge.setSSH({ state: "connected" });
+  await until(() => daemon.opens > 1 && app.client.status.peek() === "ready");
+  daemon.on("send_message", (cmd, d) => {
+    if (cmd.type === "send_message") d.push({ type: "user_message", convId: "c1", text: cmd.text, startedAt: cmd.startedAt });
+  });
+  expect(await app.sendMessage("c1", "legacy")).toBe(true);
+  const cmd = daemon.received.find(c => c.type === "send_message");
+  expect(cmd).not.toHaveProperty("directSendId");
+  expect(cmd).not.toHaveProperty("acceptAck");
+});
+
+for (const early of [true, false]) {
+  test(`after app reload a receipt arriving ${early ? "before" : "after"} draft storage clears only the automatic restore`, async () => {
+    const { app, bridge, entry } = await loseReply(false);
+    await app.flush();
+    app.dispose();
+    const cold = new FakeBridge();
+    for (const [key, value] of bridge.storage) cold.storage.set(key, value);
+    await cold.start();
+    const next = running = new App(cold);
+    await next.hydrate();
+    const receipt = { type: "history_updated", convId: "c1", entries: [entry], historyTotalEntries: 1 } as Event;
+    if (early) next.handleEvent(receipt);
+    await next.loadDraftStorage();
+    if (!early) {
+      expect(next.drafts.get("c1")).toBe("bus");
+      expect(next.attachments.get("c1")).toHaveLength(1);
+      next.handleEvent(receipt);
+    }
+    expect(next.failedSends.peek()).toEqual([]);
+    expect(next.drafts.get("c1")).toBe("");
+    expect(next.attachments.get("c1")).toEqual([]);
+  });
+}
+
+test("losing the reply cannot place the first photo in the next caption", async () => {
+  const { app, bridge, daemon } = await phone("active", undefined, true);
+  app.openConversation("c1");
+  app.setView("chat");
+  app.attachments.set("c1", [picture]);
+  const sending = app.submit("first caption");
+  await until(() => daemon.types().includes("send_message"));
+  const next = { ...picture, id: "next" };
+  app.drafts.set("c1", "new caption");
+  app.attachments.set("c1", [next]);
+  bridge.dropSSH();
+  expect(await sending).toBe(false);
+  expect(app.drafts.get("c1")).toBe("new caption");
+  expect(app.attachments.get("c1")).toEqual([next]);
+  expect(app.failedSends.peek()[0]?.images).toHaveLength(1);
+});

@@ -215,6 +215,7 @@ export function FailedSendRow({ failed, sending = false }: { failed: FailedSend;
       {failed.images?.length ? <ImageStrip images={failed.images} convId={failed.convId} square /> : null}
       {sending
         ? <div class="automation-label meta held-label">{failed.reason === "sign-in" ? "waiting for sign-in" : "sending…"}</div>
+        : failed.unconfirmed ? <div class="automation-label meta error-text">delivery unconfirmed</div>
         : <div class="automation-label meta error-text">✗ not delivered: {failed.reason || "refused"}</div>}
     </div>
   );

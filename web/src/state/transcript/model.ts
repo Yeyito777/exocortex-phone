@@ -35,7 +35,7 @@ export interface UserMsg extends MsgBase {
   /** Local echo of a send the daemon has not confirmed yet. */
   optimistic?: boolean;
   /** A chat send the daemon refused, shown where he sent it (made by the transcript, F8). */
-  failed?: { id: string; convId: string; reason: string; restored: boolean; sending?: boolean };
+  failed?: { id: string; convId: string; reason: string; restored: boolean; unconfirmed?: "direct" | "queue" | "legacy"; sending?: boolean };
 }
 
 export interface AssistantMsg extends MsgBase {

@@ -144,6 +144,11 @@ export class DaemonClient {
   private backgroundedAt = 0;
   private writeChain: Promise<unknown> = Promise.resolve();
   private reqSeq = 0;
+  private taggedSends = false;
+
+  /** Negotiated by the readiness probe on this channel only. */
+  get directSendIds(): boolean { return this.taggedSends; }
+
   private readonly pending = new Map<string, Pending>();
   private readonly eventListeners = new Set<(events: Event[]) => void>();
   private readonly connectedHooks = new Set<(ctx: ConnectedContext) => void | Promise<void>>();
@@ -372,8 +377,9 @@ export class DaemonClient {
       if (this.generation !== generation) return;
       if (sidebarDigest) this.write({ type: "client_capabilities", capabilities: ["sidebar-digest-sync"], sidebarDigest });
       const t0 = Date.now();
-      await this.request({ type: "ping" }, { timeoutMs: this.opts.handshakeTimeoutMs, waitForReady: false, accept: (e) => e.type === "pong" });
+      const pong = await this.request({ type: "ping" }, { timeoutMs: this.opts.handshakeTimeoutMs, waitForReady: false, accept: (e) => e.type === "pong" });
       if (this.generation !== generation) return;
+      this.taggedSends = pong.type === "pong" && pong.directSendIds === true;
       this.latencyS.value = Date.now() - t0;
       this.attempt = 0;
       this.errorS.value = null;
@@ -401,6 +407,7 @@ export class DaemonClient {
     this.settleUnparsed(true);
     if (!this.channelId && this.statusS.value === "offline" && retry) return;
     this.channelId = null;
+    this.taggedSends = false;
     this.generation += 1;
     this.statusS.value = "offline";
     if (error && error !== "stopped") this.errorS.value = error;
