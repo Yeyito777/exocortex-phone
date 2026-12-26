@@ -120,8 +120,11 @@ export function Editor(props: Props) {
       frag.append(`${text.slice(pos)} `);
       m.replaceChildren(frag);
     }
-    st.current.capped = full;
     g.classList.toggle("hl", spans.length > 0);
+    // The short sizing placeholder couldn't scroll. Match the editor as soon
+    // as the mirror becomes visible, even during manual-scroll grace.
+    if (st.current.capped && spans.length && ta.current) m.scrollTop = ta.current.scrollTop;
+    st.current.capped = full;
     // Autocorrect/capitalisation off for commands (PAR-181).
     const slash = text.trimStart().startsWith("/");
     if (slash !== st.current.slash && ta.current) {

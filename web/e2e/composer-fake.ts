@@ -132,6 +132,27 @@ try {
       }
     }
     assert.deepEqual(heights, [44, 136, 159, 159, 159, 44]);
+    // A command typed just after a drag should highlight the scrolled lines.
+    await editor.fill("example\n".repeat(40) + "here ");
+    await editor.evaluate(async (el: HTMLTextAreaElement) => {
+      const frame = () => new Promise<void>(resolve => requestAnimationFrame(() => resolve()));
+      await frame();
+      await frame();
+      el.dispatchEvent(new TouchEvent("touchstart"));
+      el.scrollTop -= 40;
+      await frame();
+      await frame();
+      el.scrollTop = el.scrollHeight;
+      await frame();
+      await frame();
+      el.dispatchEvent(new TouchEvent("touchend"));
+      document.execCommand("insertText", false, "/go");
+    });
+    const scroll = await editor.evaluate((el: HTMLTextAreaElement) => ({
+      editor: el.scrollTop, mirror: document.querySelector(".composer-mirror")!.scrollTop,
+    }));
+    assert.equal(await page.locator(".composer-mirror .cmd").textContent(), "/go");
+    assert.ok(scroll.editor > 0 && Math.abs(scroll.editor - scroll.mirror) <= 1);
     assert.equal(errors.length, 0);
     await page.close();
   }
