@@ -1098,7 +1098,7 @@ export class App {
       // Never leave a message looking sent after telling the user it failed.
       store.dispatch({ type: "local_send_failed", startedAt });
       const reason = err instanceof Error ? err.message : String(err);
-      if (reply) this.restoreReply(convId, reply);
+      if (!chat && reply) this.restoreReply(convId, reply);
       if (chat) this.recordFailedSend({ id: `s${startedAt}`, convId, at: startedAt, text, images, reason, ...(reply ? { replyTo: reply } : {}) }, send);
       else this.failSend(send.draftId ?? convId, send.restoreText ?? text, `Not sent: ${reason}`);
       return false;
@@ -1125,11 +1125,11 @@ export class App {
     } catch (err) {
       this.sidebar.removeQueued(queueId);
       const reason = err instanceof Error ? err.message : String(err);
-      if (reply) this.restoreReply(convId, reply);
       if (send.fromChat) {
         this.recordFailedSend({ id: queueId, convId, at: optimistic.createdAt, text, images, reason, ...(reply ? { replyTo: reply } : {}) }, send);
         return false;
       }
+      if (reply) this.restoreReply(convId, reply);
       this.failSend(send.draftId ?? convId, send.restoreText ?? text, `Not queued: ${reason}`);
       return false;
     }
@@ -1304,10 +1304,13 @@ export class App {
    * marked `✗ not delivered: <reason>`, kept across reloads; the text goes back
    * to an empty composer.
    */
-  private recordFailedSend(f: { id: string; convId: string; at: number; text: string; images?: ImageAttachment[] | undefined; reason: string }, send: SendOrigin): void {
+  private recordFailedSend(f: Omit<FailedSend, "restored">, send: SendOrigin): void {
     const draftId = send.draftId ?? f.convId;
     const restored = !(this.drafts.get(draftId) ?? "").trim();
-    if (restored) this.restoreDraft(draftId, send.restoreText ?? f.text);
+    if (restored) {
+      this.restoreDraft(draftId, send.restoreText ?? f.text);
+      if (f.replyTo) this.restoreReply(f.convId, f.replyTo);
+    }
     const { images, ...rest } = f;
     this.failedSends.value = [...this.failedSends.peek(), { ...rest, ...(images?.length ? { images } : {}), restored }];
     this.saveFailedSends();
