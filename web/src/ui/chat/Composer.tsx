@@ -195,7 +195,11 @@ export function Composer({ draftId, convId }: { draftId: string; convId: string 
   };
 
   const submit = async (timing?: QueueTiming) => {
-    const cur = editor.current?.state().text ?? text;
+    // A shortcut can arrive before the button rerenders. Marked text is
+    // provisional, and the editor cannot clear it until composition ends.
+    const state = editor.current?.state();
+    if (state?.composing) return;
+    const cur = state?.text ?? text;
     if (inFlight.current || !(cur.trim() || extensionContentCount(app, draftId))) return;
     if (new TextEncoder().encode(cur).length > MAX_MESSAGE_BYTES) {
       app.composer.setError(draftId, "Message exceeds the 12 MB attachment budget. Remove an item before sending.");
@@ -246,7 +250,7 @@ export function Composer({ draftId, convId }: { draftId: string; convId: string 
   const reply = convId ? app.chatReplies.value.get(convId) ?? null : null;
   const agentName = (reply && convId ? app.sidebar.conversations.value.get(convId)?.title?.split("\n")[0] : null) || "agent";
   const replyExcerpt = reply ? plainExcerpt(reply.excerpt) || "(earlier message)" : "";
-  const canSubmit = hasContent && !submitting && !busy && (ready || holds) && (!isCommand || extCount === 0 || command?.name === "queue");
+  const canSubmit = hasContent && !edit.composing && !submitting && !busy && (ready || holds) && (!isCommand || extCount === 0 || command?.name === "queue");
   const idleTrailing = exts.filter((x) => x.IdleTrailing);
   const showSend = hasContent || submitting || (idleTrailing.length === 0 && !(streaming && chatView));
 
