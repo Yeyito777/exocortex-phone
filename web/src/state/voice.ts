@@ -86,6 +86,7 @@ export class VoiceStore {
   private lastLevelAt = 0;
   private restoreState: "loading" | "failed" | "ready" = "loading";
   private readonly stops = new WeakMap<LiveSession, Promise<Recording | null>>();
+  private starting: Promise<void> | null = null;
   private stopping: Promise<void> | null = null;
 
   constructor(private readonly app: App) {}
@@ -110,7 +111,7 @@ export class VoiceStore {
 
   /** Recording, paused or waiting for permission anywhere. */
   get busy(): boolean {
-    return this.live.peek() !== null;
+    return this.live.peek() !== null || !!this.starting;
   }
 
   // ── lifecycle ─────────────────────────────────────────────────────
@@ -192,8 +193,8 @@ export class VoiceStore {
 
   async start(draftId: string): Promise<void> {
     const err = this.errorFor(draftId);
-    if (this.live.peek()) {
-      if (this.live.peek()!.draftId !== draftId) err.value = VOICE_TEXT.busy;
+    if (this.busy) {
+      if (this.live.peek()?.draftId !== draftId) err.value = VOICE_TEXT.busy;
       return;
     }
     if (this.jobs.peek().has(draftId)) return;
@@ -233,7 +234,14 @@ export class VoiceStore {
     await this.startSegment(attempt);
   }
 
-  private async startSegment(attempt: number): Promise<void> {
+  // audio.stop and audio.cancel target the single native recorder. Wait for
+  // its ID before acting on a pause, interruption or page exit during start.
+  private startSegment(attempt: number): Promise<void> {
+    this.starting = this.openSegment(attempt).finally(() => { this.starting = null; });
+    return this.starting;
+  }
+
+  private async openSegment(attempt: number): Promise<void> {
     let recordingId: string;
     try {
       recordingId = (await this.app.bridge.call("audio.start")).recordingId;
@@ -249,8 +257,10 @@ export class VoiceStore {
     }
     const live = this.live.peek();
     if (live?.attempt !== attempt) {
-      // Cancelled or suspended while starting: keep what the shell recorded.
-      void this.app.bridge.call("audio.stop").then((r) => this.adoptOrphan(r), () => {});
+      // Explicit cancellation. A simultaneous interruption may already
+      // have saved this segment, in which case audio.cancel alone is a no-op.
+      await this.app.bridge.call("audio.cancel").catch(() => {});
+      await this.app.bridge.call("audio.delete", { recordingId }).catch(() => {});
       return;
     }
     batch(() => {
@@ -263,11 +273,6 @@ export class VoiceStore {
     this.persistLive();
     this.app.haptic("medium");
     this.startTicker();
-  }
-
-  /** A segment the shell finished after we stopped caring (e.g. cancel raced start): delete it. */
-  private adoptOrphan(r: Recording): void {
-    void this.app.bridge.call("audio.delete", { recordingId: r.recordingId }).catch(() => {});
   }
 
   private baseMs(live: LiveSession): number {
@@ -315,6 +320,7 @@ export class VoiceStore {
 
   /** `audio.interrupted`: the shell stopped the recording and kept it. */
   async onInterrupted(e: { recordingId: string; reason?: string }): Promise<void> {
+    if (this.starting) await this.starting;
     const live = this.live.peek();
     if (!live || live.current !== e.recordingId) return;
     this.stopTicker();
@@ -366,6 +372,11 @@ export class VoiceStore {
   async pause(): Promise<void> {
     const live = this.live.peek();
     if (!live || live.phase !== "recording") return;
+    if (this.starting) {
+      await this.starting;
+      if (this.live.peek()?.attempt === live.attempt) return this.pause();
+      return;
+    }
     this.stopTicker();
     const rec = await this.stopCurrent(live);
     const cur = this.live.peek();
@@ -396,6 +407,9 @@ export class VoiceStore {
     if (this.stopping) return this.stopping;
     const live = this.live.peek();
     if (!live) return Promise.resolve();
+    if (this.starting) return this.starting.then(() => {
+      if (this.live.peek()?.attempt === live.attempt) return this.suspend(message);
+    });
     this.stopTicker();
     if (live.phase === "permission") {
       this.live.value = null;
@@ -457,6 +471,11 @@ export class VoiceStore {
   async finish(draftId: string): Promise<void> {
     const live = this.live.peek();
     if (live?.draftId === draftId && live.phase !== "permission") {
+      if (this.starting) {
+        await this.starting;
+        if (this.live.peek()?.attempt === live.attempt) return this.finish(draftId);
+        return;
+      }
       this.stopTicker();
       const rec = live.phase === "recording" ? await this.stopCurrent(live) : null;
       const cur = this.live.peek();

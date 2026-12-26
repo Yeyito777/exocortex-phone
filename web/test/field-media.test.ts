@@ -23,7 +23,7 @@ async function ready() {
   });
   daemon.on("load_conversation", (cmd, d) => d.reply(cmd, {
     type: "conversation_loaded", convId: (cmd as { convId: string }).convId,
-    provider: "anthropic", model: "m", entries: [], historyStartIndex: 0, historyTotalEntries: 0, hasOlderHistory: false,
+    provider: "anthropic", model: "m", effort: "low", fastMode: false, contextTokens: 0, toolOutputsIncluded: false, entries: [], historyStartIndex: 0, historyTotalEntries: 0, hasOlderHistory: false,
   } as Event));
   const app = running = new App(bridge);
   await app.hydrate();
@@ -52,7 +52,7 @@ test("background during pause keeps one copy of the recording", async () => {
   bridge.emit({ type: "app.state", state: "background" });
   await pause;
   await until(() => !voice.busy);
-  expect(voice.savedFor("c1")?.segments.map(s => s.recordingId)).toEqual([id]);
+  expect(voice.savedFor("c1")?.segments.map(s => s.recordingId)).toEqual([id!]);
 });
 
 test("temporary failure to list interrupted audio does not lose the last segment", async () => {
@@ -179,4 +179,84 @@ test("another pending picker's success does not hide a failed clipboard import",
   select();
   expect(await picking).toBe(1);
   expect(store.errorFor("c1").peek()).toBe("There is no image on the clipboard.");
+});
+
+// The recorder has started, but its reply has not reached the web page yet.
+function delayStart(bridge: FakeBridge) {
+  let release!: () => void;
+  bridge.handlers["audio.start"] = () => new Promise(resolve => {
+    bridge.recordingId = "delayed";
+    release = () => resolve({ recordingId: "delayed" });
+  });
+  return () => release();
+}
+
+test("switching chats before audio.start answers preserves the original recording", async () => {
+  const { voice, bridge, app } = await ready();
+  const release = delayStart(bridge);
+  const starting = voice.start("c1");
+  await until(() => bridge.recordingId === "delayed");
+  app.openConversation("c2");
+  release();
+  await starting;
+  await until(() => !voice.busy);
+  expect(voice.savedFor("c1")?.segments.map(s => s.recordingId)).toEqual(["delayed"]);
+  expect(bridge.recordings.has("delayed")).toBe(true);
+  expect(bridge.recordingId).toBeNull();
+  expect(voice.savedFor("c2")).toBeUndefined();
+});
+
+test("finishing during resume includes the new segment and stops the mic", async () => {
+  const { voice, bridge, daemon } = await ready();
+  daemon.on("transcribe_audio", (cmd, d) => d.reply(cmd, { type: "transcription_result", text: "both" } as Event));
+  await voice.start("c1");
+  await voice.pause();
+  const release = delayStart(bridge);
+  const resuming = voice.resume();
+  const done = voice.finish("c1");
+  release();
+  await Promise.all([resuming, done]);
+  expect(bridge.calls.filter(c => c.method === "audio.read")).toHaveLength(2);
+  expect(bridge.recordingId).toBeNull();
+  expect(bridge.recordings.size).toBe(0);
+});
+
+test("pausing during resume cannot leave an active microphone behind a paused strip", async () => {
+  const { voice, bridge } = await ready();
+  await voice.start("c1");
+  await voice.pause();
+  const release = delayStart(bridge);
+  const resuming = voice.resume();
+  const pausing = voice.pause();
+  release();
+  await Promise.all([resuming, pausing]);
+  expect(bridge.recordingId).toBeNull();
+  expect(voice.phaseFor("c1")).toBe("paused");
+  expect(voice.live.peek()?.segments).toHaveLength(2);
+});
+
+test("interruption before audio.start replies still reaches the saved recording bar", async () => {
+  const { voice, bridge } = await ready();
+  const release = delayStart(bridge);
+  const starting = voice.start("c1");
+  await until(() => bridge.recordingId === "delayed");
+  bridge.stopFakeRecording();
+  const interrupted = voice.onInterrupted({ recordingId: "delayed" });
+  release();
+  await Promise.all([starting, interrupted]);
+  expect(voice.busy).toBe(false);
+  expect(voice.savedFor("c1")?.segments.map(s => s.recordingId)).toEqual(["delayed"]);
+});
+
+test("cancelling while audio.start replies still deletes the interrupted recording", async () => {
+  const { voice, bridge } = await ready();
+  const release = delayStart(bridge);
+  const starting = voice.start("c1");
+  await until(() => bridge.recordingId === "delayed");
+  bridge.stopFakeRecording();
+  const cancel = voice.cancel("c1");
+  release();
+  await Promise.all([starting, cancel]);
+  expect(bridge.recordings.size).toBe(0);
+  expect(voice.savedFor("c1")).toBeUndefined();
 });
