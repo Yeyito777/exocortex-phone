@@ -109,6 +109,27 @@ try {
   await page.locator(".composer .send").tap();
   assert.deepEqual((await held()).at(-1), ["c1", "Yes", target]);
   console.log("PASS waiting message swipe, menu, remote quote and send");
+
+  // The paste starts a real asynchronous FileReader import. A shortcut in
+  // that window must not detach the caption from its photo.
+  await editor.fill("Caption");
+  const beforePaste = await held();
+  await editor.evaluate(el => {
+    const data = new DataTransfer();
+    const bytes = Uint8Array.from(atob("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII="), c => c.charCodeAt(0));
+    data.items.add(new File([bytes], "photo.png", { type: "image/png" }));
+    el.dispatchEvent(new ClipboardEvent("paste", { clipboardData: data, bubbles: true, cancelable: true }));
+    const app = (window as any).__exoApp as App;
+    if (!app.attachments.importingFor("c1").peek()) throw Error("paste did not start");
+    el.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", metaKey: true, bubbles: true }));
+  });
+  assert.deepEqual(await held(), beforePaste, "must wait for the pasted photo");
+  await page.waitForFunction(() => ((window as any).__exoApp as App).attachments.get("c1").length === 1);
+  assert.equal(await editor.inputValue(), "Caption");
+  await page.keyboard.press("Control+Enter");
+  assert.deepEqual((await held()).at(-1), ["c1", "Caption", null]);
+  assert.equal(await page.evaluate(() => ((window as any).__exoApp as App).heldSends.peek().at(-1)?.images?.length), 1);
+  console.log("PASS paste with a hardware keyboard");
 } finally {
   await browser.close();
 }

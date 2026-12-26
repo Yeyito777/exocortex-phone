@@ -198,7 +198,7 @@ export function Composer({ draftId, convId }: { draftId: string; convId: string 
     // A shortcut can arrive before the button rerenders. Marked text is
     // provisional, and the editor cannot clear it until composition ends.
     const state = editor.current?.state();
-    if (state?.composing) return;
+    if (state?.composing || extensionBusy(app, draftId)) return;
     const cur = state?.text ?? text;
     if (inFlight.current || !(cur.trim() || extensionContentCount(app, draftId))) return;
     if (new TextEncoder().encode(cur).length > MAX_MESSAGE_BYTES) {
