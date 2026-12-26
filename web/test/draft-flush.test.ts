@@ -74,11 +74,15 @@ for (const operation of ["set", "remove"] as const) {
 for (const ack of ["before", "after"] as const) {
   test(`pull back confirmed ${ack} update flush completes cannot lose queued text`, async () => {
     const { bridge, daemon } = await boot();
+    daemon.push({ type: "queue_updated", messages: [
+      { id: "q1", convId: "c1", source: "daemon", timing: "next-turn", createdAt: 1, text: "pull" },
+    ] });
+    await until(() => !!app.queueOps.entry("q1"));
     const { release, writing } = holdFirstWrite(bridge);
     app.updates.staged.value = { version: "v2", applyImmediately: true };
     const loading = app.updates.apply(true);
     await until(writing);
-    const pulling = app.queueOps.pullBack({ id: "q1", convId: "c1", source: "daemon", timing: "next-turn", createdAt: 1, text: "pull" });
+    const pulling = app.queueOps.pullBack(app.queueOps.entry("q1")!);
     await until(() => daemon.types().includes("unqueue_message"));
     const confirm = async () => {
       daemon.reply(daemon.received.find((c) => c.type === "unqueue_message")!, { type: "ack" });
