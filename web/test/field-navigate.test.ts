@@ -2,6 +2,8 @@ import { afterEach, expect, test } from "bun:test";
 import { FakeBridge } from "../src/bridge/fake";
 import type { Event } from "../src/daemon/types";
 import { App } from "../src/state/app";
+import { disclosureSet } from "../src/ui/chat/expansion";
+import { loadAllHistory, openFoldedHit, searchMessages } from "../src/ui/chat/search";
 import { FakeDaemon, summary } from "./fake-daemon";
 import { until } from "./helpers";
 
@@ -234,3 +236,60 @@ test("a tapped chat missing again before the deferred open still opens on reconn
   await until(() => app.client.status.peek() === "ready" && app.sidebar.conversations.peek().has("a"));
   expect(app.ui.openConvId.peek()).toBe("a");
 });
+
+test("switching chats stops Load all from paging the previous conversation", async () => {
+  const { app } = await setup();
+  const store = app.transcripts.get("a");
+  app.ui.openConvId.value = "a";
+  const page = (startIndex: number) => {
+    store.state.value = {
+      ...store.current, loaded: true,
+      window: { ...store.current.window, hasOlder: startIndex > 0, startIndex },
+    };
+  };
+  page(2);
+  const requests: string[] = [];
+  app.loadOlder = (id) => {
+    requests.push(id);
+    store.loadingOlder.value = true;
+    queueMicrotask(() => {
+      app.openConversation("b");
+      page(2 - requests.length);
+      store.loadingOlder.value = false;
+    });
+  };
+  await loadAllHistory(app, store);
+  expect(requests).toEqual(["a"]);
+});
+
+test("a search hit inside a folded restart notice opens its row", async () => {
+  const { app } = await setup();
+  const store = app.transcripts.get("notice");
+  app.settings.update({ foldStyle: "rows" });
+  store.state.value = { ...store.current, messages: [
+    { kind: "user", key: "prompt", text: "What happened?", metadata: null },
+    { kind: "system", key: "notice", text: "✗ Daemon restarted" },
+    { kind: "assistant", key: "reply", blocks: [{ type: "text", text: "Ready" }], metadata: null },
+  ] };
+  openFoldedHit(app, store, "notice", "restarted");
+  expect(disclosureSet(store.convId).peek().has("turn:prompt")).toBe(true);
+});
+
+for (const foldStyle of ["gutter", "rows"] as const) {
+  test(`find opens a hit in a rendered tool detail omitted by its old summary (${foldStyle})`, async () => {
+    const { app } = await setup();
+    const store = app.transcripts.get("tool-" + foldStyle);
+    app.settings.update({ foldStyle });
+    store.state.value = { ...store.current, messages: [
+      { kind: "user", key: "prompt", text: "Check", metadata: null },
+      { kind: "assistant", key: "reply", metadata: null, blocks: [
+        { type: "tool_call", toolName: "exo", toolCallId: "call", input: { subagent: "Read the almanac" }, summary: "Read…" },
+        { type: "text", text: "Done" },
+      ] },
+    ] };
+    const hits = searchMessages(store.current.messages, "almanac", { tools: new Map(), styles: [] });
+    expect(hits).toHaveLength(1);
+    openFoldedHit(app, store, hits[0]!.key, "almanac");
+    expect(disclosureSet(store.convId).peek().size).toBe(1);
+  });
+}

@@ -7,7 +7,7 @@
  */
 import { isFoldedView } from "../../state/view";
 import { useEffect, useMemo, useState } from "preact/hooks";
-import type { Block } from "../../daemon/types";
+import { effect } from "@preact/signals";
 import type { App } from "../../state/app";
 import type { Msg } from "../../state/transcript/model";
 import type { TranscriptStore } from "../../state/transcripts";
@@ -99,44 +99,56 @@ export function openFoldedHit(app: App, store: TranscriptStore, key: string, que
     const entry = plan.gutter.get(key);
     if (!entry || entry.open) return;
     const own = msg.kind === "assistant" ? plan.byKey.get(key) : null;
-    if (entry.role !== "host" || (msg.kind === "assistant" && own?.hidden?.size && hiddenHas(msg.blocks, own.hidden, query))) toggleExpanded(store.convId, entry.group);
+    if (entry.role !== "host" || (msg.kind === "assistant" && own?.hidden?.size && hiddenHas(app, msg, own.hidden, query))) toggleExpanded(store.convId, entry.group);
     return;
   }
   // A hit inside a closed run of background turns opens the run first.
   const run = planFold(msgs, null, (k) => disclosureSet(store.convId).peek().has(k), "rows", true, undefined, ownSubagent).runs.get(key);
   if (run && !run.open) toggleExpanded(store.convId, run.run);
   const toggled = disclosureSet(store.convId).peek();
-  if (msg.kind === "user") {
-    // A notification folded into its turn's work row opens with that turn.
+  if (msg.kind === "user" || msg.kind === "system") {
+    // Notifications and informational notices open with their turn.
     const merged = planFold(msgs, null, (k) => toggled.has(k), "rows", true, undefined, ownSubagent).merged.get(key);
     if (merged) { if (!merged.open) toggleExpanded(store.convId, merged.turn); return; }
-    if (notificationLabel(msg, ownSubagent) && !toggled.has(msg.key)) toggleExpanded(store.convId, msg.key);
+    if (msg.kind === "user" && notificationLabel(msg, ownSubagent) && !toggled.has(msg.key)) toggleExpanded(store.convId, msg.key);
     return;
   }
   if (msg.kind !== "assistant") return;
   const plan = planFold(msgs, null, (turn) => toggled.has(turn), "rows", true, undefined, ownSubagent).byKey.get(key);
   if (!plan?.hidden?.size || plan.open) return;
-  if (hiddenHas(msg.blocks, plan.hidden, query)) toggleExpanded(store.convId, plan.turn);
+  if (hiddenHas(app, msg, plan.hidden, query)) toggleExpanded(store.convId, plan.turn);
 }
 
-function hiddenHas(blocks: readonly Block[], hidden: ReadonlySet<number>, query: string): boolean {
-  const text = blocks.filter((_, i) => hidden.has(i)).map((b) =>
-    b.type === "text" || b.type === "thinking" ? b.text : b.type === "tool_call" ? `${b.toolName} ${b.summary ?? ""}` : "").join("\n");
+function hiddenHas(app: App, msg: Extract<Msg, { kind: "assistant" }>, hidden: ReadonlySet<number>, query: string): boolean {
+  // Match the text Find indexed, including tool details derived from input.
+  const text = msgPlainText({ ...msg, blocks: msg.blocks.filter((_, i) => hidden.has(i)) }, {
+    tools: app.daemon.tools.peek(), styles: app.daemon.externalStyles.peek(),
+  });
   const q = fold(query.trim()).folded;
   return !!q && fold(text).folded.includes(q);
 }
 
 export function openFindInChat(app: App, store: TranscriptStore): void {
-  openSheet((close) => <FindSheet store={store} onPick={(key, query) => {
+  const current = () => app.ui.page.value === "chat" && app.ui.openConvId.value === store.convId;
+  if (!current()) return; // the lazy chunk may have arrived after navigation
+  const dismiss = openSheet((close) => <FindSheet store={store} onPick={(key, query) => {
     close();
+    if (!current()) return;
     openFoldedHit(app, store, key, query);
-    setTimeout(() => transcriptControl(store.convId)?.reveal(key), 240);
-  }} />, { title: "Find in chat", tall: true });
+    const revision = app.ui.navigationRevision;
+    setTimeout(() => {
+      if (revision === app.ui.navigationRevision && current()) transcriptControl(store.convId)?.reveal(key);
+    }, 240);
+  }} />, { title: "Find in chat", tall: true, onClose: () => stop() });
+  // A notification tap can change chats without leaving the chat page.
+  const stop = effect(() => { if (!current()) dismiss(); });
 }
 
 /** Page in all older history (bounded), resolving when done. */
 export async function loadAllHistory(app: App, store: TranscriptStore, maxPages = 60): Promise<void> {
+  const revision = app.ui.navigationRevision;
   for (let i = 0; i < maxPages; i++) {
+    if (revision !== app.ui.navigationRevision || app.ui.openConvId.peek() !== store.convId) return;
     const w = store.current.window;
     if (!w.hasOlder || (w.startIndex <= 0 && w.startBlockIndex <= 0)) return;
     app.loadOlder(store.convId);
