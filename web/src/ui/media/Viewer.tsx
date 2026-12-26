@@ -197,7 +197,11 @@ function useImageURL(app: App, img: ViewerImage, convId: string | undefined, att
     setDecoded({ status: "loading" });
     const probe = new Image();
     probe.src = url;
-    probe.decode().then(() => { if (alive) setDecoded({ status: "ready", url }); }, () => { if (alive) setDecoded({ status: "error" }); });
+    probe.decode().then(() => {
+      if (alive) setDecoded({ status: "ready", url });
+    }, () => {
+      if (alive) setDecoded({ status: "error", retry: preview?.status === "ready" ? preview.retry : undefined });
+    });
     return () => { alive = false; };
   }, [url, attempt]);
   if (!inline && !id) return { status: "error" };

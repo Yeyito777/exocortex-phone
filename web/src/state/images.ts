@@ -7,7 +7,7 @@ import type { DaemonClient } from "../daemon/client";
 import type { ImageDataEvent } from "../daemon/types";
 import { base64ToBytes } from "../util/wav";
 
-export type ImageState = { status: "loading" } | { status: "ready"; url: string; width: number; height: number } | { status: "error"; message: string; retry(): void };
+export type ImageState = { status: "loading" } | { status: "ready"; url: string; width: number; height: number; retry(): void } | { status: "error"; message: string; retry(): void };
 
 const MAX_ENTRIES = 80;
 const MAX_BYTES = 12 * 1024 * 1024;
@@ -70,6 +70,19 @@ export class ImageStore {
 
   private async fetch(entry: Preview, imageId: string, convId: string | undefined, width: number, height: number, attempt: number): Promise<void> {
     this.inFlight++;
+    // A successful transport can still deliver bytes the viewer cannot decode.
+    // Retry that exact response once, leaving newer responses alone.
+    const retry = () => {
+      const state = entry.state.peek();
+      if (this.entries.get(entry.key) !== entry || state.status === "loading" || state.retry !== retry) return;
+      if (state.status === "ready") {
+        URL.revokeObjectURL(state.url);
+        this.bytes -= entry.bytes;
+        entry.bytes = 0;
+      }
+      entry.state.value = { status: "loading" };
+      this.enqueue(entry, imageId, convId, width, height, 0);
+    };
     try {
       const e = await this.client.request<ImageDataEvent>(
         { type: "get_image", reqId: this.client.newReqId("img"), imageId, format: "png", width, height, ...(convId ? { convId } : {}) },
@@ -81,7 +94,7 @@ export class ImageStore {
       const url = URL.createObjectURL(new Blob([bytes], { type: "image/png" }));
       entry.bytes = Math.max(bytes.length, e.width * e.height * 4);
       this.bytes += entry.bytes;
-      entry.state.value = { status: "ready", url, width: e.width, height: e.height };
+      entry.state.value = { status: "ready", url, width: e.width, height: e.height, retry };
       this.trim();
     } catch (err) {
       if (this.entries.get(entry.key) !== entry) return;
@@ -91,14 +104,7 @@ export class ImageStore {
         entry.retry = setTimeout(() => this.enqueue(entry, imageId, convId, width, height, attempt + 1), RETRY_DELAYS_MS[attempt]);
         return;
       }
-      entry.state.value = {
-        status: "error", message: "Image unavailable",
-        retry: () => {
-          if (this.entries.get(entry.key) !== entry || entry.state.peek().status !== "error") return;
-          entry.state.value = { status: "loading" };
-          this.enqueue(entry, imageId, convId, width, height, 0);
-        },
-      };
+      entry.state.value = { status: "error", message: "Image unavailable", retry };
       // Reading a terminal error during render must not start a new request.
       if (!entry.watched) this.drop(entry);
     } finally {

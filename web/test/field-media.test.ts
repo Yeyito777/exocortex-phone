@@ -346,3 +346,20 @@ test("cancel while the draft is being saved preserves the audio and prior text",
   expect(JSON.parse(bridge.storage.get("drafts/c1")!).text).toBe("prior");
   expect(bridge.recordings.size).toBe(1);
 });
+
+test("a repeated Retry callback cannot restart a subsequent failed image request", async () => {
+  const { app, daemon } = await ready();
+  daemon.on("get_image", (cmd, d) => d.reply(cmd, { type: "error", message: "unsupported image" }));
+  const preview = app.images.preview("image", "c1", 2048, 2048);
+  const stop = preview.subscribe(() => {});
+  try {
+    await until(() => preview.peek().status === "error");
+    const first = preview.peek();
+    if (first.status !== "error") throw new Error("expected image failure");
+    first.retry();
+    await until(() => preview.peek().status === "error");
+    const second = preview.peek();
+    first.retry();
+    expect(preview.peek()).toBe(second);
+  } finally { stop(); }
+});
