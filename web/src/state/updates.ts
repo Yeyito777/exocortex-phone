@@ -15,7 +15,7 @@ export interface UpdatesDeps {
   /** Persist everything (drafts, ui, caches) before reloading. */
   flush(): Promise<void>;
   /** Recheck after the await, including manual reloads and rollbacks. */
-  draftsSaved(): boolean;
+  checkSaved(automatic: boolean): void;
 }
 
 export class UpdatesStore {
@@ -103,6 +103,7 @@ export class UpdatesStore {
   async apply(automatic = false): Promise<void> {
     if (this.busy.value === "applying") return;
     this.busy.value = "applying";
+    this.error.value = null;
     try {
       await this.deps.flush();
       // A recording or held send can start while storage writes are in flight.
@@ -110,7 +111,7 @@ export class UpdatesStore {
         this.busy.value = null;
         return;
       }
-      this.checkDrafts();
+      this.deps.checkSaved(automatic);
       await this.bridge.call("updates.apply");
     } catch (err) {
       this.error.value = String(err instanceof Error ? err.message : err);
@@ -118,15 +119,12 @@ export class UpdatesStore {
     }
   }
 
-  private checkDrafts(): void {
-    if (!this.deps.draftsSaved()) throw new Error("Waiting for drafts to save. Try again in a moment.");
-  }
-
   async rollback(): Promise<void> {
     this.busy.value = "rolling-back";
+    this.error.value = null;
     try {
       await this.deps.flush();
-      this.checkDrafts();
+      this.deps.checkSaved(false);
       await this.bridge.call("updates.rollback");
     } catch (err) {
       this.error.value = String(err instanceof Error ? err.message : err);

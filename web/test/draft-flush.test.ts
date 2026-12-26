@@ -154,3 +154,41 @@ test("automatic reload waits for a photo import after changing drafts", async ()
   expect(applied()).toBe(true);
   expect(JSON.parse(bridge.storage.get("attachments/draft_first")!).items).toHaveLength(1);
 });
+
+test("pagehide dispatches new edits synchronously even when the last write is unconfirmed", async () => {
+  const original = Object.getOwnPropertyDescriptor(globalThis, "window");
+  const page = new EventTarget();
+  Object.defineProperty(globalThis, "window", { configurable: true, value: page });
+  try {
+    const { bridge } = await boot();
+    const { release, writing } = holdFirstWrite(bridge);
+    app.drafts.set("c1", "first");
+    const first = app.flush();
+    await until(writing);
+    app.drafts.set("c1", "last");
+    page.dispatchEvent(new Event("pagehide"));
+    const writes = bridge.calls.filter((c) => c.method === "storage.setMany")
+      .map((c) => (c.params as { entries: Record<string, string> }).entries["drafts/c1"])
+      .filter((s) => !!s).map((s) => JSON.parse(s!).text);
+    release();
+    await first;
+    expect(writes).toEqual(["first", "last"]);
+  } finally {
+    app.dispose();
+    if (original) Object.defineProperty(globalThis, "window", original);
+    else Reflect.deleteProperty(globalThis, "window");
+  }
+});
+
+test("a browser paste in another draft blocks reload until its FileReader finishes", async () => {
+  const { bridge } = await boot();
+  const reading = app.attachments.importingFor("c1");
+  reading.value++;
+  app.updates.staged.value = { version: "v2", applyImmediately: true };
+  await app.updates.apply(true);
+  const applied = () => bridge.calls.some((c) => c.method === "updates.apply");
+  expect(applied()).toBe(false);
+  reading.value--;
+  await app.updates.apply(true);
+  expect(applied()).toBe(true);
+});

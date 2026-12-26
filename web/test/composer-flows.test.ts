@@ -548,3 +548,28 @@ for (const changeProvider of [false, true]) {
     expect(app.failedSends.peek()).toMatchObject([{ text: "C", restored: false }]);
   });
 }
+
+for (const action of ["apply", "rollback"] as const) {
+  test(`manual ${action} waits for a held send but allows a focused editor after delivery`, async () => {
+    const { app, bridge, daemon } = await ready({ conversations: [summary("c1", { ownerChat: true })] });
+    await inChat(app);
+    app.daemon.authByProvider.value = { anthropic: false };
+    app.drafts.set("c1", "waiting");
+    expect(await app.submit("waiting")).toBe(true);
+    expect(app.heldSends.peek()).toHaveLength(1);
+    const applied = () => bridge.calls.some((c) => c.method === "updates." + action);
+    await app.updates[action]();
+    expect(bridge.storage.has("drafts/c1")).toBe(false);
+    expect(applied()).toBe(false);
+    expect(app.updates.error.peek()).toContain("message");
+    daemon.on("send_message", (cmd, d) => d.reply(cmd, { type: "ack" }));
+    app.daemon.authByProvider.value = { anthropic: true };
+    await until(() => !app.heldSends.peek().length);
+    app.lastTypedAt = Date.now();
+    app.ui.composerFocused.value = true;
+    app.drafts.set("c1", "next");
+    await app.updates[action]();
+    expect(applied()).toBe(true);
+    expect(JSON.parse(bridge.storage.get("drafts/c1")!).text).toBe("next");
+  });
+}

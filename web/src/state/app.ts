@@ -205,7 +205,12 @@ export class App {
       isIdle: () => this.isIdle(),
       isSafe: () => this.safeToReload() && Date.now() - this.lastTypedAt > 2500,
       flush: () => this.flush(),
-      draftsSaved: () => !this.hasDeferredDrafts() && !this.persist.hasPendingDrafts,
+      checkSaved: (automatic) => {
+        const blocker = this.reloadBlocker() ?? (this.persist.hasPendingDrafts ? "Waiting for draft changes to save." : null);
+        if (!blocker) return;
+        if (!automatic) this.ui.toast(blocker, "warning");
+        throw new Error(blocker);
+      },
     });
     this.ops = new Ops(this);
     this.scratchpads = new ScratchpadStore(this.persist);
@@ -382,7 +387,7 @@ export class App {
     void this.bridge.call("identity.get").then((id) => { this.identity.value = id; }, () => {});
     const draftsLoaded = this.loadDraftStorage();
     if (typeof window !== "undefined") {
-      const onHide = () => void this.flush();
+      const onHide = () => void this.flush("pagehide");
       window.addEventListener("pagehide", onHide);
       this.disposers.push(() => window.removeEventListener("pagehide", onHide));
     }
@@ -541,11 +546,11 @@ export class App {
   }
 
   /** Persist everything scheduled (drafts, ui, caches). */
-  async flush(): Promise<void> {
+  async flush(mode?: "pagehide"): Promise<void> {
     this.ui.save(0);
     const open = this.ui.openConvId.value;
     if (open) this.transcripts.saveSoon(open);
-    await Promise.all([this.persist.flush(), this.sidebarRowsTimer ? this.saveSidebarRows() : null]);
+    await Promise.all([this.persist.flush(mode), this.sidebarRowsTimer ? this.saveSidebarRows() : null]);
   }
 
   private sidebarRowsTimer: ReturnType<typeof setTimeout> | null = null;
@@ -566,16 +571,21 @@ export class App {
     } catch { /* the next change retries */ }
   }
 
-  private hasDeferredDrafts(): boolean {
-    return this.queueOps.pullingBack || this.drafts.hasDeferredEdits || this.attachments.hasDeferredEdits || this.generation.hasDeferredEdits;
+  /** Work that only exists in this page, even for a manual reload. */
+  private reloadBlocker(): string | null {
+    if (this.heldSends.peek().length || this.flushing || this.composer.submitting.peek().size) return "Waiting for pending messages to finish sending.";
+    if (this.queueOps.pullingBack) return "Waiting for a queued message to return to its draft.";
+    if (this.attachments.hasImports) return "Waiting for attachments to finish importing.";
+    if (this.drafts.hasDeferredEdits || this.attachments.hasDeferredEdits || this.generation.hasDeferredEdits) {
+      return this.draftStorageState === "failed" ? "Retry protected draft storage in Settings before reloading." : "Waiting for saved drafts to load.";
+    }
+    return null;
   }
 
-  /** Even an immediate update must wait for work that cannot survive a reload. */
   private safeToReload(): boolean {
-    if (this.hasDeferredDrafts()) return false;
     if (this.ui.touching.value || this.ui.paging.value || this.ui.sheetOpen.value) return false;
     if (this.voice.busy || this.voice.jobs.peek().size || this.turns.rewinding.peek()) return false;
-    return !this.heldSends.peek().length && !this.flushing && !this.composer.submitting.peek().size;
+    return !this.reloadBlocker();
   }
 
   isIdle(): boolean {

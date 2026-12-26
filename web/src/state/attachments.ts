@@ -215,10 +215,14 @@ export class AttachmentStore {
   readonly loadState = signal<DraftLoadState>("loading");
   private readonly dirtyBeforeLoad = new Set<string>();
 
-  private importsInFlight = 0;
-
   get hasDeferredEdits(): boolean {
-    return this.importsInFlight > 0 || this.dirtyBeforeLoad.size > 0;
+    return this.dirtyBeforeLoad.size > 0;
+  }
+
+  /** Both native pickers and browser FileReader pastes use these counts. */
+  get hasImports(): boolean {
+    for (const count of this.importing.values()) if (count.peek()) return true;
+    return false;
   }
 
   private readonly lists = new Map<string, Signal<readonly ComposerAttachment[]>>();
@@ -364,7 +368,6 @@ export class AttachmentStore {
       return 0;
     }
     const pending = this.importingFor(draftId);
-    this.importsInFlight++;
     pending.value += 1;
     try {
       let files: MediaFile[];
@@ -403,7 +406,6 @@ export class AttachmentStore {
       err.value = lastError;
       return added.length;
     } finally {
-      this.importsInFlight--;
       pending.value = Math.max(0, pending.value - 1);
     }
   }

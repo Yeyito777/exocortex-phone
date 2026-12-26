@@ -171,9 +171,12 @@ export class Persist {
   }
 
   /** Write every scheduled value now (before reload / backgrounding). */
-  async flush(): Promise<void> {
-    // Never let a slow earlier background write land after the newer edit.
-    while (this.draftWrites.size) await Promise.all(this.draftWrites);
+  async flush(mode?: "pagehide"): Promise<void> {
+    // Normally order background writes. A dying document may never run a
+    // continuation, so pagehide must dispatch the newest values synchronously.
+    if (mode !== "pagehide") {
+      while (this.draftWrites.size) await Promise.all(this.draftWrites);
+    }
     const entries: Record<string, string> = {};
     const drafts = new Map<string, Producer>();
     const jobs: Promise<void>[] = [];
