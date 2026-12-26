@@ -139,8 +139,11 @@ describe("attachments", () => {
     expect(JSON.parse(bridge.storage.get("attachments/c1")!).items).toHaveLength(6);
   });
 
-  for (const peer of [{ text: "terminal", images: [IMG] }, { text: "phone" }, { text: "phone", queueId: "q", images: [IMG] }]) {
-    test(`a peer echo with the same clock cannot acknowledge a rejected image send (${peer.queueId ?? peer.text})`, async () => {
+  for (const peer of [
+    { text: "terminal", images: [IMG] }, { text: "phone" }, { text: "phone", queueId: "q", images: [IMG] },
+    { text: "phone", images: [IMG], messageId: "other", directSendId: "terminal-send" },
+  ]) {
+    test(`a peer echo with the same clock cannot acknowledge a rejected image send (${peer.directSendId ?? peer.queueId ?? peer.text})`, async () => {
       const { app, daemon } = await ready();
       daemon.on("send_message", (cmd, d) => {
         if (cmd.type !== "send_message") return;
@@ -155,9 +158,29 @@ describe("attachments", () => {
       expect(current.messages).toHaveLength(1);
       expect(current.messages[0]).toMatchObject({ kind: "user", text: peer.text });
       expect((current.messages[0] as UserMsg).images).toEqual(peer.images);
+      if (peer.directSendId) expect(current.messages[0]).toMatchObject({ metadata: { directSendId: peer.directSendId, messageId: peer.messageId } });
       expect(current.pending?.metadata.streamTurnId).toBe("terminal");
     });
   }
+
+  test("tagged terminal echoes and history keep an identical phone prompt pending until its own echo", async () => {
+    const { app } = await ready();
+    const store = app.transcripts.get("c1");
+    const peer = { type: "user_message" as const, convId: "c1", text: "same", startedAt: 20, directSendId: "terminal" };
+    store.dispatch({ type: "local_send", text: "same", startedAt: 20 });
+    store.dispatch(peer);
+    store.dispatch(peer);
+    expect(store.current.messages).toHaveLength(2);
+    const metadata = { startedAt: 20, endedAt: 20, model: "m", tokens: 0, directSendId: peer.directSendId };
+    store.dispatch(loaded("c1", [{ type: "user", text: "same", metadata }]));
+    expect(store.current.messages).toHaveLength(2);
+    expect(store.current.messages[1]).toMatchObject({ optimistic: true });
+    store.dispatch({ type: "user_message", convId: "c1", text: "same", startedAt: 20, messageId: "phone" });
+    expect(store.current.messages).toHaveLength(2);
+    expect(store.current.messages[0]).toMatchObject({ metadata: { directSendId: "terminal" } });
+    expect(store.current.messages[1]).toMatchObject({ metadata: { messageId: "phone" } });
+    expect((store.current.messages[1] as UserMsg).optimistic).toBeUndefined();
+  });
 
   test("a compact image echo can acknowledge a direct send", async () => {
     const { app, daemon } = await ready();

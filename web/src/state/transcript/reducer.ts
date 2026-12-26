@@ -68,7 +68,8 @@ export const TRANSCRIPT_EVENTS = new Set<string>([
 
 /** Two clients can send in the same millisecond. A peer echo must not confirm our bubble. */
 export function matchesDirectEcho(e: Extract<Event, { type: "user_message" }>, text: string, images?: ImageAttachment[]): boolean {
-  if (e.queueId || e.automation || e.text !== text || (e.images?.length ?? 0) !== (images?.length ?? 0)) return false;
+  // Phone sends carry no directSendId. A tagged echo belongs to another client.
+  if (e.directSendId || e.queueId || e.automation || e.text !== text || (e.images?.length ?? 0) !== (images?.length ?? 0)) return false;
   // Large images on the wire can be previews with just the byte count and id.
   return !images || images.every((image, i) => {
     const echo = e.images![i]!;
@@ -231,6 +232,7 @@ export function reduceTranscript(state: TranscriptState, input: TranscriptInput)
         if (input.queueId) return m.metadata?.queueEntryId === input.queueId;
         if (input.startedAt === undefined || m.metadata?.startedAt !== input.startedAt || m.metadata.queueEntryId) return false;
         if (m.metadata.messageId && input.messageId) return m.metadata.messageId === input.messageId;
+        if (input.directSendId || m.metadata.directSendId) return m.metadata.directSendId === input.directSendId;
         if (input.automation || m.automation) return !!input.automation && !!m.automation && m.text === input.text;
         return matchesDirectEcho(input, m.text, m.images);
       });
@@ -256,6 +258,7 @@ export function reduceTranscript(state: TranscriptState, input: TranscriptInput)
       const metadata: MessageMetadata = {
         startedAt, endedAt: startedAt, model: s.pending?.metadata.model ?? s.model ?? "", tokens: 0,
         ...(input.queueId ? { queueEntryId: input.queueId } : {}),
+        ...(input.directSendId ? { directSendId: input.directSendId } : {}),
         // When he sent it, where startedAt is when the turn took it (the chat places it by this).
         ...(input.queuedAt !== undefined ? { queuedAt: input.queuedAt } : {}),
         ...(input.automation ? { automation: input.automation } : {}),
@@ -526,7 +529,8 @@ function pendingFromPayload(payload: AIMessagePayload, messages: readonly Msg[],
 function restoreOptimistic(prev: readonly Msg[], next: Msg[]): Msg[] {
   const optimistic = prev.filter((m): m is UserMsg => m.kind === "user" && !!m.optimistic);
   if (!optimistic.length) return next;
-  const have = new Set(next.filter((m) => m.kind === "user").map((m) => m.metadata?.startedAt));
+  const have = new Set(next.filter((m): m is UserMsg => m.kind === "user" && !m.metadata?.directSendId)
+    .map((m) => m.metadata?.startedAt));
   const missing = optimistic.filter((m) => !have.has(m.metadata?.startedAt));
   return missing.length ? [...next, ...missing] : next;
 }
@@ -539,7 +543,10 @@ function dedupeUsers(msgs: Msg[]): Msg[] {
   for (let i = msgs.length - 1; i >= 0; i--) {
     const m = msgs[i]!;
     if (m.kind === "user" && m.metadata) {
-      const id = m.metadata.queueEntryId ? `q:${m.metadata.queueEntryId}` : `t:${m.metadata.startedAt}:${m.metadata.messageId ?? ""}`;
+      const { queueEntryId, startedAt, messageId, directSendId } = m.metadata;
+      const id = queueEntryId ? `q:${queueEntryId}`
+        : directSendId && !messageId ? `direct:${startedAt}:${directSendId}`
+        : `t:${startedAt}:${messageId ?? ""}`;
       if (seen.has(id)) { dropped = true; continue; }
       seen.add(id);
     }
@@ -594,6 +601,7 @@ function sameMsg(a: Msg, b: Msg): boolean {
     case "user": {
       const bu = b as UserMsg;
       return a.text === bu.text && !!a.optimistic === !!bu.optimistic && sameImages(a.images, bu.images)
+        && a.metadata?.directSendId === bu.metadata?.directSendId
         && (a.contextCheckpoint?.editable ?? true) === (bu.contextCheckpoint?.editable ?? true);
     }
     case "system":
