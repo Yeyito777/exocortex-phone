@@ -250,6 +250,14 @@ export function reduceTranscript(state: TranscriptState, input: TranscriptInput)
         if ((newId || newReply || newQueuedAt) && existing.metadata) {
           confirmed.metadata = { ...existing.metadata, ...(input.messageId ? { messageId: input.messageId } : {}), ...(input.replyTo ? { replyTo: input.replyTo } : {}), ...(input.queuedAt !== undefined ? { queuedAt: input.queuedAt } : {}) };
         }
+        // A terminal turn can finish while the phone write is still in flight.
+        // Its reply precedes the phone prompt that the daemon just admitted.
+        if (existing.optimistic && dup < messages.length - 1 && messages.some((m, i) =>
+          i > dup && m.kind === "user" && m.metadata?.directSendId)) {
+          messages.splice(dup, 1);
+          messages.push(confirmed);
+          return { ...state, messages: assignKeys(messages) };
+        }
         messages[dup] = confirmed;
         return { ...state, messages };
       }

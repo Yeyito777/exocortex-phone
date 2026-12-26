@@ -182,6 +182,19 @@ describe("attachments", () => {
     expect((store.current.messages[1] as UserMsg).optimistic).toBeUndefined();
   });
 
+  test.each([20, 21])("a phone echo admitted after a tagged terminal reply at %i follows that reply", async (startedAt) => {
+    const { app } = await ready();
+    const store = app.transcripts.get("c1");
+    const prompt = { type: "user_message" as const, convId: "c1", startedAt: 20, text: "same" };
+    store.dispatch({ type: "local_send", text: prompt.text, startedAt: prompt.startedAt });
+    store.dispatch({ ...prompt, startedAt, directSendId: "terminal", messageId: "peer" });
+    store.dispatch({ type: "streaming_started", convId: "c1", startedAt, provider: "openai", model: "m", streamTurnId: "peer-turn" });
+    store.dispatch({ type: "message_complete", convId: "c1", blocks: [{ type: "text", text: "reply" }], endedAt: 30, tokens: 1 });
+    store.dispatch({ ...prompt, messageId: "phone" });
+    expect(store.current.messages.map((m) => m.kind === "user" ? m.metadata?.messageId : m.kind))
+      .toEqual(["peer", "assistant", "phone"]);
+  });
+
   test("a compact image echo can acknowledge a direct send", async () => {
     const { app, daemon } = await ready();
     daemon.on("send_message", (cmd, d) => {
