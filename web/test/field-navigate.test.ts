@@ -121,3 +121,61 @@ test("an older status read cannot restore presence after permission was revoked"
   await app.client.probe();
   expect(sentPresence(daemon)).toEqual([true, false]);
 });
+
+const folder = (id: string) => ({ id, name: id, parentId: null, createdAt: 1, updatedAt: 1, pinned: false, sortOrder: 0 });
+
+test("an unrelated same-row patch cannot acknowledge an ignored pin or mute", async () => {
+  const { app, daemon } = await setup();
+  const row = summary("a");
+  const group = folder("f");
+  app.sidebar.replaceAll([row], [group]);
+  daemon.on("pin_conversation", (_, d) => d.push({ type: "sidebar_state_patched", conversations: [{ ...row, unread: true }] }));
+  daemon.on("mute_folder", (_, d) => d.push({ type: "sidebar_state_patched", folders: [{ ...group, name: "new" }] }));
+  daemon.on("list_conversations", (cmd, d) => d.reply(cmd, { type: "conversations_list", conversations: [row], folders: [group] }));
+  const pin = await app.sidebarActions.pinConversation("a", true);
+  const mute = await app.sidebarActions.muteFolder("f", true);
+  expect([pin, mute]).toEqual([false, false]);
+});
+
+test("rapid pin and unpin retain the last choice until each command is answered", async () => {
+  const { app, daemon } = await setup();
+  const row = summary("a", { sortOrder: -1 });
+  app.sidebar.replaceAll([row], []);
+  daemon.on("ping", () => {});
+  const pin = app.sidebarActions.pinConversation("a", true);
+  const unpin = app.sidebarActions.pinConversation("a", false);
+  expect(app.sidebar.conversations.peek().get("a")?.pinned).toBe(false);
+  daemon.push({ type: "sidebar_state_patched", conversations: [{ ...row, pinned: true, sortOrder: 3 }] });
+  expect(await pin).toBe(true);
+  expect(app.sidebar.conversations.peek().get("a")?.pinned).toBe(false);
+  expect(app.sidebar.pending.size).toBe(1);
+  daemon.push({ type: "sidebar_state_patched", conversations: [row] });
+  expect(await unpin).toBe(true);
+  expect(app.sidebar.pending.size).toBe(0);
+});
+
+test("mark then unmark while the daemon is busy waits for the matching mark", async () => {
+  const { app, daemon } = await setup();
+  app.sidebar.replaceAll([summary("a")], []);
+  daemon.on("ping", () => {});
+  const mark = app.sidebarActions.markConversation("a", true);
+  const unmark = app.sidebarActions.markConversation("a", false);
+  daemon.push({ type: "conversation_marked", convId: "a", marked: true });
+  expect(await mark).toBe(true);
+  expect(app.sidebar.conversations.peek().get("a")?.marked).toBe(false);
+  daemon.push({ type: "conversation_marked", convId: "a", marked: false });
+  expect(await unmark).toBe(true);
+});
+
+test("a peer's pin patch cannot mask the refusal of a folder move", async () => {
+  const { app, daemon } = await setup();
+  const folders = [folder("f")];
+  app.sidebar.replaceAll([summary("a")], folders);
+  daemon.on("move_sidebar_items", (cmd, d) => {
+    const conversations = [summary("a", { pinned: true })];
+    d.push({ type: "sidebar_state_patched", conversations });
+    d.reply(cmd, { type: "conversations_list", conversations, folders });
+  });
+  expect(await app.sidebarActions.moveItems(["c:a"], "f")).toBe(false);
+  expect(app.sidebar.conversations.peek().get("a")).toMatchObject({ pinned: true, folderId: null });
+});

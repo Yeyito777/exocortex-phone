@@ -151,8 +151,9 @@ export class SidebarActions {
     if (!conv || conv.pinned === pinned) return false;
     const key = convKey(convId);
     const sortOrder = pinnedSortOrder(this.maps(), { type: "conversation", id: convId }, pinned);
+    const expected = new Map([[key, { pinned, sortOrder }]]);
     return this.mutate({ type: "pin_conversation", convId, pinned }, {
-      edit: { label: displayTitle(conv), expected: new Map([[key, { pinned, sortOrder }]]), answeredBy: patchTouches([key]) },
+      edit: { label: displayTitle(conv), expected, answeredBy: patchPlaces(expected) },
       failure: pinned ? "Could not pin" : "Could not unpin",
     });
   }
@@ -161,7 +162,7 @@ export class SidebarActions {
     const conv = this.app.sidebar.conversations.peek().get(convId);
     if (!conv || conv.marked === marked) return false;
     return this.mutate({ type: "mark_conversation", convId, marked }, {
-      edit: { label: displayTitle(conv), expected: new Map([[convKey(convId), { marked }]]), answeredBy: (e) => e.type === "conversation_marked" && e.convId === convId },
+      edit: { label: displayTitle(conv), expected: new Map([[convKey(convId), { marked }]]) },
       failure: marked ? "Could not mark" : "Could not unmark",
     });
   }
@@ -224,8 +225,9 @@ export class SidebarActions {
     if (!f || f.pinned === pinned) return false;
     const key = folderKey(folderId);
     const sortOrder = pinnedSortOrder(this.maps(), { type: "folder", id: folderId }, pinned);
+    const expected = new Map([[key, { pinned, sortOrder }]]);
     return this.mutate({ type: "pin_folder", folderId, pinned }, {
-      edit: { label: f.name, expected: new Map([[key, { pinned, sortOrder }]]), answeredBy: patchTouches([key]) },
+      edit: { label: f.name, expected, answeredBy: patchPlaces(expected) },
       failure: pinned ? "Could not pin" : "Could not unpin",
     });
   }
@@ -235,7 +237,7 @@ export class SidebarActions {
     if (!f || (f.muted === true) === muted) return false;
     const key = folderKey(folderId);
     return this.mutate({ type: "mute_folder", folderId, muted }, {
-      edit: { label: f.name, expected: new Map([[key, { muted }]]), answeredBy: patchTouches([key]) },
+      edit: { label: f.name, expected: new Map([[key, { muted }]]) },
       failure: muted ? "Could not mute" : "Could not unmute",
     });
   }
@@ -261,7 +263,7 @@ export class SidebarActions {
     }
     if (!pins.length) return false;
     return this.mutate({ type: "pin_sidebar_items", pins }, {
-      edit: { label: this.labelFor(items), expected, answeredBy: patchTouches([...expected.keys()]) },
+      edit: { label: this.labelFor(items), expected, answeredBy: patchPlaces(expected) },
       failure: pinned ? "Could not pin" : "Could not unpin",
     });
   }
@@ -292,7 +294,7 @@ export class SidebarActions {
       ...(options.preservePinned ? { preservePinned: true } : {}),
       ...(options.placement ? { placement: options.placement } : {}),
     }, {
-      edit: { label, expected, answeredBy: patchTouches([...expected.keys()]) },
+      edit: { label, expected, answeredBy: patchPlaces(expected) },
       refusedByList: true,
       failure: `Could not move ${label}`,
       refusedMessage: `Could not move ${label}; the sidebar was restored.`,
@@ -408,7 +410,7 @@ export class SidebarActions {
     return this.mutate({ type: "rename_folder", folderId, name: clean }, {
       ack: true,
       timeoutMs: FOLDER_TIMEOUT_MS,
-      edit: { label: f.name, expected: new Map([[folderKey(folderId), { title: clean }]]), answeredBy: patchTouches([folderKey(folderId)]) },
+      edit: { label: f.name, expected: new Map([[folderKey(folderId), { title: clean }]]) },
       failure: "Could not rename the folder",
     });
   }
@@ -669,16 +671,19 @@ export class SidebarActions {
   }
 }
 
-/** A state patch / moved snapshot that carries every one of `keys` answers the edit. */
-function patchTouches(keys: readonly ItemKey[]): (e: Event) => boolean {
+/** A peer can patch the same items. Check the intended pin and destination,
+ * allowing the daemon to choose a different final sort order. */
+function patchPlaces(expected: ReadonlyMap<ItemKey, ExpectedFields>): (e: Event) => boolean {
   return (e) => {
     if (e.type !== "sidebar_state_patched") return false;
-    const seen = new Set<string>();
-    for (const c of e.conversations ?? []) seen.add(convKey(c.id));
-    for (const f of e.folders ?? []) seen.add(folderKey(f.id));
-    for (const id of e.removedConversationIds ?? []) seen.add(convKey(id));
-    for (const id of e.removedFolderIds ?? []) seen.add(folderKey(id));
-    return keys.every((k) => seen.has(k));
+    const placed = new Set<ItemKey>();
+    const check = (key: ItemKey, pinned: boolean, parentId: string | null) => {
+      const want = expected.get(key);
+      if (want && want.pinned === pinned && (want.parentId === undefined || want.parentId === parentId)) placed.add(key);
+    };
+    for (const c of e.conversations ?? []) check(convKey(c.id), c.pinned, c.folderId ?? null);
+    for (const f of e.folders ?? []) check(folderKey(f.id), f.pinned, f.parentId ?? null);
+    return placed.size === expected.size;
   };
 }
 

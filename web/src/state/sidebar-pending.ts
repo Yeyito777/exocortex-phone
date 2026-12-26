@@ -112,23 +112,42 @@ export class PendingEdits {
     this.edits = [];
   }
 
+  /** A rapid reversal can match the original state before the first edit
+   * has arrived. Settle writes to each field in order, independently of
+   * unrelated edits on the same row. */
+  private settle(confirmed: (edit: PendingEdit) => boolean): void {
+    if (this.edits.length === 1) {
+      const edit = this.edits[0]!;
+      if (!edit.acknowledged && confirmed(edit)) edit.acknowledged = true;
+      return;
+    }
+    const waiting = new Map<ItemKey, ExpectedFields>();
+    for (const edit of this.edits) {
+      if (edit.acknowledged) continue;
+      const blocked = [...edit.expected].some(([key, fields]) => {
+        const earlier = waiting.get(key);
+        return earlier && Object.keys(fields).some((name) => name in earlier);
+      });
+      if (!blocked && confirmed(edit)) edit.acknowledged = true;
+      else for (const [key, fields] of edit.expected) waiting.set(key, { ...waiting.get(key), ...fields });
+    }
+  }
+
   /** Mark edits answered by `e` (call after the authoritative state applied it). */
   observeEvent(e: Event): void {
-    for (const edit of this.edits) if (!edit.acknowledged && edit.answeredBy?.(e)) edit.acknowledged = true;
+    this.settle((edit) => !!edit.answeredBy?.(e));
   }
 
   /** Mark edits the authoritative state already shows. */
   observeState(convs: ReadonlyMap<string, ConversationSummary>, folders: ReadonlyMap<string, FolderSummary>): void {
-    for (const edit of this.edits) {
-      if (edit.acknowledged) continue;
-      let shown = true;
+    this.settle((edit) => {
       for (const [key, f] of edit.expected) {
         const isConv = key.startsWith("c:");
         const id = key.slice(2);
-        if (!matches(isConv ? convs.get(id) : folders.get(id), f, isConv)) { shown = false; break; }
+        if (!matches(isConv ? convs.get(id) : folders.get(id), f, isConv)) return false;
       }
-      if (shown) edit.acknowledged = true;
-    }
+      return true;
+    });
   }
 
   prune(): boolean {
