@@ -293,3 +293,36 @@ for (const foldStyle of ["gutter", "rows"] as const) {
     expect(disclosureSet(store.convId).peek().size).toBe(1);
   });
 }
+
+test("an unavailable error preview does not suppress the next real notification", async () => {
+  const { app, daemon, bridge } = await setup();
+  const chat = summary("a", { ownerChat: true });
+  daemon.on("load_conversation", (cmd, d) => d.reply(cmd, loaded("a")));
+  daemon.push({ type: "conversation_updated", summary: chat, ownerTurnFinished: true, ownerTurnFailed: true });
+  await until(() => daemon.types().includes("load_conversation"));
+  await app.client.probe();
+  expect(calls(bridge, "notifications.post")).toHaveLength(0);
+  daemon.push({ type: "conversation_updated", summary: chat, ownerMessage: true });
+  await app.client.probe();
+  await app.client.probe();
+  expect(calls(bridge, "notifications.post")).toHaveLength(1);
+});
+
+test("a native delivery finishing after a chat was read clears only its own banner", async () => {
+  const { app, daemon, bridge } = await setup();
+  let finish!: () => void;
+  bridge.handlers["notifications.post"] = () => new Promise<void>((resolve) => { finish = resolve; });
+  daemon.on("load_conversation", (cmd, d) => d.reply(cmd, loaded("a")));
+  bridge.emit({ type: "app.state", state: "background" });
+  daemon.push({ type: "conversation_updated", summary: summary("a"), ownerMessage: true });
+  await until(() => !!finish);
+  const id = calls(bridge, "notifications.post")[0]!.id;
+  app.openConversation("a");
+  bridge.emit({ type: "app.state", state: "active" });
+  await until(() => app.appState.peek() === "active");
+  app.setPage("sidebar");
+  const before = calls(bridge, "notifications.remove").length;
+  finish();
+  await app.client.probe();
+  expect(calls(bridge, "notifications.remove").slice(before)).toEqual([{ ids: [id] }]);
+});

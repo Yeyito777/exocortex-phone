@@ -370,22 +370,25 @@ export class CompletionNotifier {
     // the chat. Prefer the displayed row for an optimistic mute.
     const sb = this.app.sidebar;
     const current = sb.conversations.peek().get(summary.id) ?? sb.authConversations.peek().get(summary.id);
-    if ((!current && sb.loaded.peek()) || !this.eligible(current ?? summary)) {
+    // A failed turn without a readable error has no banner to throttle.
+    if ((kind === "error" && !found) || (!current && sb.loaded.peek()) || !this.eligible(current ?? summary)) {
       this.recent.delete(summary.id);
       return;
     }
-    delivery.pending = false;
-    // An owner turn that ended with no reply pings only when an error ended it.
-    if (kind === "error" && !found) return;
+    const id = `done-${summary.id}-${delivery.at}`;
     const body = found ?? (kind === "sent" ? "New message" : "Response finished");
     try {
       await this.app.bridge.call("notifications.post", {
-        id: `done-${summary.id}-${delivery.at}`,
+        id,
         title: notificationTitle(summary.title),
         body,
         threadId: summary.id,
         data: { convId: summary.id },
       });
+      delivery.pending = false;
+      // Thread cleanup may have run while iOS was still adding this request.
+      // Remove by id so a newer notification for the chat is left alone.
+      if (this.recent.get(summary.id) !== delivery) this.app.bridge.send("notifications.remove", { ids: [id] });
       this.posted.value += 1;
     } catch {
       // A rejected native post shouldn't throttle the next message.
