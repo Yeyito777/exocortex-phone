@@ -30,7 +30,13 @@ export class ImageStore {
   private inFlight = 0;
   private readonly waiting = new Map<Preview, () => void>();
 
-  constructor(private readonly client: DaemonClient) {}
+  private readonly unsubscribe: () => void;
+
+  constructor(private readonly client: DaemonClient) {
+    this.unsubscribe = client.status.subscribe(status => {
+      if (status === "ready") this.drain();
+    });
+  }
 
   /** Reactive preview for `imageId` fitted to width×height device pixels. */
   preview(imageId: string, convId: string | undefined, width: number, height: number): Signal<ImageState> {
@@ -64,8 +70,18 @@ export class ImageStore {
 
   private enqueue(entry: Preview, imageId: string, convId: string | undefined, width: number, height: number, attempt: number): void {
     const start = () => { void this.fetch(entry, imageId, convId, width, height, attempt); };
-    if (this.inFlight >= MAX_IN_FLIGHT) this.waiting.set(entry, start);
-    else start();
+    // Keep offline work here so eviction can cancel it before reconnect.
+    this.waiting.set(entry, start);
+    this.drain();
+  }
+
+  private drain(): void {
+    while (this.inFlight < MAX_IN_FLIGHT && this.client.status.peek() === "ready") {
+      const next = this.waiting.entries().next().value;
+      if (!next) break;
+      this.waiting.delete(next[0]);
+      next[1]();
+    }
   }
 
   private async fetch(entry: Preview, imageId: string, convId: string | undefined, width: number, height: number, attempt: number): Promise<void> {
@@ -109,11 +125,7 @@ export class ImageStore {
       if (!entry.watched) this.drop(entry);
     } finally {
       this.inFlight--;
-      const next = this.waiting.entries().next().value;
-      if (next) {
-        this.waiting.delete(next[0]);
-        next[1]();
-      }
+      this.drain();
     }
   }
 
@@ -139,6 +151,7 @@ export class ImageStore {
   }
 
   dispose(): void {
+    this.unsubscribe();
     for (const entry of this.entries.values()) this.drop(entry);
   }
 }

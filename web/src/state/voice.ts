@@ -509,6 +509,7 @@ export class VoiceStore {
       const parts: Uint8Array[] = [];
       let mimeType = sv.segments[0]?.mimeType || "audio/wav";
       for (const s of sv.segments) {
+        if (!current()) return;
         const r = await this.app.bridge.call("audio.read", { recordingId: s.recordingId });
         parts.push(base64ToBytes(r.base64));
         mimeType = r.mimeType || mimeType;

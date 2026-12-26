@@ -363,3 +363,48 @@ test("a repeated Retry callback cannot restart a subsequent failed image request
     expect(preview.peek()).toBe(second);
   } finally { stop(); }
 });
+
+test("offline image requests discarded on a memory warning stay discarded upon reconnect", async () => {
+  const { app, daemon, bridge } = await ready();
+  app.client.stop();
+  daemon.on("get_image", (cmd, d) => {
+    if (cmd.type === "get_image") d.reply(cmd, {
+      type: "image_data", reqId: cmd.reqId, imageId: cmd.imageId, format: "png", width: 1, height: 1, base64: "AQID",
+    });
+  });
+  for (const id of ["old1", "old2", "old3"]) app.images.preview(id, "c1", 256, 256);
+  bridge.emit({ type: "memory.warning" });
+  await until(() => bridge.calls.some(c => c.method === "shell.log" && (c.params as { message: string }).message === "memory warning"));
+  const visible = app.images.preview("visible", "c2", 256, 256);
+  const stop = visible.subscribe(() => {});
+  try {
+    app.client.start();
+    await until(() => visible.peek().status === "ready");
+    expect(daemon.received.flatMap(cmd => cmd.type === "get_image" ? [cmd.imageId] : [])).toEqual(["visible"]);
+  } finally { stop(); }
+});
+
+test("cancelled offline transcription does not read voice files when service returns", async () => {
+  const { app, bridge, voice } = await ready();
+  await voice.start("c1");
+  app.client.stop();
+  const done = voice.finish("c1");
+  await until(() => voice.phaseFor("c1") === "transcribing");
+  await voice.cancel("c1");
+  voice.discard("c1");
+  app.client.start();
+  await done;
+  expect(bridge.calls.filter(c => c.method === "audio.read")).toHaveLength(0);
+});
+
+test("a picker answering after the background flush promptly saves the selected photo", async () => {
+  const { app, bridge } = await ready();
+  let select!: () => void;
+  bridge.handlers["media.pickPhotos"] = () => new Promise(resolve => { select = () => resolve({ files: [image] }); });
+  const picking = app.attachments.import("c1", "photos");
+  bridge.emit({ type: "app.state", state: "background" });
+  await until(() => app.appState.peek() === "background" && !app.persist.hasPendingDrafts);
+  select();
+  expect(await picking).toBe(1);
+  expect(bridge.storage.has("attachments/c1")).toBe(true);
+});

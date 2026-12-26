@@ -229,7 +229,11 @@ export class AttachmentStore {
   private readonly importing = new Map<string, Signal<number>>();
   private readonly errors = new Map<string, Signal<string | null>>();
 
-  constructor(private readonly bridge: Bridge, private readonly persist: Persist) {}
+  constructor(
+    private readonly bridge: Bridge,
+    private readonly persist: Persist,
+    private readonly isBackground: () => boolean = () => false,
+  ) {}
 
   /** Restore saved attachments (cold start). Items added before the load keep their place after the saved ones. */
   async load(): Promise<void> {
@@ -348,7 +352,10 @@ export class AttachmentStore {
   }
 
   private schedule(draftId: string): void {
-    this.persist.schedule(this.storageKey(draftId), SAVE_DELAY_MS, () => this.snapshot(draftId));
+    const key = this.storageKey(draftId);
+    this.persist.schedule(key, SAVE_DELAY_MS, () => this.snapshot(draftId));
+    // A pending picker or paste can complete after the app's background flush.
+    if (this.isBackground()) void this.persist.flushDraft(key);
   }
 
   remaining(draftId: string): number {

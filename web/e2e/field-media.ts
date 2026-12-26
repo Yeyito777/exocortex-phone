@@ -35,7 +35,12 @@ try {
       set(app: App) {
         Object.defineProperty(window, "__exoApp", { value: app });
         if (app.bridge.kind !== "fake") throw new Error("Expected FakeBridge");
-        const { storage } = app.bridge as FakeBridge;
+        const bridge = app.bridge as FakeBridge;
+        const { storage } = bridge;
+        bridge.handlers["channel.write"] = ({ data, channelId }) => {
+          const cmd = JSON.parse(data);
+          if (cmd.type === "ping") bridge.channels.get(channelId)?.push(JSON.stringify({ type: "pong", reqId: cmd.reqId }));
+        };
         storage.set("ui", JSON.stringify({ page: "chat", openConvId: "c1" }));
         storage.set("cache/sidebar", JSON.stringify(sidebar));
         storage.set("cache/conv/c1", JSON.stringify({ v: 1, savedAt: Date.now(), state }));

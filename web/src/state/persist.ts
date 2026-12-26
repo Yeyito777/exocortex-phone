@@ -153,7 +153,7 @@ export class Persist {
     return done;
   }
 
-  /** Finish a protected draft write before deleting its source recording. */
+  /** Flush one protected draft or attachment key and report whether it is saved. */
   async flushDraft(key: string): Promise<boolean> {
     const timer = this.timers.get(key);
     if (timer) clearTimeout(timer);
