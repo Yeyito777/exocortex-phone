@@ -214,6 +214,16 @@ describe("streaming reconciliation", () => {
     expect(s.pending!.committed.length).toBe(2);
   });
 
+  test("a replacement or terminal history snapshot cannot strand a retry indicator", () => {
+    const s = run(emptyTranscript(C), [
+      start({ streamTurnId: "first" }),
+      { type: "stream_retry", convId: C, attempt: 1, maxAttempts: 3, errorMessage: "busy", delaySec: 30 },
+    ]);
+    const history = { type: "history_updated", convId: C, contextTokens: 0, toolOutputsIncluded: false } as const;
+    expect(reduceTranscript(s, { ...history, entries: [], pendingAI: null }).retry).toBeNull();
+    expect(reduceTranscript(s, start({ snapshotKind: "heartbeat", streamTurnId: "next" })).retry).toBeNull();
+  });
+
   test("history_updated pendingAI: null ends the stream, object rehydrates, absent keeps local", () => {
     const s = run(emptyTranscript(C), [start(), { type: "text_chunk", convId: C, text: "live" }]);
     const base = { type: "history_updated" as const, convId: C, entries: [] as DisplayEntry[], contextTokens: null, toolOutputsIncluded: false };
@@ -290,6 +300,14 @@ describe("switching back to a running chat (owner report Nov 25)", () => {
     expect(keys(s)).toEqual(["u:100", "a:100"]);
     // Was a:100 too: the transcript took the live tail for the completed message and showed nothing.
     expect(keys(s)).not.toContain(s.pending!.key);
+  });
+
+  test("a shorter live page keeps matching tool output but drops invalidated text", () => {
+    const full = call("t1");
+    if (full[1]!.type === "tool_result") full[1]!.output = "ready";
+    const s = reduceTranscript(emptyTranscript(C), loaded([user(100)], { pendingAI: live([...full, text("old")], 0) }));
+    const fresh = reduceTranscript(s, loaded([user(100)], { pendingAI: live(call("t1"), 0) }));
+    expect(fresh.pending?.blocks).toEqual(full);
   });
 
   test("a local tail already ahead of the snapshot keeps its blocks but not a taken key", () => {

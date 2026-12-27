@@ -91,13 +91,13 @@ export function reduceTranscript(state: TranscriptState, input: TranscriptInput)
 
     case "streaming_started": {
       let s = state;
+      const oldTurn = state.pending?.metadata.streamTurnId;
+      if (oldTurn && input.streamTurnId && oldTurn !== input.streamTurnId) s = finishStream(state);
       if (input.compactionStartedAt !== undefined) s = { ...s, compactionStartedAt: input.compactionStartedAt ?? null };
       if (input.connectionWaitStartedAt !== undefined) {
         s = { ...s, connectionWait: input.connectionWaitStartedAt == null ? null : { startedAt: input.connectionWaitStartedAt, ...(input.connectionWaitLabel ? { label: input.connectionWaitLabel } : {}) } };
       }
       let p = s.pending;
-      // A reconnect can cross a turn boundary even when the two client clocks agree.
-      if (p?.metadata.streamTurnId && input.streamTurnId && p.metadata.streamTurnId !== input.streamTurnId) p = null;
       if (!p) {
         p = {
           key: liveKey(s.messages, input.startedAt),
@@ -131,7 +131,7 @@ export function reduceTranscript(state: TranscriptState, input: TranscriptInput)
       if (input.tokens !== undefined && (p.hydrated || p.metadata.tokens === 0 || input.tokens >= p.metadata.tokens)) {
         p = { ...p, metadata: { ...p.metadata, tokens: input.tokens } };
       }
-      return { ...s, pending: p, retry: input.snapshotKind === "start" ? null : s.retry, provider: input.provider, model: input.model || s.model };
+      return { ...s, pending: p, retry: input.snapshotKind === "start" || p.blocks.length ? null : s.retry, provider: input.provider, model: input.model || s.model };
     }
 
     case "block_start":
@@ -140,8 +140,7 @@ export function reduceTranscript(state: TranscriptState, input: TranscriptInput)
     case "text_chunk":
     case "thinking_chunk": {
       const kind = input.type === "text_chunk" ? "text" : "thinking";
-      const s = state.retry ? { ...state, retry: null } : state;
-      return withPending(s, (p) => {
+      return withPending(state, (p) => {
         const blocks = p.blocks.slice();
         const last = blocks[blocks.length - 1];
         if (last && last.type === kind) blocks[blocks.length - 1] = { type: kind, text: last.text + input.text };
@@ -446,7 +445,10 @@ export function reduceTranscript(state: TranscriptState, input: TranscriptInput)
 // ── helpers ─────────────────────────────────────────────────────────
 
 function withPending(state: TranscriptState, f: (p: PendingAI) => PendingAI): TranscriptState {
-  return state.pending ? { ...state, pending: f(state.pending) } : state;
+  if (!state.pending) return state;
+  const pending = f(state.pending);
+  // A resumed attempt may begin with a tool, with no text until it finishes.
+  return { ...state, pending, retry: pending.blocks.length ? null : state.retry };
 }
 
 /**
@@ -531,6 +533,23 @@ function liveKey(messages: readonly Msg[], startedAt: number): string {
 
 function historyKey(messages: readonly Msg[], p: PendingAI): string {
   return nextKey(messages, identityBase("assistant", p.metadata.startedAt, undefined));
+}
+
+function sameTurn(a: PendingAI | null, b: PendingAI | null): boolean {
+  if (!a || !b) return false;
+  const left = a.metadata, right = b.metadata;
+  if (left.streamTurnId && right.streamTurnId) return left.streamTurnId === right.streamTurnId;
+  return left.startedAt === right.startedAt;
+}
+
+/** Only a still-paused attempt on the same turn can keep a retry countdown. */
+function snapshotStatus(state: TranscriptState, pending: PendingAI | null) {
+  const continuing = sameTurn(state.pending, pending);
+  return {
+    retry: continuing && !pending?.blocks.length ? state.retry : null,
+    compactionStartedAt: continuing ? state.compactionStartedAt : null,
+    connectionWait: continuing ? state.connectionWait : null,
+  };
 }
 
 function pendingFromPayload(payload: AIMessagePayload, messages: readonly Msg[], previous: PendingAI | null): PendingAI {
@@ -696,13 +715,11 @@ function onLoaded(state: TranscriptState, ev: ConversationLoadedEvent): Transcri
   let pending: PendingAI | null = null;
   if (ev.pendingAI) {
     const fresh = pendingFromPayload(ev.pendingAI, messages, state.pending);
-    // Only compare tails at the same boundary. A new offset moves the
-    // completed rounds into history, even if the fresh tail is empty.
-    if (state.loaded && state.pending && state.pending.blockOffset === fresh.blockOffset
-        && state.pending.metadata.startedAt === fresh.metadata.startedAt
-        && state.pending.metadata.streamTurnId === fresh.metadata.streamTurnId && isStrictExtension(fresh.blocks, state.pending.blocks)) {
-      pending = state.pending;
-    } else pending = fresh;
+    // An accepted load is authoritative. A retry while disconnected can
+    // clear or shorten the live text without advancing the block offset.
+    const old = state.pending;
+    pending = old && old.blockOffset === fresh.blockOffset && sameTurn(old, fresh)
+      ? { ...fresh, blocks: mergeSnapshot(old.blocks, fresh.blocks) } : fresh;
   } else if (state.pending && state.messages.some((m) => m.kind === "user" && m.optimistic && m.metadata?.startedAt === state.pending!.metadata.startedAt)) {
     // Our own send is still in flight; the daemon has not started the turn yet.
     pending = state.pending;
@@ -724,9 +741,7 @@ function onLoaded(state: TranscriptState, ev: ConversationLoadedEvent): Transcri
     contextTokens: ev.contextTokens,
     goal: ev.goal ?? null,
     toolOutputsIncluded: ev.toolOutputsIncluded,
-    retry: pending ? state.retry : null,
-    compactionStartedAt: pending ? state.compactionStartedAt : null,
-    connectionWait: pending ? state.connectionWait : null,
+    ...snapshotStatus(state, pending),
   };
 }
 
@@ -801,6 +816,7 @@ function onHistoryUpdated(state: TranscriptState, ev: HistoryUpdatedEvent): Tran
     fromCache: false,
     messages: finalize(state, messages),
     pending,
+    ...(ev.pendingAI !== undefined ? snapshotStatus(state, pending) : {}),
     tail: pending ? remainingTail(state.tail, messages) : [],
     window,
     contextTokens: ev.contextTokens,

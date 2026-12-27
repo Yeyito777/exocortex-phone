@@ -138,7 +138,8 @@ async function runningTurn() {
   // The daemon follows the requested page with a catch-up snapshot, then live chunks.
   daemon.on("load_conversation", (_, d) => d.push(page, {
     type: "streaming_started", convId: "c", snapshotKind: "catchup", provider: "anthropic", model: "m",
-    startedAt: metadata.startedAt, streamTurnId: metadata.streamTurnId, blocks: page.pendingAI!.blocks,
+    startedAt: page.pendingAI!.metadata!.startedAt, streamTurnId: page.pendingAI!.metadata!.streamTurnId, blocks: page.pendingAI!.blocks,
+    compactionStartedAt: null, connectionWaitStartedAt: null,
     blockOffset: page.pendingAI!.blockOffset,
   }));
   client.start();
@@ -184,3 +185,50 @@ test("a completed tool round that moved into history while offline leaves the li
   expect(store.current.pending?.blocks).toEqual([{ type: "text", text: "next round" }]);
   expect(store.current.messages.filter((m) => m.kind === "assistant")).toHaveLength(1);
 });
+
+for (const prefix of ["", "first "]) {
+  test(`a retry while offline can restart a turn with prefix ${JSON.stringify(prefix)}`, async () => {
+    const { daemon, store, page, reconnect } = await runningTurn();
+    daemon.push({ type: "text_chunk", convId: "c", text: "first unfinished attempt" });
+    await until(() => store.current.pending?.blocks.length === 1);
+    // The daemon retry cleared the accumulator. A fresh snapshot may be
+    // shorter even with the same active job and block offset.
+    if (prefix) page.pendingAI!.blocks = [{ type: "text", text: prefix }];
+    await reconnect();
+    daemon.push({ type: "text_chunk", convId: "c", text: "replacement" });
+    await until(() => store.current.pending?.blocks.some(b => b.type === "text" && b.text.endsWith("replacement")) === true);
+    expect(store.current.pending?.blocks).toEqual([{ type: "text", text: prefix + "replacement" }]);
+  });
+}
+
+const retry: Event = { type: "stream_retry", convId: "c", attempt: 1, maxAttempts: 3, errorMessage: "busy", delaySec: 30 };
+
+test("a different turn after reconnect cannot inherit an old retry countdown", async () => {
+  const { daemon, store, page, reconnect } = await runningTurn();
+  daemon.push(retry);
+  await until(() => !!store.current.retry);
+  page.pendingAI!.metadata = { ...metadata, streamTurnId: "new" };
+  await reconnect();
+  expect(store.current.pending?.metadata.streamTurnId).toBe("new");
+  expect(store.current.retry).toBeNull();
+});
+
+test("a retry that resumes with tools clears the countdown without waiting for prose", async () => {
+  const { daemon, store } = await runningTurn();
+  daemon.push(retry);
+  await until(() => !!store.current.retry);
+  daemon.push({ type: "tool_call", convId: "c", ...call });
+  await until(() => store.current.pending?.blocks.length === 1);
+  expect(store.current.retry).toBeNull();
+});
+
+for (const resumed of [false, true]) {
+  test(`rejoining a retry after it ${resumed ? "resumed" : "remained paused"}`, async () => {
+    const { daemon, store, page, reconnect } = await runningTurn();
+    daemon.push(retry);
+    await until(() => !!store.current.retry);
+    if (resumed) page.pendingAI!.blocks = [{ type: "text", text: "resumed" }];
+    await reconnect();
+    expect(!!store.current.retry).toBe(!resumed);
+  });
+}
