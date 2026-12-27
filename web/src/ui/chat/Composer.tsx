@@ -115,15 +115,25 @@ export function Composer({ draftId, convId }: { draftId: string; convId: string 
     && dismissedFor !== text && (items.length > 0 || !!hint || (ctx?.kind === "path" && pathItems === null));
   const pickerOpen = pickerWanted && pickerHeight >= MIN_PICKER_H;
 
-  // Space between the header and the island + error label (the picker never covers them).
+  // The keyboard commits its layout after the lift, often with no
+  // further keystroke. Measure the laid-out space, ignoring the temporary
+  // translation of the composer during the animation.
   useLayoutEffect(() => {
     if (!pickerWanted) return;
-    const a0 = anchor.current;
-    const header = a0?.closest(".chat-page")?.querySelector(".topbar");
-    if (!a0 || !header) return;
-    const a = Math.floor(a0.getBoundingClientRect().top - header.getBoundingClientRect().bottom - 12 - 6);
-    if (Math.abs(a - avail) > 1) setAvail(a);
-  });
+    const island = anchor.current;
+    const composer = wrap.current;
+    const page = composer?.closest(".chat-page");
+    const header = page?.querySelector<HTMLElement>(".topbar");
+    if (!island || !composer || !page || !header) return;
+    const measure = () => {
+      const space = composer.offsetTop + island.offsetTop - header.offsetTop - header.offsetHeight - 12 - 6;
+      setAvail(prev => Math.abs(space - prev) > 1 ? space : prev);
+    };
+    measure();
+    const size = new ResizeObserver(measure);
+    for (const el of [page, header, composer, island]) size.observe(el);
+    return () => size.disconnect();
+  }, [pickerWanted]);
 
   useEffect(() => { if (!pickerOpen) setShowMacros(false); }, [pickerOpen]);
   useEffect(() => { if (env) editor.current?.repaint(); }, [env]);

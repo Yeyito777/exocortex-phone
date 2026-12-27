@@ -133,14 +133,14 @@ try {
 
   // Keep the entire send target above the keyboard after rotation. A long
   // draft must scroll inside the editor, including when replying.
-  const rotate = async (landscape: boolean, height: number) => {
+  const rotate = async (landscape: boolean, height: number, duration = 0) => {
     await page.setViewportSize(landscape ? { width: 844, height: 390 } : { width: 390, height: 844 });
-    await page.evaluate(({ landscape, height }) => {
+    await page.evaluate(({ landscape, height, duration }) => {
       document.documentElement.style.setProperty("--sat", landscape ? "0px" : "47px");
       document.documentElement.style.setProperty("--sab", landscape ? "21px" : "34px");
       const app = (window as any).__exoApp as App;
-      (app.bridge as FakeBridge).emit({ type: "keyboard", visible: !!height, height, duration: 0, curve: "linear" });
-    }, { landscape, height });
+      (app.bridge as FakeBridge).emit({ type: "keyboard", visible: !!height, height, duration, curve: "linear" });
+    }, { landscape, height, duration });
     await page.waitForFunction(h => {
       const pager = document.querySelector(".pager")!;
       return pager.scrollLeft === 2 * pager.clientWidth && getComputedStyle(document.querySelector(".chat-page")!).paddingBottom === h + "px";
@@ -188,6 +188,22 @@ try {
   assert.deepEqual((await held()).at(-1), ["c1", draft, "m1"]);
   await rotate(false, 0);
   console.log("PASS landscape keyboard, long draft and reply");
+
+  // A hardware keyboard can give way to the on-screen one and back
+  // without an edit to invalidate the slash picker's measurements.
+  await rotate(true, 0);
+  await editor.fill("/");
+  const picker = page.locator(".picker");
+  await picker.waitFor();
+  await rotate(true, 216, 0.08);
+  await picker.waitFor({ state: "hidden", timeout: 1000 });
+  await editor.fill("/r");
+  await rotate(true, 0, 0.08);
+  await page.waitForFunction(() => getComputedStyle(document.querySelector(".composer-wrap")!).transform === "none");
+  await picker.waitFor({ timeout: 1000 });
+  assert.ok(await picker.evaluate(el => el.getBoundingClientRect().top > document.querySelector(".chat-page .topbar")!.getBoundingClientRect().bottom));
+  await rotate(false, 0);
+  console.log("PASS slash picker follows the animated keyboard without another keystroke");
 
   await editor.fill("/rename My title");
   const hint = await page.locator(".picker-hint").innerText();
