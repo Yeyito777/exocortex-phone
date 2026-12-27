@@ -111,10 +111,14 @@ export class TurnOps {
   /** The end of one response and the start of another can share one sidebar batch. */
   observeStops(e: Event): void {
     if (!this.stopTokens.size) return;
-    if (e.type === "conversation_updated" && !e.summary.streaming) this.stopTokens.delete(e.summary.id);
-    else if (e.type === "message_complete" || e.type === "streaming_stopped" || e.type === "conversation_deleted") {
+    if (e.type === "conversation_updated" || e.type === "conversation_restored" || e.type === "conversation_unwound") {
+      if (!e.summary.streaming) this.stopTokens.delete(e.summary.id);
+    } else if (e.type === "message_complete" || e.type === "streaming_stopped" || e.type === "conversation_deleted") {
       this.stopTokens.delete(e.convId);
-    } else if (e.type === "conversations_list" && !e.sidebarPartial) {
+    } else if (e.type === "sidebar_state_patched") {
+      for (const id of e.removedConversationIds ?? []) this.stopTokens.delete(id);
+      for (const row of e.conversations ?? []) if (!row.streaming) this.stopTokens.delete(row.id);
+    } else if (e.type === "conversation_moved" || (e.type === "conversations_list" && !e.sidebarPartial)) {
       for (const id of this.stopTokens.keys()) {
         if (!e.conversations.some(row => row.id === id && row.streaming)) this.stopTokens.delete(id);
       }

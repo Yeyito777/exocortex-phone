@@ -409,6 +409,46 @@ for (const where of ["menu", "upload"]) {
   }
 }
 
+for (const change of ["patched idle", "removed", "moved", "restored", "unwound", "unrelated", "still busy"]) {
+  test(`a summary-only Stop observes sidebar changes (${change})`, async () => {
+    const { app, daemon } = await phone();
+    const busy = summary("c1", { streaming: true });
+    const idle = summary("c1");
+    app.handleEvent({ type: "conversation_updated", summary: busy });
+    const stop = app.turns.stopFromMenu("c1");
+    const update: Event = change === "removed" ? { type: "sidebar_state_patched", removedConversationIds: ["c1"] }
+      : change === "moved" ? { type: "conversation_moved", conversations: [summary("c2")] }
+      : change === "restored" ? { type: "conversation_restored", summary: idle }
+      : change === "unwound" ? { type: "conversation_unwound", convId: "c1", status: "applied", operationId: "op",
+        userMessageIndex: 0, historyTotalEntries: 0, contextTokens: 0, summary: idle }
+      : { type: "sidebar_state_patched", conversations: [change === "unrelated" ? summary("c2") : change === "still busy" ? busy : idle] };
+    daemon.on("abort", (cmd, d) => d.reply(cmd, { type: "ack" }));
+    daemon.push(update, { type: "sidebar_state_patched", conversations: [{ ...busy, title: "Later" }] });
+    await until(() => app.sidebar.conversations.peek().get("c1")?.title === "Later");
+    await stop();
+    const same = change === "unrelated" || change === "still busy";
+    expect(daemon.types().filter(t => t === "abort")).toHaveLength(same ? 1 : 0);
+    if (!same) {
+      await app.turns.stopFromMenu("c1")();
+      expect(daemon.types().filter(t => t === "abort")).toHaveLength(1);
+    }
+  });
+}
+
+test("only a patched idle or removed chat ends a detached working row", async () => {
+  const { app } = await phone();
+  const old = app.transcripts.get("c1");
+  const other = app.transcripts.get("c2");
+  for (const store of [old, other]) {
+    store.dispatch({ type: "streaming_started", convId: store.convId, startedAt: 42, model: "m", provider: "anthropic" });
+  }
+  app.handleEvent({ type: "sidebar_state_patched", conversations: [summary("c1")] });
+  expect(app.isStreaming("c1")).toBe(false);
+  expect(app.isStreaming("c2")).toBe(true);
+  app.handleEvent({ type: "sidebar_state_patched", removedConversationIds: ["c2"] });
+  expect(app.isStreaming("c2")).toBe(false);
+});
+
 test("a legacy Stop menu cannot target a later turn reusing the previous clock", async () => {
   const { app, daemon } = await phone();
   app.openConversation("c1");

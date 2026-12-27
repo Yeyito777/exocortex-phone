@@ -741,9 +741,7 @@ export class App {
       case "conversation_updated": {
         this.reconcileCreations(e.summary);
         // Only an open chat is guaranteed the end of its stream.
-        if (!e.summary.streaming && this.ui.openConvId.peek() !== e.summary.id) {
-          this.transcripts.peek(e.summary.id)?.dispatch({ type: "detached_turn_ended" });
-        }
+        if (!e.summary.streaming) this.endDetachedTurn(e.summary.id);
         if (updates) updates.set(e.summary.id, e.summary);
         else this.sidebar.apply(e);
         break;
@@ -786,6 +784,11 @@ export class App {
           if (e.type === "conversations_list") this.reconcileCreations();
           if (e.type === "conversations_list" || e.type === "conversation_moved") {
             this.transcripts.reconcileDetached(this.ui.openConvId.peek(), this.sidebar.authConversations.peek());
+          } else if (e.type === "sidebar_state_patched") {
+            for (const id of e.removedConversationIds ?? []) this.endDetachedTurn(id);
+            for (const row of e.conversations ?? []) if (!row.streaming) this.endDetachedTurn(row.id);
+          } else if (e.type === "conversation_restored" && !e.summary.streaming) {
+            this.endDetachedTurn(e.summary.id);
           }
           this.sidebarActions.reconcileSelection(e);
           if (e.type === "conversation_unwound") {
@@ -824,6 +827,10 @@ export class App {
           if (store?.current.needsReload && !store.loading.peek() && convId === this.ui.openConvId.peek()) this.requestLoad(convId);
         }
     }
+  }
+
+  private endDetachedTurn(id: string): void {
+    if (this.ui.openConvId.peek() !== id) this.transcripts.peek(id)?.dispatch({ type: "detached_turn_ended" });
   }
 
   private afterLoaded(convId: string, e: ConversationLoadedEvent): void {
