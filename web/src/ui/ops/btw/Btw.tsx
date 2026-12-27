@@ -5,6 +5,7 @@
  * Dismissing the sheet keeps the aside (the header chip reopens it); "End
  * aside" sends btw_close.
  */
+import { useSignal } from "@preact/signals";
 import { useLayoutEffect, useRef, useState } from "preact/hooks";
 import type { ToolResultBlock } from "../../../daemon/types";
 import type { App } from "../../../state/app";
@@ -48,7 +49,8 @@ function BtwView({ convId, close }: { convId: string; close(): void }) {
   const app = useApp();
   const panel = app.ops.btw.panel(convId).value;
   const draft = app.ops.btw.draft(convId);
-  const text = draft.value;
+  const marked = useSignal<string | null>(null);
+  const text = marked.value ?? draft.value;
   const [error, setError] = useState<string | null>(null);
   const scroller = useRef<HTMLDivElement>(null);
   const stick = useRef(true);
@@ -61,7 +63,20 @@ function BtwView({ convId, close }: { convId: string; close(): void }) {
     if (el && stick.current) el.scrollTop = el.scrollHeight;
   });
 
+  const edit = (el: HTMLTextAreaElement, commit = false) => {
+    // The store prepends refused questions immediately. Leave the keyboard
+    // in charge of its marked range until commit, keeping both texts in
+    // the private draft even if he dismisses the sheet in the meantime.
+    const before = marked.peek();
+    const saved = draft.peek();
+    const prefix = before !== null && saved.endsWith(before) ? saved.slice(0, saved.length - before.length) : "";
+    if (commit && prefix) el.setRangeText(prefix, 0, 0, "preserve");
+    if (before !== null) marked.value = commit ? null : el.value;
+    draft.value = commit ? el.value : prefix + el.value;
+    if (error) setError(null);
+  };
   const ask = () => {
+    if (marked.peek() !== null || draft.peek() !== text) return;
     const q = text.trim();
     if (!q || busy || !connected) return;
     const err = app.ops.btw.ask(convId, q);
@@ -99,15 +114,17 @@ function BtwView({ convId, close }: { convId: string; close(): void }) {
             placeholder={panel ? "Follow up…" : "Ask aside…"}
             value={text}
             enterkeyhint="send"
-            onInput={(e) => { draft.value = e.currentTarget.value; if (error) setError(null); }}
+            onCompositionStart={e => { marked.value = e.currentTarget.value; }}
+            onCompositionEnd={e => edit(e.currentTarget, true)}
+            onInput={e => edit(e.currentTarget)}
             onKeyDown={(e) => {
               if (e.key !== "Enter" || e.shiftKey || e.isComposing || e.keyCode === 229) return;
               e.preventDefault();
-              ask();
+              if (!e.repeat) ask();
             }}
             aria-label="Ask aside"
           />
-          <button type="submit" class="btw-send" disabled={!text.trim() || busy || !connected} aria-label="Ask"><IconArrowUp /></button>
+          <button type="submit" class="btw-send" disabled={marked.value !== null || !text.trim() || busy || !connected} aria-label="Ask"><IconArrowUp /></button>
         </form>
       </div>
     </div>

@@ -220,7 +220,7 @@ try {
   await ask.fill("newer");
   await page.locator(".overlay-backdrop").tap({ position: { x: 20, y: 20 } });
   await ask.waitFor({ state: "detached" });
-  await page.evaluate(() => {
+  const refuseAside = () => page.evaluate(() => {
     const app = (window as any).__exoApp as App;
     const cmd = app.ops.btw.replay.values().find(c => c.type === "btw_followup");
     if (!cmd) throw new Error("Expected a pending follow-up");
@@ -229,11 +229,36 @@ try {
     app.handleEvent({ type: "btw_snapshot", convId, btw: { sessionId, query: "Existing", provider: "anthropic", model: "m", startedAt: 1, endedAt: 2, phase: "complete", status: "Complete", text: "answer" } });
     app.handleEvent({ type: "error", convId, reqId, message: "Changed." });
   });
+  await refuseAside();
   await chip.tap();
   assert.equal(await ask.inputValue(), "first\nnewer");
   await ask.press("End");
   await ask.press("!");
   assert.equal(await ask.inputValue(), "first\nnewer!");
+  // While composing a second question, its marked range still belongs to
+  // the keyboard. An earlier refusal must wait to prepend the first one.
+  await ask.fill("again");
+  await ask.press("Enter");
+  await page.locator(".btw-query", { hasText: "again" }).waitFor();
+  await ask.fill("Next ");
+  await ask.evaluate((el: HTMLTextAreaElement) => {
+    el.dispatchEvent(new CompositionEvent("compositionstart", { bubbles: true }));
+    el.setRangeText("あ", el.value.length, el.value.length, "end");
+    el.dispatchEvent(new InputEvent("input", { bubbles: true, isComposing: true }));
+  });
+  await refuseAside();
+  const sendAside = page.getByRole("button", { name: "Ask", exact: true });
+  assert.equal(await ask.inputValue(), "Next あ");
+  assert.ok(await sendAside.isDisabled());
+  await ask.evaluate((el: HTMLTextAreaElement) => {
+    el.setRangeText("雨", el.value.length - 1, el.value.length, "end");
+    el.dispatchEvent(new InputEvent("input", { bubbles: true, isComposing: true }));
+    el.dispatchEvent(new CompositionEvent("compositionend", { bubbles: true, data: "雨" }));
+  });
+  assert.equal(await ask.inputValue(), "again\nNext 雨");
+  assert.ok(await sendAside.isEnabled());
+  await ask.evaluate(el => el.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true, repeat: true })));
+  assert.equal(await ask.inputValue(), "again\nNext 雨");
   await ask.fill("");
   await endAside.tap();
   await endConfirm.tap();
@@ -242,7 +267,7 @@ try {
     const bridge = (window as any).__exoApp.bridge as FakeBridge;
     return bridge.calls.filter(c => c.method === "channel.write").map(c => JSON.parse((c.params as { data: string }).data))
       .filter(c => c.type === "btw_followup" || c.type === "btw_query").length;
-  }), 1);
+  }), 2);
   console.log("A refused aside returns next to newer typing without resending it.");
 
   // A static action sheet can outlive both the foreground tool and the
