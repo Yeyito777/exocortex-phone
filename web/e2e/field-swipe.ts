@@ -474,6 +474,37 @@ try {
   await release("finish");
   assert.deepEqual(await navigation(), ["sidebar", false, false]);
   console.log("PASS paused, reversed and completed back swipes");
+
+  // A deep link can arrive while a finger is still touching the sidebar.
+  // The scroll is deferred until release, including a system cancellation.
+  for (const kind of ["touchcancel", "touchend"] as const) {
+    await page.evaluate(() => {
+      const app = (window as any).__exoApp as App;
+      const row = document.querySelector(".page-sidebar")!;
+      const touch = new Touch({ identifier: 3, target: row, clientX: 90, clientY: 100 });
+      row.dispatchEvent(new TouchEvent("touchstart", { bubbles: true, touches: [touch] }));
+      (app.bridge as FakeBridge).emit({ type: "url.open", url: "exocortex://conversation/c1" });
+    });
+    await page.waitForFunction(() => document.querySelector(".page-chat")?.getAttribute("aria-hidden") === "false");
+    await page.evaluate(kind => {
+      const row = document.querySelector(".page-sidebar")!;
+      const touch = new Touch({ identifier: 3, target: row, clientX: 90, clientY: 100 });
+      row.dispatchEvent(new TouchEvent(kind, { bubbles: true, changedTouches: [touch] }));
+    }, kind);
+    await frames();
+    const selected = await page.evaluate(() => {
+      const ui = ((window as any).__exoApp as App).ui;
+      const pager = document.querySelector(".pager")!;
+      return [ui.openConvId.peek(), ui.page.peek(), pager.scrollLeft / pager.clientWidth];
+    });
+    assert.deepEqual(selected, ["c1", "chat", 2], "show the linked chat after " + kind);
+    await page.evaluate(() => ((window as any).__exoApp as App).setPage("sidebar"));
+    await page.waitForFunction(() => {
+      const pager = document.querySelector(".pager")!;
+      return pager.scrollLeft === pager.clientWidth && !((window as any).__exoApp as App).ui.paging.peek();
+    });
+  }
+  console.log("PASS deep link during a held sidebar touch");
   assert.deepEqual(errors, []);
 } finally {
   await browser.close();

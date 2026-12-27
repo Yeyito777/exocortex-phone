@@ -29,6 +29,7 @@ export function Pager({ children }: { children: [ComponentChildren, ComponentChi
   const programmatic = useRef<number | null>(null);
   const settleTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
   const dragging = useRef(false);
+  const deferredPage = useRef(false);
   const page = app.ui.page.value;
 
   // Keep all snap targets in the initial layout, but paint the restored page
@@ -45,12 +46,10 @@ export function Pager({ children }: { children: [ComponentChildren, ComponentChi
     if (el) el.scrollLeft = indexOf(app.ui.page.peek()) * el.clientWidth;
   }, []);
 
-  // Claim programmatic navigation during layout. A scroll timer from the
-  // previous page can fire before a passive effect, undoing the tap.
-  useLayoutEffect(() => {
+  const scrollToPage = (destination: Page) => {
     const el = ref.current;
-    if (!el || dragging.current) return;
-    const target = indexOf(page) * el.clientWidth;
+    if (!el) return;
+    const target = indexOf(destination) * el.clientWidth;
     if (Math.abs(el.scrollLeft - target) < 2) {
       // A second tap can reverse a smooth scroll before its first frame.
       // The old animation would otherwise finish on the wrong page.
@@ -65,12 +64,19 @@ export function Pager({ children }: { children: [ComponentChildren, ComponentChi
     // WebKit keeps a focused field in view and cancels the scroll: a field on the page being
     // left gives up focus (and the keyboard), like it does when swiping away.
     const focused = document.activeElement;
-    if (focused instanceof HTMLElement && focused.matches("textarea, input") && !focused.closest(`.page-${page}`)) {
+    if (focused instanceof HTMLElement && focused.matches("textarea, input") && !focused.closest(`.page-${destination}`)) {
       focused.blur();
       app.bridge.send("keyboard.dismiss");
     }
     const reduce = matchMedia("(prefers-reduced-motion: reduce)").matches;
     el.scrollTo({ left: target, behavior: reduce ? "auto" : "smooth" });
+  };
+
+  // Claim programmatic navigation during layout. A scroll timer from the
+  // previous page can fire before a passive effect, undoing the tap.
+  useLayoutEffect(() => {
+    deferredPage.current = dragging.current;
+    if (!dragging.current) scrollToPage(page);
   }, [page]);
 
   // Keep the page on resize/orientation change.
@@ -147,8 +153,15 @@ export function Pager({ children }: { children: [ComponentChildren, ComponentChi
   const onTouchEnd = () => {
     dragging.current = false;
     touch.current = null;
-    // iOS leaves a fast swipe at the end of the room instead of snapping it back.
-    if (ref.current) leaveReplyRoom(ref.current);
+    if (deferredPage.current) {
+      // A deep link or notification selected a page during this touch.
+      // There may be no native scroll event at all after release.
+      deferredPage.current = false;
+      scrollToPage(app.ui.page.peek());
+    } else if (ref.current) {
+      // iOS leaves a fast swipe at the end of the room instead of snapping it back.
+      leaveReplyRoom(ref.current);
+    }
     if (app.ui.paging.peek()) {
       if (settleTimer.current) clearTimeout(settleTimer.current);
       settleTimer.current = setTimeout(settle, 110);
