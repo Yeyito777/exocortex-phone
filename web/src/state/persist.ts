@@ -7,7 +7,8 @@
  *   ui                    UiSnapshot (page, open chat, scroll anchors, expanded folders)
  *   drafts/<id>           Draft (per conversation; `draft.<folderId|root>` for unsent new chats)
  *   draftcfg/<id>         DraftConfig: sparse model/effort/speed overrides of a draft (same ids; schemaVersion 2)
- *   chat/failedSends      Refused sends and unconfirmed delivery receipts, without images (F8)
+ *   chat/failedSends      Refused sends and unconfirmed delivery receipts, without image bytes (F8)
+ *   chat/failedImages/<id> Photos belonging to one such bubble, read after first paint
  *   cache/sidebar         { savedAt, conversations, folders }
  *   cache/conv/<convId>   CachedTranscript (recently opened, bounded)
  *   cache/daemon          { tools, styles, providers, defaults }
@@ -33,7 +34,9 @@ type ReadTiming = (t: { storageMs: number; parseMs: number; kb: Record<string, n
 type Producer = () => string | null;
 /** A refusal bubble may be the only copy of the text after he types again. */
 export const FAILED_SENDS_KEY = "chat/failedSends";
-const isDraft = (key: string) => key === FAILED_SENDS_KEY || /^(drafts|attachments|draftcfg|voice)\//.test(key);
+export const FAILED_IMAGES_PREFIX = "chat/failedImages/";
+const isDraft = (key: string) => key === FAILED_SENDS_KEY || key.startsWith(FAILED_IMAGES_PREFIX)
+  || /^(drafts|attachments|draftcfg|voice)\//.test(key);
 
 export class Persist {
   private timers = new Map<string, ReturnType<typeof setTimeout>>();

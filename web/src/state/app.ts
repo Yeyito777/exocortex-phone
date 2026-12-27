@@ -23,7 +23,7 @@ import { AttachmentStore, ATTACH_ERRORS, MAX_ATTACHMENTS, MAX_MESSAGE_BYTES, res
 import { DaemonInfoStore, type DaemonInfoSnapshot } from "./daemon-info";
 import { DraftStore, newDraftId, type DraftLoadState, type RestoredPrompt } from "./drafts";
 import { ImageStore } from "./images";
-import { FAILED_SENDS_KEY, Persist } from "./persist";
+import { FAILED_IMAGES_PREFIX, FAILED_SENDS_KEY, keySegment, Persist } from "./persist";
 import { ScratchpadStore } from "./scratchpad";
 import { QueueOps } from "./queue-ops";
 import { hasReceipt, messageKey, someReceipt } from "./receipts";
@@ -63,6 +63,8 @@ export interface FailedSend {
   at: number;
   text: string;
   images?: ImageAttachment[];
+  /** Local photo record. Older bubbles only saved their caption. */
+  photoId?: string;
   reason: string;
   /** The text went back into the (empty) composer. */
   restored: boolean;
@@ -71,6 +73,12 @@ export interface FailedSend {
   restoredFiles?: string[];
   /** The chat message it replied to. */
   replyTo?: MessageQuote;
+}
+
+type SavedPhotos = Pick<FailedSend, "convId" | "id" | "at"> & { images: ImageAttachment[] };
+
+function photoKey(id: string): string {
+  return FAILED_IMAGES_PREFIX + keySegment(id);
 }
 
 function uncertainDelivery(err: unknown): boolean {
@@ -184,6 +192,7 @@ export class App {
     loadState: signal<DraftLoadState>("loading"),
     load: () => this.loadFailedSends(),
   };
+  private readonly readingFailedPhotos = signal(true);
   private readonly deferredClears = new Set<string>();
   private deferredFailures = false;
   /** The reconnect page can beat the protected draft read at startup. */
@@ -332,10 +341,12 @@ export class App {
    * successful store could bring back a draft the user already cleared. */
   get draftStorageState() {
     const states = [this.drafts.loadState.value, this.attachments.loadState.value, this.generation.loadState.value, this.failedStorage.loadState.value];
+    if (this.failedSends.value.some(f => f.photoId && !f.images?.length)) states.push(this.readingFailedPhotos.value ? "loading" : "failed");
     return states.includes("loading") ? "loading" : states.includes("failed") ? "failed" : "ok";
   }
 
   async loadDraftStorage(): Promise<void> {
+    this.readingFailedPhotos.value = true;
     await Promise.all([this.drafts, this.attachments, this.generation, this.failedStorage].map(async (store) => {
       if (store.loadState.peek() === "ok") return;
       await store.load();
@@ -344,6 +355,7 @@ export class App {
     this.reconcileFailedSends();
     this.reconcileMessages();
     if (this.sidebar.loaded.peek() && !this.sidebar.fromCache.peek()) this.reconcileCreations();
+    await this.loadFailedPhotos();
     if (this.draftStorageState === "failed") this.ui.toast("Saved drafts could not be read. Retry in Settings when this iPhone is unlocked.", "warning", 6000);
   }
 
@@ -1439,7 +1451,14 @@ export class App {
       if (f.replyTo) this.restoreReply(f.convId, f.replyTo);
     }
     const { images, ...rest } = f;
-    this.failedSends.value = [...this.failedSends.peek(), { ...rest, ...(images?.length ? { images } : {}), restored }];
+    const failed: FailedSend = { ...rest, restored };
+    if (images?.length) {
+      // Legacy send ids are clock-based, so give each photo record its own key.
+      failed.photoId = uuid();
+      failed.images = images;
+      void this.persist.setJSON(photoKey(failed.photoId), { convId: f.convId, id: f.id, at: f.at, images } satisfies SavedPhotos);
+    }
+    this.failedSends.value = [...this.failedSends.peek(), failed];
     this.saveFailedSends();
     this.notifyHaptic("error");
   }
@@ -1462,6 +1481,7 @@ export class App {
         for (const id of f.restoredFiles ?? []) this.attachments.remove(f.convId, id);
         if (f.replyTo && this.chatReplies.peek().get(f.convId) === f.replyTo) this.clearReply(f.convId);
       }
+      this.removeFailedPhotos(f);
       return false;
     });
     if (keep.length !== failures.length) {
@@ -1486,7 +1506,12 @@ export class App {
   private mergeFailedSends(rows: FailedSend[]): void {
     if (this.failedStorage.loadState.peek() === "ok") return;
     const saved = rows.filter(f => typeof f?.at === "number");
-    const kept = saved.filter(f => !this.deferredClears.has(f.convId));
+    for (const f of saved) if (typeof f.photoId !== "string") delete f.photoId;
+    const kept = saved.filter(f => {
+      if (!this.deferredClears.has(f.convId)) return true;
+      this.removeFailedPhotos(f);
+      return false;
+    });
     if (kept.length) this.failedSends.value = [...kept, ...this.failedSends.peek()];
     this.failedStorage.loadState.value = "ok";
     this.deferredClears.clear();
@@ -1497,11 +1522,36 @@ export class App {
   private clearFailedSends(convId: string): void {
     if (this.failedStorage.loadState.peek() !== "ok") this.deferredClears.add(convId);
     if (!this.failedSends.peek().some((f) => f.convId === convId)) return;
-    this.failedSends.value = this.failedSends.peek().filter((f) => f.convId !== convId);
+    this.failedSends.value = this.failedSends.peek().filter(f => {
+      if (f.convId !== convId) return true;
+      this.removeFailedPhotos(f);
+      return false;
+    });
     this.saveFailedSends();
   }
 
-  /** Saved without their images (a reload shows the text and the mark). */
+  private removeFailedPhotos(f: FailedSend): void {
+    if (f.photoId) void this.persist.remove(photoKey(f.photoId));
+  }
+
+  /** Refill the bubbles after the protected drafts load, one message at a
+   * time. A receipt or the next send can retire a bubble during the read.
+   * Never attach these photos to the composer or put them in the outbox. */
+  private async loadFailedPhotos(): Promise<void> {
+    for (const f of this.failedSends.peek()) {
+      if (!f.photoId || f.images?.length || !this.failedSends.peek().includes(f)) continue;
+      const saved = await this.persist.getJSON<SavedPhotos>(photoKey(f.photoId));
+      if (!saved || saved.convId !== f.convId || saved.id !== f.id || saved.at !== f.at
+        || !Array.isArray(saved.images) || !saved.images.length || !this.failedSends.peek().includes(f)
+        || !saved.images.every(img => typeof img?.base64 === "string" && img.base64 && typeof img.mediaType === "string")) continue;
+      // Keep the object referenced by any early receipt.
+      f.images = saved.images;
+      this.failedSends.value = [...this.failedSends.peek()];
+    }
+    this.readingFailedPhotos.value = false;
+  }
+
+  /** Keep the first-paint index small, even for a photo-only send. */
   private saveFailedSends(): void {
     if (this.failedStorage.loadState.peek() !== "ok") {
       this.deferredFailures = true;

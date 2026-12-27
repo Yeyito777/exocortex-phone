@@ -45,6 +45,14 @@ try {
         storage.set("cache/sidebar", JSON.stringify(sidebar));
         storage.set("cache/conv/c1", JSON.stringify({ v: 1, savedAt: Date.now(), state }));
         const good = document.createElement("canvas").toDataURL().split(",")[1];
+        const failed = { convId: "c1", id: "unsent", at: Date.now(), text: "", photoId: "camera", reason: "declined", restored: false };
+        storage.set("chat/failedSends", JSON.stringify([failed]));
+        storage.set("drafts/c1", JSON.stringify({ text: "new caption", updatedAt: Date.now() }));
+        const photo = { mediaType: "image/png", base64: good, sizeBytes: good!.length };
+        const key = "chat/failedImages/camera";
+        storage.set(key, JSON.stringify({ ...failed, images: [photo] }));
+        const photosReady = new Promise<void>(resolve => { (window as any).releasePhotos = resolve; });
+        bridge.handlers["storage.get"] = async p => { if (p.key === key) await photosReady; };
         let fullSize = 0;
         const request = app.client.request.bind(app.client);
         Object.defineProperty(app.client, "request", { value: (cmd: Parameters<typeof request>[0], options?: Parameters<typeof request>[1]) => {
@@ -63,6 +71,18 @@ try {
   const discard = page.getByRole("button", { name: "Discard unsent draft", exact: true });
   const confirm = page.getByRole("button", { name: "Discard draft", exact: true });
   const closed = () => page.locator(".action-list").first().waitFor({ state: "detached" });
+  // First paint precedes the camera shot. Opening the failed bubble
+  // should use its local bytes and leave the newer draft untouched.
+  await page.locator(".failed-send").waitFor();
+  await page.evaluate(() => (window as any).releasePhotos());
+  await page.locator(".failed-send .thumb").tap();
+  await page.locator(".zoom-img").waitFor();
+  await page.locator(".viewer-close").tap();
+  await page.locator(".zoom-img").waitFor({ state: "detached" });
+  assert.equal(await editor.inputValue(), "new caption");
+  assert.equal(await page.locator(".att-remove").count(), 0);
+  console.log("The failed photo reopened after launch without changing the newer draft.");
+
   await editor.fill("caption");
   await page.evaluate(() => {
     const app = (window as any).__exoApp as App;
@@ -109,7 +129,7 @@ try {
   assert.equal(await page.locator(".att-remove").count(), 0);
   console.log("Draft discard respects active imports and changes during confirmation.");
 
-  await page.locator(".thumb").click();
+  await page.locator(".row-user:not(.failed-send) .thumb").click();
   await page.getByRole("button", { name: "Retry", exact: true }).click();
   await page.waitForFunction(() => document.documentElement.dataset.requests === "2" ||
     document.querySelector(".viewer-status-title")?.textContent === "Image unavailable");
