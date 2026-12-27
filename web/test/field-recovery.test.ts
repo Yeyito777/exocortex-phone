@@ -745,6 +745,44 @@ for (const replace of [true, false]) {
   });
 }
 
+for (const change of ["sign-in", "reconnect"] as const) {
+  test(`a pending initial hold keeps its place across ${change} and newer taps`, async () => {
+    const { app, daemon, bridge } = await phone();
+    if (change === "sign-in") app.daemon.authByProvider.value = { anthropic: false };
+    else {
+      bridge.dropSSH();
+      await until(() => app.client.status.peek() === "offline");
+    }
+    const gate = Promise.withResolvers<void>();
+    let saving = false;
+    bridge.handlers["storage.set"] = async ({ key, value }) => {
+      if (!saving && key.startsWith("chat/heldSends/") && JSON.parse(value).text === "first") {
+        saving = true;
+        await gate.promise;
+      }
+    };
+    for (const method of ["send_message", "queue_message"]) daemon.on(method, (cmd, d) => d.reply(cmd, { type: "ack" }));
+    const first = app.submit("first");
+    await until(() => saving);
+    if (change === "sign-in") app.daemon.authByProvider.value = { anthropic: true };
+    else {
+      bridge.setSSH({ state: "connected" });
+      await until(() => app.client.status.peek() === "ready");
+    }
+    const second = app.submit("second");
+    const third = app.submit("third");
+    try {
+      await app.client.probe();
+      expect(transmissions(daemon)).toHaveLength(0);
+    } finally {
+      gate.resolve();
+    }
+    expect(await Promise.all([first, second, third])).toEqual([true, true, true]);
+    await until(() => transmissions(daemon).length === 3);
+    expect(transmissions(daemon).map(c => c.text)).toEqual(["first", "second", "third"]);
+  });
+}
+
 async function unsavedHold() {
   const p = await phone();
   p.app.daemon.authByProvider.value = { anthropic: false };

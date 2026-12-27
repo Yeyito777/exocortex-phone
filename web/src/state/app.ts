@@ -221,6 +221,8 @@ export class App {
   /** Chat sends made while the link is down: held as `sending…` bubbles, sent once it's back (F9). */
   readonly chatRecovery = new ChatRecovery(this);
   private readonly waitingSends = signal<readonly HeldSend[]>([]);
+  /** A connection or sign-in can return while the first copy is being saved. */
+  private readonly savingHolds = new Set<HeldSend>();
   readonly heldSends = computed(() => {
     const scope = this.chatRecovery.scope();
     return this.waitingSends.value.filter(send => send.scope === scope);
@@ -1194,7 +1196,8 @@ export class App {
       // Join this chat's backlog so a new tap cannot overtake unsent messages.
       if (!origin.protectedChat) {
         const scope = this.chatRecovery.scope();
-        if (!scope || this.heldSends.peek().some((h) => h.convId === convId)) {
+        if (!scope || this.heldSends.peek().some(h => h.convId === convId)
+          || [...this.savingHolds].some(h => h.scope === scope && h.convId === convId)) {
           return this.holdSend(convId, body, images, origin, "link", reply);
         }
         this.clearFailedSends(convId);
@@ -1619,9 +1622,14 @@ export class App {
     this.clearFailedSends(convId);
     const held: HeldSend = { id, scope, order: this.chatRecovery.nextOrder(), convId, at: Date.now(),
       text, ...(images?.length ? { images } : {}), origin, waitingFor, ...(reply ? { replyTo: reply } : {}) };
-    if (!await this.chatRecovery.protect(held)) return this.chatNotSaved(held);
-    this.chatRecovery.release(id);
-    this.waitingSends.value = [...this.waitingSends.peek(), held];
+    this.savingHolds.add(held);
+    try {
+      if (!await this.chatRecovery.protect(held)) return this.chatNotSaved(held);
+      this.chatRecovery.release(id);
+      this.waitingSends.value = [...this.waitingSends.peek(), held];
+    } finally {
+      this.savingHolds.delete(held);
+    }
     this.haptic("light");
     // Retried when the link, a sign-in or a conversation's model changes.
     this.heldWatch ??= effect(() => {
