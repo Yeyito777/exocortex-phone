@@ -69,6 +69,73 @@ try {
   await page.locator(".find-input").waitFor({ state: "detached" });
   assert.deepEqual(errors, []);
   console.log("Offline notification opened B and dismissed A's mixed older/live results.");
+
+  // A save can sit behind another write. Do not let a second edit appear
+  // to take effect while the first one is still awaiting its reply.
+  await page.evaluate(() => {
+    const w = window as any;
+    const app = w.__exoApp as App;
+    app.sidebar.queue.value = [{
+      id: "q", convId: "b", createdAt: Date.now(), text: "first", timing: "message-end", source: "daemon",
+      images: [{ mediaType: "image/png", sizeBytes: 68, base64: "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=" }],
+    }];
+    app.queueOps.update = () => new Promise<void>((_, reject) => { w.rejectSave = () => reject(Error("offline")); });
+  });
+  await page.getByLabel("Queued message actions").tap();
+  await page.locator(".action-item", { hasText: /^Edit…/ }).tap();
+  const queued = page.getByLabel("Queued message text");
+  await queued.fill("edited");
+  await page.locator(".sheet-form .btn.primary").tap();
+  await page.locator(".sheet-form .spinner").waitFor();
+  const blocked = async () => ({
+    editor: !await queued.isEditable(),
+    delivery: await page.locator('.sheet-form [role="radio"]:enabled').count() === 0,
+    remove: await page.getByLabel("Remove image 1").isDisabled(),
+  });
+  const during = await blocked();
+  await page.evaluate(() => (window as any).rejectSave());
+  await page.locator(".sheet-form .sheet-error").waitFor();
+  const after = await blocked();
+  assert.equal(await queued.inputValue(), "edited");
+  await page.locator(".sheet-form .btn.secondary").tap();
+
+  // A command can fail while the Edit… menu is open, restoring its text.
+  await page.evaluate(() => {
+    const store = ((window as any).__exoApp as App).transcripts.get("b");
+    store.state.value = {
+      ...store.current,
+      messages: [{ kind: "instructions", key: "instructions", text: "Brief" }, ...store.current.messages],
+    };
+  });
+  await page.getByLabel("Conversation menu").tap();
+  await page.locator(".action-item", { hasText: /^Edit…/ }).tap();
+  const instructions = page.locator(".action-item", { hasText: "System instructions" });
+  await instructions.waitFor();
+  await page.evaluate(() => ((window as any).__exoApp as App).failSend("b", "recovered", "offline"));
+  await instructions.tap();
+  await instructions.waitFor({ state: "detached" });
+  const draft = await page.evaluate(() => ((window as any).__exoApp as App).drafts.get("b"));
+  await page.evaluate(() => ((window as any).__exoApp as App).drafts.clear("b"));
+  await page.getByLabel("Conversation menu").tap();
+  await page.locator(".action-item", { hasText: /^Edit…/ }).tap();
+  await instructions.waitFor();
+  await page.evaluate(() => {
+    const store = ((window as any).__exoApp as App).transcripts.get("b");
+    store.state.value = {
+      ...store.current,
+      messages: store.current.messages.map(m => m.kind === "instructions" ? { ...m, text: "Current" } : m),
+    };
+  });
+  await instructions.tap();
+  await instructions.waitFor({ state: "detached" });
+  const current = await page.evaluate(() => ((window as any).__exoApp as App).drafts.get("b"));
+  assert.deepEqual({ during, after, draft, current }, {
+    during: { editor: true, delivery: true, remove: true },
+    after: { editor: false, delivery: false, remove: false },
+    draft: "recovered", current: "/instructions Current",
+  });
+  assert.deepEqual(errors, []);
+  console.log("Queue controls lock through Save and stale instructions preserve a recovered draft.");
 } finally {
   await browser.close();
 }

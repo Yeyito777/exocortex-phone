@@ -123,10 +123,17 @@ export function openEditPicker(app: App, convId: string): void {
   const instructions = store?.current.messages.find((m) => m.kind === "instructions");
   if (instructions && instructions.kind === "instructions" && findCommand("/instructions x")) {
     const draftEmpty = !app.drafts.get(convId).trim();
+    const occupied = "Clear the draft first to edit the instructions";
     actions.push({
-      label: "System instructions", detail: draftEmpty ? snippet(instructions.text) : "Clear the draft first to edit the instructions", icon: <IconPencil />,
+      label: "System instructions", detail: draftEmpty ? snippet(instructions.text) : occupied, icon: <IconPencil />,
       disabled: !draftEmpty,
-      run: () => app.drafts.set(convId, `/instructions ${instructions.text}`),
+      run: () => {
+        // Both the draft and the instructions can change under the menu.
+        if (app.drafts.get(convId).trim()) return app.ui.toast(occupied, "warning");
+        const current = app.transcripts.peek(convId)?.current.messages.find(m => m.kind === "instructions");
+        if (!current) return app.ui.toast("No system instructions set for this conversation.");
+        app.drafts.set(convId, `/instructions ${current.text}`);
+      },
     });
   }
   if (!actions.length) {

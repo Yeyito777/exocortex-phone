@@ -67,11 +67,11 @@ function QueueEditor({ queueId, chat, onDone, setBusy }: { queueId: string; chat
       {changed && !gone && !busy && !error && <div class="sheet-note warning-text">{QUEUE_CHANGED}</div>}
       {!chat && q.command && <div class="sheet-note">Runs {q.command.name} when ready; edit its arguments.</div>}
       {imagesIncomplete && <div class="sheet-note">One or more images are unavailable.</div>}
-      <textarea ref={ta} class="sheet-textarea" rows={6} value={text} onInput={(e) => setText((e.target as HTMLTextAreaElement).value)} aria-label={chat ? "Message text" : "Queued message text"} />
+      <textarea ref={ta} class="sheet-textarea" rows={6} value={text} disabled={busy} onInput={(e) => setText((e.target as HTMLTextAreaElement).value)} aria-label={chat ? "Message text" : "Queued message text"} />
       {!chat && !idle && !q.command && (
         <div class="seg fill" role="radiogroup" aria-label="Delivery">
           {options.map((t) => (
-            <button key={t} role="radio" aria-checked={selected === t} class={selected === t ? "on" : ""} onClick={() => { app.haptic("selection"); setTiming(t); }}>
+            <button key={t} role="radio" disabled={busy} aria-checked={selected === t} class={selected === t ? "on" : ""} onClick={() => { app.haptic("selection"); setTiming(t); }}>
               {QUEUE_CHOICES[t].label}
             </button>
           ))}
@@ -82,7 +82,7 @@ function QueueEditor({ queueId, chat, onDone, setBusy }: { queueId: string; chat
           {images.map((img, i) => (
             <div class="sheet-image" key={i}>
               {img.base64 ? <img src={`data:${img.mediaType};base64,${img.base64}`} alt="" /> : <span class="meta">image</span>}
-              <button class="att-remove" aria-label={`Remove image ${i + 1}`} onClick={() => setImages(images.filter((_, j) => j !== i))}><IconClose /></button>
+              <button class="att-remove" disabled={busy} aria-label={`Remove image ${i + 1}`} onClick={() => setImages(images.filter((_, j) => j !== i))}><IconClose /></button>
             </div>
           ))}
         </div>
