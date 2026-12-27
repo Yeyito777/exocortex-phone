@@ -1,0 +1,338 @@
+/** A waiting send may drain only in the page that accepted the tap. */
+import { afterEach, expect, test } from "bun:test";
+import { FakeBridge } from "../src/bridge/fake";
+import { App } from "../src/state/app";
+import type { Event } from "../src/daemon/types";
+import { FakeDaemon, summary } from "./fake-daemon";
+import { until } from "./helpers";
+
+let running: App | null = null;
+afterEach(() => { running?.dispose(); running = null; });
+const quote = { id: "original", author: "agent" as const, excerpt: "Which one?", at: 1 };
+const image = { kind: "image" as const, id: "photo", name: "plot.png", mediaType: "image/png" as const, sizeBytes: 3, base64: "AQID" };
+const file = { kind: "file" as const, id: "doc", name: "note.txt", sizeBytes: 3, truncated: false, text: "abc" };
+const rows = [summary("c1", { ownerChat: true }), summary("c2", { ownerChat: true })];
+
+async function phone(saved?: ReadonlyMap<string, string>, fingerprint = "SHA256:fake", setup?: (bridge: FakeBridge) => void) {
+  const bridge = new FakeBridge();
+  if (saved) for (const [key, value] of saved) bridge.storage.set(key, value);
+  bridge.ssh.hostKeyFingerprint = fingerprint;
+  setup?.(bridge);
+  await bridge.start();
+  const daemon = new FakeDaemon(bridge);
+  daemon.on("ping", (cmd, d) => {
+    d.reply(cmd, { type: "pong", directSendIds: true });
+    d.push({ type: "conversations_list", conversations: rows, folders: [] }, { type: "queue_updated", messages: [] },
+      { type: "tools_available", providers: [], tools: [{ name: "send_user_message" }] } as unknown as Event);
+  });
+  daemon.on("load_conversation", (cmd, d) => {
+    if (cmd.type === "load_conversation") d.reply(cmd, {
+      type: "conversation_loaded", convId: cmd.convId, provider: "anthropic", model: "m", effort: "low", fastMode: false,
+      entries: [], contextTokens: 0, toolOutputsIncluded: false,
+    });
+  });
+  const app = running = new App(bridge);
+  await app.hydrate();
+  app.start();
+  await until(() => app.client.status.peek() === "ready" && app.sidebar.conversations.peek().has("c1") && app.draftStorageState !== "loading");
+  app.openConversation("c1");
+  await until(() => !!app.transcripts.peek("c1")?.current.loaded);
+  app.setView("chat");
+  async function close() {
+    await app.flush("pagehide");
+    const saved = new Map(bridge.storage);
+    app.dispose();
+    running = null;
+    return saved;
+  }
+  return { app, daemon, bridge, close };
+}
+
+const transmissions = (d: FakeDaemon) => d.received.filter(c => c.type === "send_message" || c.type === "queue_message");
+
+async function waiting(why: "link" | "sign-in", multi = false) {
+  const p = await phone();
+  const { app, bridge } = p;
+  if (why === "link") {
+    bridge.dropSSH();
+    await until(() => app.client.status.peek() === "offline");
+  } else app.daemon.authByProvider.value = { anthropic: false };
+  app.drafts.set("c1", "dictated");
+  app.attachments.set("c1", [image, file]);
+  app.chatReplies.value = new Map([["c1", quote]]);
+  await app.flush();
+  expect(await app.submit("dictated")).toBe(true);
+  if (multi) {
+    expect(await app.submit("second")).toBe(true);
+    app.drafts.set("c1", "new typing");
+    app.attachments.set("c1", [{ ...image, id: "later", base64: "BAUG" }]);
+    app.openConversation("c2");
+    app.setView("chat");
+    app.attachments.set("c2", [{ ...image, id: "third", base64: "BwgJ" }]);
+    expect(await app.submit("third")).toBe(true);
+  }
+  expect(app.heldSends.peek()).toHaveLength(multi ? 3 : 1);
+  return p;
+}
+
+for (const why of ["link", "sign-in"] as const) {
+  test(`relaunch while waiting for ${why} keeps all three messages without sending them`, async () => {
+    const first = await waiting(why, true);
+    const saved = await first.close();
+    const { app, daemon, close } = await phone(saved);
+    expect(app.heldSends.peek()).toHaveLength(0);
+    expect(transmissions(daemon)).toEqual([]);
+    const recovered = app.chatRecovery.rows.peek();
+    expect(recovered).toHaveLength(3);
+    expect(recovered[0]).toMatchObject({ convId: "c1", original: "dictated", replyTo: quote, attachments: [image, file] });
+    expect(recovered[1]).toMatchObject({ convId: "c1", text: "second" });
+    expect(recovered[2]).toMatchObject({ convId: "c2", text: "third", images: [{ base64: "BwgJ" }] });
+    expect(app.drafts.get("c1")).toBe("new typing");
+    expect(app.attachments.get("c1")).toMatchObject([{ id: "later", base64: "BAUG" }]);
+    daemon.on("send_message", (cmd, d) => d.reply(cmd, { type: "ack" }));
+    expect(await app.submit("new typing")).toBe(true);
+    expect(transmissions(daemon)).toMatchObject([{ convId: "c1", text: "new typing" }]);
+    const cold = await phone(await close());
+    expect(cold.app.chatRecovery.rows.peek()).toEqual(recovered);
+    expect(transmissions(cold.daemon)).toEqual([]);
+  });
+}
+
+for (const queued of [false, true]) {
+  test(`relaunch during a held ${queued ? "queue" : "direct"} handoff needs its exact receipt`, async () => {
+    const first = await waiting("sign-in", true);
+    first.app.sidebar.upsert(summary("c1", { ownerChat: true, streaming: queued }));
+    first.app.daemon.authByProvider.value = { anthropic: true };
+    await until(() => transmissions(first.daemon).length === 1);
+    const cmd = transmissions(first.daemon)[0]!;
+    expect(cmd.type).toBe(queued ? "queue_message" : "send_message");
+    const stored = await first.close();
+    const { app, daemon, close } = await phone(stored);
+    const kept = () => app.chatRecovery.rows.peek();
+    expect(kept()).toHaveLength(3);
+    expect(kept()[0]?.unconfirmed).toBe(queued ? "queue" : "direct");
+    expect(kept()[1]?.unconfirmed).toBeUndefined();
+    const proof = cmd.type === "queue_message" ? { queueId: cmd.queueId } : { directSendId: cmd.directSendId };
+    const at = cmd.type === "send_message" ? cmd.startedAt! : 10;
+    app.handleEvent({ type: "user_message", convId: "c2", startedAt: at, text: cmd.text, ...proof });
+    app.handleEvent({ type: "user_message", convId: "c1", startedAt: at + 1, text: cmd.text, ...(queued ? { queueId: "peer" } : proof) });
+    expect(kept()).toHaveLength(3);
+    app.handleEvent({ type: "user_message", convId: "c1", startedAt: at, text: cmd.text, ...proof });
+    expect(kept().map(f => f.text)).toEqual(["second", "third"]);
+    expect(app.drafts.get("c1")).toBe("new typing");
+    expect(transmissions(daemon)).toEqual([]);
+    const again = await phone(await close());
+    expect(again.app.chatRecovery.rows.peek().map(f => f.text)).toEqual(["second", "third"]);
+  });
+}
+
+test("a different daemon with the same chat id cannot see, deliver or erase held work", async () => {
+  const { app, daemon, bridge, close } = await waiting("link");
+  bridge.setSSH({ state: "connected", hostKeyFingerprint: "SHA256:other" });
+  await until(() => app.client.status.peek() === "ready");
+  await app.client.probe();
+  expect(transmissions(daemon)).toEqual([]);
+  expect(app.heldSends.peek()).toHaveLength(0);
+  const foreign = await phone(await close(), "SHA256:other");
+  expect(foreign.app.chatRecovery.rows.peek()).toHaveLength(0);
+  const original = await phone(await foreign.close());
+  expect(original.app.chatRecovery.rows.peek()).toMatchObject([{ convId: "c1", replyTo: quote, attachments: [image, file] }]);
+  expect(transmissions(original.daemon)).toEqual([]);
+});
+
+test("successful live drain retires its copy, refusal leaves one ordinary failure", async () => {
+  const { app, daemon, close } = await waiting("sign-in", true);
+  for (const type of ["queue_message", "send_message"]) daemon.on(type, (cmd, d) => {
+    if (cmd.type === "queue_message" || cmd.type === "send_message") {
+      d.reply(cmd, cmd.text === "second" ? { type: "error", message: "refused" } : { type: "ack" });
+    }
+  });
+  app.daemon.authByProvider.value = { anthropic: true };
+  await until(() => transmissions(daemon).length === 3);
+  await app.client.probe();
+  expect(app.failedSends.peek()).toMatchObject([{ text: "second" }]);
+  const cold = await phone(await close());
+  expect(cold.app.chatRecovery.rows.peek()).toEqual([]);
+  expect(cold.app.failedSends.peek()).toMatchObject([{ text: "second" }]);
+  expect(transmissions(cold.daemon)).toEqual([]);
+});
+
+test("return to draft protects the exact text, files and quote before retiring just that copy", async () => {
+  const cold = await phone(await (await waiting("link", true)).close());
+  const { app, daemon, close } = cold;
+  const original = app.chatRecovery.rows.peek()[0]!;
+  await expect(app.chatRecovery.returnToDraft(original)).rejects.toThrow(/draft/i);
+  expect(app.drafts.get("c1")).toBe("new typing");
+  app.drafts.clear("c1");
+  await expect(app.chatRecovery.returnToDraft(original)).rejects.toThrow(/draft/i);
+  expect(app.attachments.get("c1")).toMatchObject([{ id: "later" }]);
+  app.attachments.clear("c1");
+  app.chatReplies.value = new Map([["c1", { ...quote, id: "new" }]]);
+  await expect(app.chatRecovery.returnToDraft(original)).rejects.toThrow(/draft/i);
+  expect(app.chatReplies.peek().get("c1")?.id).toBe("new");
+  app.clearReply("c1");
+  await app.chatRecovery.returnToDraft(original);
+  expect(app.drafts.get("c1")).toBe("dictated");
+  expect(app.attachments.get("c1")).toEqual([image, file]);
+  expect(app.chatReplies.peek().get("c1")).toEqual(quote);
+  expect(app.chatRecovery.rows.peek().map(row => row.text)).toEqual(["second", "third"]);
+  expect(transmissions(daemon)).toEqual([]);
+  const again = await phone(await close());
+  expect(again.app.drafts.get("c1")).toBe("dictated");
+  expect(again.app.attachments.get("c1")).toEqual([image, file]);
+  expect(again.app.chatReplies.peek().get("c1")).toEqual(quote);
+  expect(again.app.chatRecovery.rows.peek().map(row => row.text)).toEqual(["second", "third"]);
+  again.app.clearReply("c1");
+  again.app.chatRecovery.dismiss(again.app.chatRecovery.rows.peek()[0]!);
+  const after = await phone(await again.close());
+  expect(after.app.chatReplies.peek().has("c1")).toBe(false);
+  expect(after.app.chatRecovery.rows.peek().map(row => row.text)).toEqual(["third"]);
+  expect(transmissions(after.daemon)).toEqual([]);
+});
+
+test("a protected storage failure cannot consume a held copy or its attachments", async () => {
+  const { app, daemon, bridge } = await phone(await (await waiting("link")).close());
+  const original = app.chatRecovery.rows.peek()[0]!;
+  bridge.handlers["storage.setMany"] = ({ entries }) => {
+    if ("attachments/c1" in entries) throw Error("locked");
+  };
+  await expect(app.chatRecovery.returnToDraft(original)).rejects.toThrow(/sav/i);
+  expect(app.chatRecovery.rows.peek()).toEqual([original]);
+  expect(app.drafts.get("c1")).toBe("");
+  expect(app.attachments.get("c1")).toEqual([]);
+  expect(app.chatReplies.peek().has("c1")).toBe(false);
+  delete bridge.handlers["storage.setMany"];
+  await app.chatRecovery.returnToDraft(original);
+  expect(app.chatRecovery.rows.peek()).toEqual([]);
+  expect(app.attachments.get("c1")).toEqual([image, file]);
+  expect(transmissions(daemon)).toEqual([]);
+});
+
+test("a refused hold still has its original when the ordinary failure index cannot be saved", async () => {
+  const { app, daemon, bridge, close } = await waiting("sign-in");
+  await app.flush();
+  app.drafts.set("c1", "newer");
+  await app.flush();
+  bridge.handlers["storage.set"] = ({ key }) => { if (key === "chat/failedSends") throw Error("locked"); };
+  bridge.handlers["storage.setMany"] = ({ entries }) => { if ("chat/failedSends" in entries) throw Error("locked"); };
+  daemon.on("send_message", (cmd, d) => d.reply(cmd, { type: "error", message: "refused" }));
+  app.daemon.authByProvider.value = { anthropic: true };
+  await until(() => app.failedSends.peek().length === 1);
+  await app.flush();
+  const next = await phone(await close());
+  expect(next.app.drafts.get("c1")).toBe("newer");
+  expect(next.app.chatRecovery.rows.peek()).toMatchObject([{ convId: "c1", replyTo: quote, attachments: [image, file] }]);
+  expect(transmissions(next.daemon)).toEqual([]);
+});
+
+test("typing or changing replies while recovery is saving keeps the edit and the protected original", async () => {
+  const { app, bridge, close } = await phone(await (await waiting("link")).close());
+  const original = app.chatRecovery.rows.peek()[0]!;
+  let release: (() => void) | undefined;
+  bridge.handlers["storage.setMany"] = async ({ entries }) => {
+    if ("attachments/c1" in entries) await new Promise<void>(done => { release = done; });
+  };
+  const pending = app.chatRecovery.returnToDraft(original);
+  await until(() => release !== undefined);
+  app.drafts.set("c1", "replacement");
+  app.clearReply("c1");
+  app.restoreReply("c1", { ...quote, id: "new" });
+  release!();
+  await expect(pending).rejects.toThrow(/save/i);
+  expect(app.chatRecovery.rows.peek()).toEqual([original]);
+  expect(app.drafts.get("c1")).toBe("replacement");
+  expect(app.chatReplies.peek().get("c1")?.id).toBe("new");
+  delete bridge.handlers["storage.setMany"];
+  const again = await phone(await close());
+  expect(again.app.chatRecovery.rows.peek()).toEqual([original]);
+  expect(again.app.drafts.get("c1")).toBe("replacement");
+  expect(again.app.chatReplies.peek().has("c1")).toBe(false);
+});
+
+test("one unreadable held record survives retry while the other copies stay independent", async () => {
+  const saved = await (await waiting("link", true)).close();
+  const key = [...saved.keys()].find(k => k.startsWith("chat/heldSends/") && saved.get(k)!.includes("dictated"))!;
+  const { app, daemon, bridge, close } = await phone(saved, undefined, b => {
+    b.handlers["storage.get"] = p => { if (p.key === key) throw Error("locked"); };
+  });
+  expect(app.draftStorageState).toBe("failed");
+  expect(app.chatRecovery.rows.peek().map(row => row.text)).toEqual(["second", "third"]);
+  app.chatRecovery.dismiss(app.chatRecovery.rows.peek()[0]!);
+  delete bridge.handlers["storage.get"];
+  await app.loadDraftStorage();
+  expect(app.draftStorageState).toBe("ok");
+  expect(app.chatRecovery.rows.peek()).toMatchObject([{ original: "dictated" }, { text: "third" }]);
+  expect(transmissions(daemon)).toEqual([]);
+  const next = await phone(await close());
+  expect(next.app.chatRecovery.rows.peek()).toMatchObject([{ original: "dictated" }, { text: "third" }]);
+});
+
+test("a receipt that beats a protected read removes just its waiting handoff on Retry", async () => {
+  const first = await waiting("sign-in", true);
+  first.app.daemon.authByProvider.value = { anthropic: true };
+  await until(() => transmissions(first.daemon).length === 1);
+  const cmd = transmissions(first.daemon)[0]!;
+  if (cmd.type !== "send_message" || !cmd.directSendId) throw Error("expected a direct send");
+  const saved = await first.close();
+  const { app, bridge, close } = await phone(saved, undefined, b => {
+    b.handlers["storage.get"] = p => { if (p.key.startsWith("chat/heldSends/")) throw Error("locked"); };
+  });
+  expect(app.draftStorageState).toBe("failed");
+  app.handleEvent({ type: "user_message", convId: "c1", startedAt: cmd.startedAt, text: cmd.text, directSendId: cmd.directSendId });
+  delete bridge.handlers["storage.get"];
+  await app.loadDraftStorage();
+  expect(app.chatRecovery.rows.peek().map(row => row.text)).toEqual(["second", "third"]);
+  const next = await phone(await close());
+  expect(next.app.chatRecovery.rows.peek().map(row => row.text)).toEqual(["second", "third"]);
+});
+
+test("a waiting copy from this session is never imported by a protected retry", async () => {
+  const saved = await (await waiting("link")).close();
+  const { app, bridge } = await phone(saved, undefined, b => {
+    b.handlers["storage.list"] = ({ prefix }) => { if (prefix === "chat/heldSends/") throw Error("locked"); };
+  });
+  app.daemon.authByProvider.value = { anthropic: false };
+  expect(await app.submit("second")).toBe(true);
+  await app.flush();
+  delete bridge.handlers["storage.list"];
+  await Promise.all([app.loadDraftStorage(), app.loadDraftStorage()]);
+  expect(app.heldSends.peek().map(row => row.text)).toEqual(["second"]);
+  expect(app.chatRecovery.rows.peek()).toMatchObject([{ original: "dictated" }]);
+});
+
+test("a quote on a returned photo-only hold survives relaunch, then Cancel reply drops it", async () => {
+  const first = await phone();
+  first.app.daemon.authByProvider.value = { anthropic: false };
+  first.app.attachments.set("c1", [image]);
+  first.app.chatReplies.value = new Map([["c1", quote]]);
+  expect(await first.app.submit("")).toBe(true);
+  const cold = await phone(await first.close());
+  await cold.app.chatRecovery.returnToDraft(cold.app.chatRecovery.rows.peek()[0]!);
+  const next = await phone(await cold.close());
+  expect(next.app.drafts.get("c1")).toBe("");
+  expect(next.app.attachments.get("c1")).toEqual([image]);
+  expect(next.app.chatReplies.peek().get("c1")).toEqual(quote);
+  next.app.clearReply("c1");
+  const cancelled = await phone(await next.close());
+  expect(cancelled.app.chatReplies.peek().size).toBe(0);
+  expect(cancelled.app.attachments.get("c1")).toEqual([image]);
+});
+
+test("a tunnel replacement during a handoff cannot restore into the new daemon's same-named chat", async () => {
+  const { app, daemon, bridge, close } = await waiting("sign-in");
+  app.daemon.authByProvider.value = { anthropic: true };
+  await until(() => transmissions(daemon).length === 1);
+  bridge.dropSSH();
+  bridge.setSSH({ state: "waiting", hostKeyFingerprint: "SHA256:other" });
+  await until(() => app.client.status.peek() === "offline");
+  bridge.setSSH({ state: "connected" });
+  await until(() => app.client.status.peek() === "ready");
+  await app.client.probe();
+  expect(app.drafts.get("c1")).toBe("");
+  expect(app.attachments.get("c1")).toHaveLength(0);
+  expect(app.failedSends.peek()).toHaveLength(0);
+  expect(app.chatRecovery.rows.peek()).toHaveLength(0);
+  const original = await phone(await close());
+  expect(original.app.chatRecovery.rows.peek()).toMatchObject([{ original: "dictated", unconfirmed: "direct" }]);
+  expect(transmissions(original.daemon)).toEqual([]);
+});

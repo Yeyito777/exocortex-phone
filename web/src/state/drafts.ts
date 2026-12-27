@@ -6,6 +6,7 @@
  * drafts cannot be read, nothing is ever written over them: edits stay in
  * memory until a retried load succeeds, then merge after the saved text.
  */
+import type { MessageQuote } from "../daemon/types";
 import { signal, type Signal } from "@preact/signals";
 import { keySegment, type Persist } from "./persist";
 
@@ -19,6 +20,8 @@ export interface Draft {
   updatedAt: number;
   /** Reconnect can undo an automatic restore until the first edit. */
   restoredFrom?: string | RestoredPrompt;
+  /** Only for a waiting message explicitly returned to the composer. */
+  returnedReply?: { scope: string; quote: MessageQuote };
 }
 
 export function newDraftId(folderId: string | null | undefined): string {
@@ -40,6 +43,7 @@ export const MAX_DRAFT_CHARS = 32 * 1024 * 1024;
 export type DraftLoadState = "loading" | "ok" | "failed";
 
 export class DraftStore {
+  private readonly replies = new Map<string, NonNullable<Draft["returnedReply"]>>();
   private readonly restored = new Map<string, string | RestoredPrompt>();
   private readonly drafts = new Map<string, Signal<string>>();
   /** Ids edited before the saved drafts were readable; written once loading succeeds. */
@@ -64,6 +68,9 @@ export class DraftStore {
       const id = idFromStorage(key.slice("drafts/".length));
       const s = this.signalFor(id);
       if (!s.value) {
+        const returned = d.returnedReply;
+        if (typeof returned?.scope === "string" && typeof returned.quote?.id === "string"
+          && typeof returned.quote.excerpt === "string" && !this.dirtyBeforeLoad.has(id)) this.replies.set(id, returned);
         const receipt = d.restoredFrom;
         if (!this.dirtyBeforeLoad.has(id) && (typeof receipt === "string" || (receipt && typeof receipt === "object"
           && ("createdId" in receipt ? id.startsWith("draft:") && typeof receipt.createdId === "string" : typeof receipt.messageKey === "string")
@@ -142,11 +149,20 @@ export class DraftStore {
     this.save(id);
   }
 
+  returnedReplies() { return this.replies.entries(); }
+
+  setReturnedReply(id: string, reply?: Draft["returnedReply"]): void {
+    if (reply) this.replies.set(id, reply);
+    else if (!this.replies.delete(id)) return;
+    this.save(id);
+  }
+
   private save(id: string): void {
     this.persist.schedule(`drafts/${storageId(id)}`, SAVE_DELAY_MS, () => {
       const v = this.get(id);
       const restoredFrom = this.restored.get(id);
-      return v || restoredFrom ? ({ text: v, updatedAt: Date.now(), ...(restoredFrom ? { restoredFrom } : {}) } satisfies Draft) : null;
+      const returnedReply = this.replies.get(id);
+      return v || restoredFrom || returnedReply ? ({ text: v, updatedAt: Date.now(), restoredFrom, returnedReply } satisfies Draft) : null;
     });
   }
 

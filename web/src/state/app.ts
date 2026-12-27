@@ -49,6 +49,7 @@ import { GenerationStore, type DraftConfig } from "./generation";
 import { PathCompletionStore } from "./paths";
 import { Prewarmer } from "./prewarm";
 import { loadHighlight, loadKatex } from "../markdown/lazy";
+import { ChatRecovery, daemonScope } from "./chat-recovery";
 import { chatQuoteOf } from "./chat-reply";
 import type { Msg } from "./transcript/model";
 import { currentView, flagsForView, isFoldedView, offersChat, type TranscriptView, type ViewFlags } from "./view";
@@ -65,6 +66,8 @@ export interface FailedSend {
   images?: ImageAttachment[];
   /** Local photo record. Older bubbles only saved their caption. */
   photoId?: string;
+  /** A refused wait can retire its backup once this index and its photos are durable. */
+  heldId?: string;
   reason: string;
   /** The text went back into the (empty) composer. */
   restored: boolean;
@@ -90,6 +93,8 @@ const OLDER_PAGE_TURNS = 15;
 const EARLY_RECEIPT_LIMIT = 8192;
 /** A chat send held while the link is down (TUI sendecho.ts holdOfflineSend, F9). */
 export interface HeldSend {
+  scope: string;
+  order: number;
   id: string;
   convId: string;
   at: number;
@@ -127,7 +132,7 @@ export interface SendOrigin {
   /** Sent from the chat view: shown as delivered at once; a refusal stays on its bubble. */
   fromChat?: boolean;
   /** Already consumed its draft and reply when the message was held. */
-  fromHeld?: boolean;
+  fromHeld?: HeldSend;
 }
 
 /**
@@ -202,7 +207,12 @@ export class App {
   private readonly earlyMessageKeys = new Set<string>();
   private readonly restoredReplies = new WeakMap<RestoredPrompt, { quote: MessageQuote; selected: boolean }>();
   /** Chat sends made while the link is down: held as `sending…` bubbles, sent once it's back (F9). */
-  readonly heldSends = signal<readonly HeldSend[]>([]);
+  readonly chatRecovery = new ChatRecovery(this);
+  private readonly waitingSends = signal<readonly HeldSend[]>([]);
+  readonly heldSends = computed(() => {
+    const scope = this.chatRecovery.scope();
+    return this.waitingSends.value.filter(send => send.scope === scope);
+  });
   /** Sends from an optimistic new chat wait for its creation receipt. */
   private readonly creating = new Map<string, FollowUp[]>();
   /** His next chat message's reply target, per conversation (`↩ Replying: …` above the composer). */
@@ -342,14 +352,14 @@ export class App {
   /** Settings retries only stores whose initial read failed. Re-reading a
    * successful store could bring back a draft the user already cleared. */
   get draftStorageState() {
-    const states = [this.drafts.loadState.value, this.attachments.loadState.value, this.generation.loadState.value, this.failedStorage.loadState.value];
+    const states = [this.drafts.loadState.value, this.attachments.loadState.value, this.generation.loadState.value, this.failedStorage.loadState.value, this.chatRecovery.loadState.value];
     if (this.failedSends.value.some(f => f.photoId && !f.images?.length)) states.push(this.readingFailedPhotos.value ? "loading" : "failed");
     return states.includes("loading") ? "loading" : states.includes("failed") ? "failed" : "ok";
   }
 
   async loadDraftStorage(): Promise<void> {
     this.readingFailedPhotos.value = true;
-    await Promise.all([this.drafts, this.attachments, this.generation, this.failedStorage].map(async (store) => {
+    await Promise.all([this.drafts, this.attachments, this.generation, this.failedStorage, this.chatRecovery].map(async (store) => {
       if (store.loadState.peek() === "ok") return;
       await store.load();
       if (store.loadState.peek() === "ok" && this.appState.peek() === "background") await this.persist.flush();
@@ -358,6 +368,7 @@ export class App {
     this.reconcileMessages();
     if (this.sidebar.loaded.peek() && !this.sidebar.fromCache.peek()) this.reconcileCreations();
     await this.loadFailedPhotos();
+    this.retireArchivedHolds();
     if (this.draftStorageState === "failed") this.ui.toast("Saved drafts could not be read. Retry in Settings when this iPhone is unlocked.", "warning", 6000);
   }
 
@@ -403,6 +414,7 @@ export class App {
         this.bridge.send("shell.log", { level: "warn", message: "memory warning" });
       }),
       this.settings.watch((s) => applyTheme(s.theme, this.bridge)),
+      effect(() => this.chatRecovery.restoreQuotes()),
       // Show all work (the TUI's Ctrl+O) turned on: the open chat fetches the work its folded pages left out.
       // Work or Detail turned on: the open chat fetches the work its folded pages left out.
       (() => {
@@ -614,6 +626,7 @@ export class App {
     const open = this.ui.openConvId.value;
     if (open) this.transcripts.saveSoon(open);
     await Promise.all([this.persist.flush(mode), this.sidebarRowsTimer ? this.saveSidebarRows() : null]);
+    this.retireArchivedHolds();
   }
 
   private sidebarRowsTimer: ReturnType<typeof setTimeout> | null = null;
@@ -691,6 +704,7 @@ export class App {
     }
     if (e.type === "user_message" || e.type === "queue_updated"
       || e.type === "conversation_loaded" || e.type === "conversation_history_loaded" || e.type === "history_updated") {
+      this.chatRecovery.observe(e);
       if (this.failedSends.peek().length) this.reconcileFailedSends(e);
       this.reconcileMessages(e);
     }
@@ -1145,16 +1159,16 @@ export class App {
     if (!idle && convId && (origin.fromChat ?? this.viewOf(convId) === "chat")) {
       // A held Chat send keeps its timing and refusal behavior across view changes.
       origin = { ...origin, fromChat: true };
-      if (this.client.status.peek() !== "ready") return Promise.resolve(this.holdSend(convId, body, images, origin, "link", reply));
+      if (this.client.status.peek() !== "ready") return this.holdSend(convId, body, images, origin, "link", reply);
       const provider = this.signedOutProvider(convId);
       if (provider) {
         this.ui.toast(`${this.daemon.providers.peek().find((p) => p.id === provider)?.label ?? provider} isn't signed in. Sign in to send it.`, "warning");
-        return Promise.resolve(this.holdSend(convId, body, images, origin, "sign-in", reply));
+        return this.holdSend(convId, body, images, origin, "sign-in", reply);
       }
       // The link can be ready while an earlier send still awaits its ack.
       // Join this chat's backlog so a new tap cannot overtake unsent messages.
       if (!origin.fromHeld && this.heldSends.peek().some((h) => h.convId === convId)) {
-        return Promise.resolve(this.holdSend(convId, body, images, origin, "link", reply));
+        return this.holdSend(convId, body, images, origin, "link", reply);
       }
     }
     if (idle) return this.queueOps.queueIdle({ convId, text: body, waitTarget: idle.waitTarget, origin, reply, ...(images ? { images } : {}), ...(idle.command ? { command: idle.command } : {}) });
@@ -1230,6 +1244,7 @@ export class App {
         type: "send_message", convId, text, startedAt, ...(directSendId ? { directSendId, acceptAck: true, deliveryEpoch } : {}),
         ...(images?.length ? { images } : {}), ...(reply ? { replyTo: reply.id } : {}),
       }, {
+        beforeWrite: send.fromHeld && (() => this.chatRecovery.protect(send.fromHeld!, { id: directSendId, startedAt })),
         accept: (e) => e.type === "ack",
         resolveOn: (e) => {
           if (directSendId) return hasReceipt(e, convId, directSendId, startedAt);
@@ -1240,6 +1255,7 @@ export class App {
           return false;
         },
       });
+      this.chatRecovery.retire(send.fromHeld?.id);
       store.dispatch({ type: "local_send_accepted", startedAt, ...identity });
       return true;
     } catch (err) {
@@ -1269,11 +1285,13 @@ export class App {
     try {
       await this.client.request({ type: "queue_message", queueId, deliveryEpoch, convId, text, timing, ...(images?.length ? { images } : {}), ...(reply ? { replyTo: reply.id } : {}) }, {
         timeoutMs: 20_000,
+        beforeWrite: send.fromHeld && (() => this.chatRecovery.protect(send.fromHeld!, { id: queueId })),
         accept: (e) => e.type === "ack",
         // Settled by the authoritative snapshot even if the ack is lost.
         resolveOn: (e) => hasReceipt(e, convId, queueId)
           || (e.type === "queue_updated" && !!e.settledQueueIds?.includes(queueId)),
       });
+      this.chatRecovery.retire(send.fromHeld?.id);
       return true;
     } catch (err) {
       this.sidebar.removeQueued(queueId);
@@ -1436,6 +1454,7 @@ export class App {
     }
     const next = new Map(this.chatReplies.peek());
     next.set(convId, quote);
+    this.drafts.setReturnedReply(convId);
     this.chatReplies.value = next;
     this.haptic("selection");
     return true;
@@ -1446,6 +1465,7 @@ export class App {
     if (!this.chatReplies.peek().has(convId)) return;
     const next = new Map(this.chatReplies.peek());
     next.delete(convId);
+    this.drafts.setReturnedReply(convId);
     this.chatReplies.value = next;
   }
 
@@ -1469,16 +1489,24 @@ export class App {
    * is ready again, its start that moment, so Working and the reply's time
    * leave the outage out.
    */
-  private holdSend(convId: string, text: string, images: ImageAttachment[] | undefined, origin: SendOrigin, waitingFor: HeldSend["waitingFor"], reply?: MessageQuote): boolean {
+  private async holdSend(convId: string, text: string, images: ImageAttachment[] | undefined, origin: SendOrigin, waitingFor: HeldSend["waitingFor"], reply?: MessageQuote): Promise<boolean> {
+    const scope = this.chatRecovery.scope() ?? await this.bridge.call("ssh.status").then(daemonScope, () => null);
+    if (!scope) {
+      this.failSend(convId, origin.restoreText ?? text, "Not sent: waiting for a connection.", { send: origin, reply, err: null });
+      return false;
+    }
     this.clearFailedSends(convId);
-    this.heldSends.value = [...this.heldSends.peek(), { id: uuid().toLowerCase(), convId, at: Date.now(), text, ...(images?.length ? { images } : {}), origin, waitingFor, ...(reply ? { replyTo: reply } : {}) }];
+    const held: HeldSend = { id: uuid().toLowerCase(), scope, order: this.chatRecovery.nextOrder(), convId, at: Date.now(),
+      text, ...(images?.length ? { images } : {}), origin, waitingFor, ...(reply ? { replyTo: reply } : {}) };
+    this.chatRecovery.protect(held);
+    this.waitingSends.value = [...this.waitingSends.peek(), held];
     this.haptic("light");
     // Retried when the link, a sign-in or a conversation's model changes.
     this.heldWatch ??= effect(() => {
       void this.client.status.value;
       void this.daemon.authByProvider.value;
       void this.sidebar.conversations.value;
-      if (this.heldSends.peek().length) queueMicrotask(() => void this.flushHeldSends());
+      if (this.heldSends.value.length) queueMicrotask(() => void this.flushHeldSends());
     });
     return true;
   }
@@ -1500,10 +1528,10 @@ export class App {
         const held = this.heldSends.peek();
         const next = held.find((send) => !this.signedOutProvider(send.convId));
         if (!next) break;
-        this.heldSends.value = held.filter((send) => send !== next);
+        this.waitingSends.value = this.waitingSends.peek().filter((send) => send !== next);
         await this.deliverNow({
           convId: next.convId, body: next.text, images: next.images,
-          origin: { ...next.origin, fromHeld: true }, reply: next.replyTo,
+          origin: { ...next.origin, fromHeld: next }, reply: next.replyTo,
         });
       }
     } finally {
@@ -1513,6 +1541,10 @@ export class App {
 
   /** Restore the original message only to an empty composer. Keep the bubble until the next send or a receipt. */
   private recordFailedSend(f: Omit<FailedSend, "restored">, send: SendOrigin): void {
+    if (send.fromHeld && this.chatRecovery.scope() !== send.fromHeld.scope) {
+      this.chatRecovery.keep(send.fromHeld.id);
+      return;
+    }
     const draftId = send.draftId ?? f.convId;
     // A new reply or dictation owns the composer even before its first
     // character arrives. An old caption must not go to the new target.
@@ -1527,7 +1559,7 @@ export class App {
       if (f.replyTo) this.restoreReply(f.convId, f.replyTo);
     }
     const { images, ...rest } = f;
-    const failed: FailedSend = { ...rest, restored };
+    const failed: FailedSend = { ...rest, restored, ...(send.fromHeld ? { heldId: send.fromHeld.id } : {}) };
     if (images?.length) {
       // Legacy send ids are clock-based, so give each photo record its own key.
       failed.photoId = uuid();
@@ -1608,6 +1640,7 @@ export class App {
 
   private removeFailedPhotos(f: FailedSend): void {
     if (f.photoId) void this.persist.remove(photoKey(f.photoId));
+    this.chatRecovery.retire(f.heldId);
   }
 
   /** Refill the bubbles after the protected drafts load, one message at a
@@ -1633,7 +1666,17 @@ export class App {
       this.deferredFailures = true;
       return;
     }
-    void this.persist.setJSON(FAILED_SENDS_KEY, this.failedSends.peek().map(({ images: _i, ...f }) => f));
+    void this.persist.setJSON(FAILED_SENDS_KEY, this.failedSends.peek().map(({ images: _i, ...f }) => f))
+      .then(() => this.retireArchivedHolds());
+  }
+
+  private retireArchivedHolds(): void {
+    if (this.failedStorage.loadState.peek() !== "ok" || this.persist.isScheduled(FAILED_SENDS_KEY)) return;
+    for (const f of this.failedSends.peek()) {
+      if (f.heldId && (!f.photoId || (f.images?.length && !this.persist.isScheduled(photoKey(f.photoId))))) {
+        this.chatRecovery.retire(f.heldId);
+      }
+    }
   }
 
   failQueue(convId: string, queueId: string, text: string, send: SendOrigin, err: unknown, reply?: MessageQuote): void {
@@ -1698,6 +1741,7 @@ export class App {
 
   dispose(): void {
     for (const d of this.disposers.splice(0)) d();
+    this.heldWatch?.();
     this.sidebarActions.dispose();
     this.voice.dispose();
     this.images.dispose();

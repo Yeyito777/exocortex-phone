@@ -7,6 +7,7 @@
  *   ui                    UiSnapshot (page, open chat, scroll anchors, expanded folders)
  *   drafts/<id>           Draft (per conversation; `draft.<folderId|root>` for unsent new chats)
  *   draftcfg/<id>         DraftConfig: sparse model/effort/speed overrides of a draft (same ids; schemaVersion 2)
+ *   chat/heldSends/<id>  Waiting chat sends, recovery only after relaunch
  *   chat/failedSends      Refused sends and unconfirmed delivery receipts, without image bytes (F8)
  *   chat/failedImages/<id> Photos belonging to one such bubble, read after first paint
  *   cache/sidebar         { savedAt, conversations, folders }
@@ -35,7 +36,8 @@ type Producer = () => string | null;
 /** A refusal bubble may be the only copy of the text after he types again. */
 export const FAILED_SENDS_KEY = "chat/failedSends";
 export const FAILED_IMAGES_PREFIX = "chat/failedImages/";
-const isDraft = (key: string) => key === FAILED_SENDS_KEY || key.startsWith(FAILED_IMAGES_PREFIX)
+export const HELD_SENDS_PREFIX = "chat/heldSends/";
+const isDraft = (key: string) => key.startsWith(HELD_SENDS_PREFIX) || key === FAILED_SENDS_KEY || key.startsWith(FAILED_IMAGES_PREFIX)
   || /^(drafts|attachments|draftcfg|voice)\//.test(key);
 
 export class Persist {

@@ -1,0 +1,233 @@
+/**
+ * A waiting chat send belongs to this live page only. A subsequent page
+ * can show the protected original or resolve its receipt, never drain it.
+ */
+import { computed, signal } from "@preact/signals";
+import type { SSHState } from "../bridge/types";
+import type { Event, MessageQuote } from "../daemon/types";
+import type { App, FailedSend, HeldSend } from "./app";
+import { fromImageAttachments, toImageAttachments, type ComposerAttachment } from "./attachments";
+import { storageId, type DraftLoadState } from "./drafts";
+import { HELD_SENDS_PREFIX, keySegment } from "./persist";
+import { messageKey, someReceipt } from "./receipts";
+
+interface StoredSend {
+  v: 1;
+  scope: string;
+  convId: string;
+  id: string;
+  at: number;
+  order: number;
+  text: string;
+  original?: string;
+  attachments: readonly ComposerAttachment[];
+  replyTo?: MessageQuote;
+  /** Only set when leaving the write queue. Missing id means a legacy direct send. */
+  attempt?: { id?: string; startedAt?: number };
+}
+
+export type KeptSend = StoredSend & FailedSend;
+
+const keyFor = (id: string) => HELD_SENDS_PREFIX + keySegment(id);
+export const daemonScope = (ssh: SSHState) => JSON.stringify([ssh.host, ssh.hostKeyFingerprint]);
+
+function proof(row: StoredSend): string | undefined {
+  const p = row.attempt;
+  if (p?.id) return messageKey(row.convId, p.id, p.startedAt);
+}
+
+function bubble(row: StoredSend): KeptSend {
+  const images = toImageAttachments(row.attachments);
+  return {
+    ...row, restored: false, reason: "kept on this phone", ...(images.length ? { images } : {}),
+    ...(row.attempt ? { unconfirmed: !row.attempt.id ? "legacy" : row.attempt.startedAt === undefined ? "queue" : "direct" } : {}),
+  };
+}
+
+export class ChatRecovery {
+  readonly loadState = signal<DraftLoadState>("loading");
+  private readonly saved = signal<readonly KeptSend[]>([]);
+  private readonly copies = new Map<string, StoredSend>();
+  private readonly skip = new Set<string>();
+  private loading?: Promise<void>;
+  private readonly early = new Set<string>();
+  private order = 0;
+
+  constructor(private readonly app: App) {}
+
+  scope(): string | undefined {
+    const ssh = this.app.ssh.value;
+    return ssh ? daemonScope(ssh) : undefined;
+  }
+
+  readonly rows = computed(() => {
+    const scope = this.scope();
+    return this.saved.value.filter(row => row.scope === scope);
+  });
+
+  /** One atomic file per bubble. Keep images once, among the original
+   * attachments, even for a message with no caption. */
+  protect(send: HeldSend, attempt?: StoredSend["attempt"]): void {
+    if (attempt && this.scope() !== send.scope) throw new Error("The connection changed.");
+    const { scope, id, convId, at, text, replyTo, origin } = send;
+    const files = origin.restoreAttachments ?? [];
+    const extra = (send.images?.length ?? 0) - files.filter(f => f.kind === "image").length;
+    const attachments = extra > 0 ? [...fromImageAttachments(send.images!.slice(0, extra)), ...files] : files;
+    const original = origin.restoreText !== text ? origin.restoreText : undefined;
+    const record: StoredSend = { v: 1, id, scope, convId, at, order: send.order, text, original, attachments, replyTo, attempt };
+    const key = keyFor(id);
+    this.copies.set(id, record);
+    if (this.loadState.peek() !== "ok") this.skip.add(key);
+    void this.app.persist.setJSON(key, record);
+  }
+
+  nextOrder(): number { return this.order++; }
+
+  private remove(id: string): void {
+    const key = keyFor(id);
+    this.copies.delete(id);
+    if (this.loadState.peek() !== "ok") this.skip.add(key);
+    void this.app.persist.remove(key);
+  }
+
+  /** The channel changed during handoff. Leave the original on its
+   * daemon's side of the switch, without ever putting it back in the queue. */
+  keep(id: string): void {
+    const row = this.copies.get(id);
+    if (row) this.saved.value = [...this.saved.peek(), bubble(row)];
+  }
+
+  retire(id?: string): void {
+    if (!id || !this.copies.has(id)) return;
+    if (this.saved.peek().some(row => row.id === id)) this.saved.value = this.saved.peek().filter(row => row.id !== id);
+    this.remove(id);
+  }
+
+  /** Read photos one message at a time after first paint. A failed read
+   * remains independently retryable and cannot overwrite another chat. */
+  load(): Promise<void> {
+    return this.loading ??= this.read().finally(() => { this.loading = undefined; });
+  }
+
+  private async read(): Promise<void> {
+    this.loadState.value = "loading";
+    let failed = false;
+    try {
+      const { keys } = await this.app.bridge.call("storage.list", { prefix: HELD_SENDS_PREFIX });
+      const loaded = new Set(this.saved.peek().map(f => keyFor(f.id)));
+      const next: KeptSend[] = [];
+      for (const key of keys) {
+        if (this.skip.has(key) || loaded.has(key)) continue;
+        const row = await this.app.persist.getJSON<StoredSend>(key);
+        if (this.skip.has(key)) continue;
+        if (!row || row.v !== 1 || typeof row.id !== "string" || key !== keyFor(row.id)
+          || typeof row.scope !== "string" || typeof row.text !== "string" || typeof row.convId !== "string"
+          || typeof row.at !== "number" || !Array.isArray(row.attachments)
+          || !row.attachments.every(a => typeof a?.id === "string" && (a.kind === "image"
+            ? typeof a.base64 === "string" && a.base64.length : a.kind === "file" && typeof a.text === "string"))) {
+          failed = true;
+          continue;
+        }
+        this.copies.set(row.id, row);
+        next.push(bubble(row));
+      }
+      const kept = next.filter(row => {
+        if (!this.copies.has(row.id)) return false;
+        const receipt = proof(row);
+        if (!receipt || !this.early.has(row.scope + receipt)) return true;
+        this.remove(row.id);
+        return false;
+      });
+      if (kept.length) this.saved.value = [...this.saved.peek(), ...kept].sort((a, b) => a.at - b.at || a.order - b.order);
+    } catch { failed = true; }
+    if (!failed) { this.skip.clear(); this.early.clear(); }
+    this.loadState.value = failed ? "failed" : "ok";
+  }
+
+  /** Exact receipts only, including live events that beat protected storage. */
+  observe(event: Event): void {
+    const scope = this.scope();
+    if (!scope) return;
+    const waiting = this.loadState.peek() !== "ok";
+    const pending = new Map<string, KeptSend>();
+    for (const row of this.rows.peek()) {
+      const key = proof(row);
+      if (key) pending.set(key, row);
+    }
+    if (!waiting && !pending.size) return;
+    someReceipt(event, (convId, id, at) => {
+      const key = messageKey(convId, id, at);
+      const row = pending.get(key);
+      if (row) this.dismiss(row);
+      if (waiting) {
+        this.early.add(scope + key);
+        if (this.early.size > 8192) this.early.delete(this.early.values().next().value!);
+      }
+      return false;
+    });
+  }
+
+  /** Only a quote from an explicit return survives another relaunch. */
+  restoreQuotes(): void {
+    const { drafts, chatReplies } = this.app;
+    const scope = this.scope();
+    if (!scope || drafts.loadState.value !== "ok") return;
+    for (const [id, reply] of drafts.returnedReplies()) {
+      if (reply.scope === scope) {
+        const selected = chatReplies.peek().get(id);
+        if (selected && selected !== reply.quote) drafts.setReturnedReply(id);
+        else this.app.restoreReply(id, reply.quote);
+      } else if (chatReplies.peek().get(id) === reply.quote) {
+        const remaining = new Map(chatReplies.peek());
+        remaining.delete(id);
+        chatReplies.value = remaining;
+      }
+    }
+  }
+
+  async returnToDraft(row: KeptSend): Promise<void> {
+    const { drafts, attachments, chatReplies, composer, ui, voice, persist } = this.app;
+    const { convId, replyTo, attachments: files } = row;
+    if (!this.rows.peek().includes(row) || ui.openConvId.peek() !== convId) return;
+    if (!drafts.isLoaded || attachments.loadState.peek() !== "ok") throw Error("Saved drafts are unavailable.");
+    if (drafts.get(convId) || drafts.restoredFrom(convId) || attachments.get(convId).length
+      || attachments.importingFor(convId).peek() || chatReplies.peek().has(convId)
+      || ui.composerComposing.peek() || voice.phaseFor(convId) !== "idle"
+      || composer.submitting.peek().has(convId) || this.app.turns.isRewinding(convId)) {
+      throw Error("Finish or clear the current draft first.");
+    }
+    const text = row.original ?? row.text;
+    const keys = [`drafts/${storageId(convId)}`, attachments.storageKey(convId)];
+    composer.setSubmitting(convId, true);
+    try {
+      drafts.recover(convId, text);
+      if (files.length) attachments.set(convId, files);
+      if (replyTo) {
+        this.app.restoreReply(convId, replyTo);
+        drafts.setReturnedReply(convId, { scope: row.scope, quote: replyTo });
+      }
+      const saved = await persist.flushDrafts(keys);
+      const unchanged = drafts.get(convId) === text && chatReplies.peek().get(convId) === replyTo
+        && (files.length ? attachments.get(convId) === files : !attachments.get(convId).length);
+      if (!saved || !unchanged || !this.rows.peek().includes(row)) {
+        // A failed save or simultaneous receipt cannot consume a newer edit.
+        if (unchanged) {
+          drafts.clear(convId);
+          if (files.length) attachments.clear(convId);
+          if (replyTo) this.app.clearReply(convId);
+          await persist.flushDrafts(keys);
+        }
+        if (this.rows.peek().includes(row)) throw Error("Could not save the draft. The message is still here.");
+        return;
+      }
+      this.dismiss(row);
+    } finally {
+      composer.setSubmitting(convId, false);
+    }
+  }
+
+  dismiss(row: KeptSend): void {
+    if (!this.rows.peek().includes(row)) return;
+    this.retire(row.id);
+  }
+}
