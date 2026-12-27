@@ -705,10 +705,11 @@ for (const queued of [false, true]) {
   });
 }
 
-async function lostReceipt(text: string, opts: { chat?: boolean; quoted?: boolean } = {}) {
+async function lostReceipt(text: string, opts: { chat?: boolean; quoted?: boolean; photo?: boolean } = {}) {
   const { app, daemon, bridge, close } = await phone();
   if (opts.chat === false) app.setView("messages");
   if (opts.quoted) app.chatReplies.value = new Map([["c1", quote]]);
+  if (opts.photo) app.attachments.set("c1", [image]);
   const pending = app.submit(text);
   await until(() => transmissions(daemon).length === 1);
   const command = transmissions(daemon)[0]!;
@@ -931,4 +932,74 @@ test("cancelling a returned quote during the rewind save never revives it on ret
   const cold = await phone(await close());
   expect(cold.app.chatReplies.peek().has("c1")).toBe(false);
   expect(cold.app.drafts.get("c1")).toBe("edited");
+});
+
+for (const chat of [true, false]) {
+  for (const action of ["cancel", "save failed", "saved", "different receipt"] as const) {
+    test(`a ${chat ? "Chat" : "Messages"} receipt during a provisional dictation affects only rolled-back text (${action})`, async () => {
+      const { app, bridge, daemon, echo, close } = await lostReceipt("earlier", { chat, quoted: true, photo: true });
+      daemon.on("transcribe_audio", (cmd, d) => d.reply(cmd, { type: "transcription_result", text: "spoken" }));
+      await app.voice.start("c1");
+      let release!: () => void;
+      bridge.handlers["storage.set"] = ({ key }) => {
+        if (key === "drafts/c1") return new Promise<void>((ok, no) => {
+          release = () => action === "save failed" ? no(Error("full")) : ok();
+        });
+      };
+      const saving = app.voice.finish("c1");
+      await until(() => !!release);
+      expect(app.drafts.get("c1")).toBe("earlier spoken");
+      app.handleEvent(action === "different receipt" ? { ...echo, directSendId: "other" } as Event : echo);
+      if (action === "cancel" || action === "different receipt") await app.voice.cancel("c1");
+      delete bridge.handlers["storage.set"];
+      release();
+      await saving;
+      const expected = action === "saved" ? "earlier spoken" : action === "different receipt" ? "earlier" : "";
+      expect(!!app.voice.savedFor("c1")).toBe(action !== "saved");
+      expect(app.drafts.get("c1")).toBe(expected);
+      expect(app.chatReplies.peek().has("c1")).toBe(!!expected);
+      expect(app.attachments.get("c1")).toEqual(expected ? [image] : []);
+      const cold = await phone(await close());
+      expect(cold.app.drafts.get("c1")).toBe(expected);
+      expect(cold.app.chatReplies.peek().has("c1")).toBe(!!expected);
+      expect(cold.app.attachments.get("c1")).toEqual(expected ? [image] : []);
+      expect(transmissions(cold.daemon)).toEqual([]);
+    });
+  }
+}
+
+test("a new chat confirmed while a dictation is saving cannot return as a second prompt on cancel", async () => {
+  const { app, bridge, daemon, close } = await phone();
+  app.openConversation(null);
+  const root = app.currentDraftId();
+  app.drafts.set(root, "original");
+  app.attachments.set(root, [image]);
+  const sending = app.submit("original");
+  await until(() => daemon.types().includes("new_conversation"));
+  const id = app.currentDraftId();
+  bridge.dropSSH();
+  expect(await sending).toBe(false);
+  bridge.setSSH({ state: "connected" });
+  await until(() => app.client.status.peek() === "ready");
+  await app.flush();
+  daemon.on("transcribe_audio", (cmd, d) => d.reply(cmd, { type: "transcription_result", text: "extra" }));
+  await app.voice.start(root);
+  let release!: () => void;
+  bridge.handlers["storage.set"] = ({ key }) => {
+    if (key === "drafts/draft.root") return new Promise<void>(done => { release = done; });
+  };
+  const saving = app.voice.finish(root);
+  await until(() => !!release);
+  app.handleEvent({ type: "conversation_updated", summary: summary(id, { messageCount: 1 }) });
+  await app.voice.cancel(root);
+  delete bridge.handlers["storage.set"];
+  release();
+  await saving;
+  expect(app.voice.savedFor(root)).toBeDefined();
+  expect(app.drafts.get(root)).toBe("");
+  expect(app.attachments.get(root)).toEqual([]);
+  expect(app.composer.error(root)).toBeNull();
+  expect(daemon.types().filter(t => t === "new_conversation")).toHaveLength(1);
+  const saved = await close();
+  expect(saved.has("drafts/draft.root")).toBe(false);
 });

@@ -1398,12 +1398,17 @@ export class App {
     }
   }
 
+  private *restoredPrompts() {
+    yield* this.drafts.restoredPrompts();
+    yield* this.voice.restoredPrompts();
+  }
+
   /** The daemon saves a new chat and its initial prompt together, before
    * replying. Only a live summary with our reserved id can settle a lost
    * reply. The first edit drops the marker, even if he retypes the same text. */
   private reconcileCreations(update?: ConversationSummary): void {
     if (!this.drafts.isLoaded || this.attachments.loadState.peek() !== "ok") return;
-    for (const [draftId, receipt] of this.drafts.restoredPrompts()) {
+    for (const [draftId, receipt] of this.restoredPrompts()) {
       if (!("createdId" in receipt)) continue;
       const row = update ?? this.sidebar.authConversations.peek().get(receipt.createdId);
       if (!row || row.id !== receipt.createdId || !row.messageCount || this.sidebar.isOptimistic(row.id)) continue;
@@ -1426,7 +1431,7 @@ export class App {
       });
     }
     if (waiting || failures === "loading") return;
-    for (const [draftId, receipt] of this.drafts.restoredPrompts()) {
+    for (const [draftId, receipt] of this.restoredPrompts()) {
       if (!("messageKey" in receipt)) continue;
       if (this.earlyMessageKeys.has(receipt.messageKey)
         || (e && someReceipt(e, (conv, id, at) => messageKey(conv, id, at) === receipt.messageKey))) {
@@ -1437,17 +1442,18 @@ export class App {
   }
 
   private clearRestore(draftId: string, receipt: RestoredPrompt, event?: Event): void {
-    this.drafts.clear(draftId);
-    for (const id of receipt.files) this.attachments.remove(draftId, id);
     const reply = this.restoredReplies.get(receipt)
       ?? ("messageKey" in receipt ? this.drafts.replyForReceipt(draftId, receipt.messageKey) : undefined);
+    // A snapshot after a disconnect recreates the queued row. Preserve
+    // its original excerpt even when the target is on an older page.
+    if (reply && event?.type === "queue_updated" && "messageKey" in receipt) {
+      const row = event.messages.find(q => q.replyTo === reply.quote.id && messageKey(q.convId, q.id) === receipt.messageKey);
+      if (row) this.queuedReplies.set(row.id, reply.quote);
+    }
+    if (this.voice.settleOnUndo(draftId, receipt, () => this.clearRestore(draftId, receipt))) return;
+    this.drafts.clear(draftId);
+    for (const id of receipt.files) this.attachments.remove(draftId, id);
     if (reply) {
-      // A snapshot after a disconnect recreates the queued row. Preserve
-      // its original excerpt even when the target is on an older page.
-      if (event?.type === "queue_updated" && "messageKey" in receipt) {
-        const row = event.messages.find(q => q.replyTo === reply.quote.id && messageKey(q.convId, q.id) === receipt.messageKey);
-        if (row) this.queuedReplies.set(row.id, reply.quote);
-      }
       // A scheduled quote was left selected during save. New photos can
       // still be using it even when no new text invalidated the receipt.
       const inUse = reply.selected && (this.attachments.get(draftId).length || this.attachments.importingFor(draftId).peek());
@@ -1673,10 +1679,14 @@ export class App {
         return true;
       }
       // An edit, even one that reproduces the same caption, owns the draft.
-      if (f.restored && this.drafts.restoredFrom(f.convId) === f.id) {
-        this.drafts.clear(f.convId);
-        for (const id of f.restoredFiles ?? []) this.attachments.remove(f.convId, id);
-        if (f.replyTo) this.settleReply(f.convId, f.replyTo, f.id);
+      if (f.restored) {
+        const clear = () => {
+          this.drafts.clear(f.convId);
+          for (const id of f.restoredFiles ?? []) this.attachments.remove(f.convId, id);
+          if (f.replyTo) this.settleReply(f.convId, f.replyTo, f.id);
+        };
+        if (this.drafts.restoredFrom(f.convId) === f.id) clear();
+        else this.voice.settleOnUndo(f.convId, f.id, clear);
       }
       this.removeFailedPhotos(f);
       return false;

@@ -24,9 +24,15 @@ import { RequestTimeoutError } from "../daemon/client";
 import type { TranscriptionResultEvent } from "../daemon/types";
 import { base64ToBytes, bytesToBase64, concatWav, wavDataBytes } from "../util/wav";
 import type { App } from "./app";
-import { MAX_DRAFT_CHARS, storageId } from "./drafts";
+import { MAX_DRAFT_CHARS, storageId, type Draft } from "./drafts";
 import { uuid } from "../util/id";
 import { keySegment } from "./persist";
+
+interface ProvisionalInsertion {
+  restoredFrom: Draft["restoredFrom"];
+  confirmed?: () => void;
+  undo(): void;
+}
 
 export type VoicePhase = "idle" | "permission" | "recording" | "paused" | "transcribing";
 
@@ -88,7 +94,7 @@ export class VoiceStore {
   /** Bumped with the draft id after a transcript is inserted (the composer refocuses). */
   readonly inserted = signal<{ draftId: string; seq: number } | null>(null);
   private readonly errors = new Map<string, Signal<string | null>>();
-  private readonly undoInsert = new Map<string, () => void>();
+  private readonly undoInsert = new Map<string, ProvisionalInsertion>();
   private attemptSeq = 0;
   private ticker: ReturnType<typeof setInterval> | null = null;
   private lastLevelAt = 0;
@@ -479,12 +485,27 @@ export class VoiceStore {
     const job = this.jobs.peek().get(draftId);
     if (job) {
       job.abort();
-      this.undoInsert.get(draftId)?.();
+      this.undoInsert.get(draftId)?.undo();
       const jobs = new Map(this.jobs.peek());
       jobs.delete(draftId);
       this.jobs.value = jobs;
       if (this.savedFor(draftId)) this.errorFor(draftId).value = VOICE_TEXT.saved;
     }
+  }
+
+  /** Dictation temporarily replaces the automatic restore marker. The
+   * earlier prompt can still be acknowledged while its edit is saving. */
+  *restoredPrompts() {
+    for (const [id, { restoredFrom, confirmed }] of this.undoInsert) {
+      if (!confirmed && typeof restoredFrom === "object") yield [id, restoredFrom] as const;
+    }
+  }
+
+  settleOnUndo(id: string, receipt: NonNullable<Draft["restoredFrom"]>, clear: () => void): boolean {
+    const insertion = this.undoInsert.get(id);
+    if (!insertion || insertion.restoredFrom !== receipt) return false;
+    insertion.confirmed = clear;
+    return true;
   }
 
   /** A pullback or refusal independently supplied this exact draft while
@@ -592,15 +613,21 @@ export class VoiceStore {
       const restoredFrom = drafts.restoredFrom(draftId);
       this.insert(draftId, text);
       const inserted = drafts.get(draftId);
-      this.undoInsert.set(draftId, () => {
-        this.undoInsert.delete(draftId);
-        const now = drafts.get(draftId);
-        if (now === inserted) drafts.set(draftId, previous, restoredFrom);
-        else if (now.endsWith("\n" + inserted)) {
-          // A queued item pulled back while the voice strip replaces the
-          // editor goes in front. Keep it, undo only our own insertion.
-          drafts.set(draftId, now.slice(0, -inserted.length - 1) + (previous ? "\n" + previous : ""));
-        }
+      this.undoInsert.set(draftId, {
+        restoredFrom,
+        undo: () => {
+          const confirmed = this.undoInsert.get(draftId)?.confirmed;
+          this.undoInsert.delete(draftId);
+          const now = drafts.get(draftId);
+          if (now === inserted) {
+            if (confirmed) confirmed();
+            else drafts.set(draftId, previous, restoredFrom);
+          } else if (now.endsWith("\n" + inserted)) {
+            // A queued item pulled back while the voice strip replaces the
+            // editor goes in front. Keep it, undo only our own insertion.
+            drafts.set(draftId, now.slice(0, -inserted.length - 1) + (previous ? "\n" + previous : ""));
+          }
+        },
       });
       const draftKey = `drafts/${storageId(draftId)}`;
       let saving = inserted;
@@ -618,7 +645,7 @@ export class VoiceStore {
         return;
       }
       if (!stored) {
-        this.undoInsert.get(draftId)?.();
+        this.undoInsert.get(draftId)?.undo();
         throw new Error(VOICE_TEXT.storage);
       }
       this.undoInsert.delete(draftId);
