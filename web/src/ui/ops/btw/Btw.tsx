@@ -7,7 +7,7 @@
  */
 import { useSignal } from "@preact/signals";
 import { useLayoutEffect, useRef, useState } from "preact/hooks";
-import type { ToolResultBlock } from "../../../daemon/types";
+import { collectResults } from "../../../state/transcript/tools";
 import type { App } from "../../../state/app";
 import { BTW_BUSY, BTW_EMPTY, btwBusy, turnHasAnswer, type BtwTurn } from "../../../state/ops/btw";
 import { BlockView, type BlockContext } from "../../chat/blocks";
@@ -18,12 +18,7 @@ import { confirmAction, openSheet } from "../../overlay/overlay";
 function TurnView({ turn, convId, sessionId, last }: { turn: BtwTurn; convId: string; sessionId: string; last: boolean }) {
   const app = useApp();
   const store = app.transcripts.get(convId);
-  const results = new Map<string, ToolResultBlock>();
-  const calls = new Set<string>();
-  for (const b of turn.blocks) {
-    if (b.type === "tool_result") results.set(b.toolCallId, b);
-    if (b.type === "tool_call") calls.add(b.toolCallId);
-  }
+  const { results, paired } = collectResults(turn.blocks);
   const running = turn.phase === "running";
   const answered = turnHasAnswer(turn);
   return (
@@ -33,7 +28,7 @@ function TurnView({ turn, convId, sessionId, last }: { turn: BtwTurn; convId: st
         {turn.blocks.map((block, i) => {
           const ctx: BlockContext = {
             app, store, convId: `btw:${sessionId}`, key: `${turn.id}:${i}`,
-            live: running, growing: running && last && i === turn.blocks.length - 1, results, calls,
+            live: running, growing: running && last && i === turn.blocks.length - 1, results, paired,
           };
           return <BlockView key={i} block={block} ctx={ctx} />;
         })}

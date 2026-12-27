@@ -3,6 +3,7 @@ import { describe, expect, test } from "bun:test";
 import type { MessageMetadata, QueuedMessageInfo } from "../src/daemon/types";
 import type { AssistantMsg, Msg, SystemMsg, UserMsg } from "../src/state/transcript/model";
 import { emptyTranscript } from "../src/state/transcript/model";
+import { collectResults } from "../src/state/transcript/tools";
 import { reduceTranscript } from "../src/state/transcript/reducer";
 import { resolveText, splitEnvelopes } from "../src/state/attachments";
 import { formatBytes, plainUserText, splitUserText } from "../src/ui/chat/fileenvelope";
@@ -255,6 +256,19 @@ describe("find in chat (PAR-331)", () => {
     const hidden: SystemMsg = { kind: "system", key: "s", text: "secret host", metadata: { ...meta(0, 0), kind: "client_host" } };
     expect(searchMessages([hidden], "secret", env).length).toBe(0);
   });
+});
+
+test("a page starting with a result pairs each later result with its own call", () => {
+  const first = { type: "tool_call" as const, toolCallId: "t", toolName: "bash", input: {}, summary: "first" };
+  const second = { ...first, summary: "second" };
+  const above = { type: "tool_result" as const, toolCallId: "t", toolName: "bash", output: "above", isError: false };
+  const a = { ...above, output: "alpha" }, b = { ...above, output: "beta" };
+  const running = { ...first, summary: "still running" };
+  const { results, paired } = collectResults([above, first, a, second, b, running]);
+  expect(results.get(first)).toBe(a);
+  expect(results.get(second)).toBe(b);
+  expect(results.has(running)).toBe(false);
+  expect([...paired]).toEqual([a, b]);
 });
 
 describe("copy / export (PAR-142, PAR-333)", () => {

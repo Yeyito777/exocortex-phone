@@ -34,10 +34,9 @@ export interface BlockContext {
   live: boolean;
   /** The last block of the live tail (currently growing). */
   growing: boolean;
-  /** Results by toolCallId within the visual message group. */
-  results: ReadonlyMap<string, ToolResultBlock>;
-  /** Tool call ids present in the group (their results render inside the call). */
-  calls: ReadonlySet<string>;
+  /** Each result renders inside its own call when both are in the group. */
+  results: ReadonlyMap<ToolCallBlock, ToolResultBlock>;
+  paired: ReadonlySet<ToolResultBlock>;
 }
 
 export type BlockRenderer<B extends Block = Block> = (props: { block: B; ctx: BlockContext }) => VNode | null;
@@ -57,8 +56,8 @@ export const BlockView = memo(function BlockView({ block, ctx }: { block: Block;
   const other = next.ctx;
   if (block !== next.block || ctx.live !== other.live || ctx.growing !== other.growing ||
       ctx.key !== other.key || ctx.store !== other.store || ctx.app !== other.app) return false;
-  if (block.type === "tool_call") return ctx.results.get(block.toolCallId) === other.results.get(block.toolCallId);
-  if (block.type === "tool_result") return ctx.calls.has(block.toolCallId) === other.calls.has(block.toolCallId);
+  if (block.type === "tool_call") return ctx.results.get(block) === other.results.get(block);
+  if (block.type === "tool_result") return ctx.paired.has(block) === other.paired.has(block);
   return block.type === "thinking" || block.type === "text";
 });
 
@@ -133,7 +132,7 @@ function subagentChild(output: string | null): string | null {
 registerBlockRenderer<ToolCallBlock>("tool_call", ({ block, ctx }) => {
   const daemon = ctx.app.daemon;
   const display = toolCallDisplay(block, daemon.tools.value, daemon.externalStyles.value);
-  const result = ctx.results.get(block.toolCallId);
+  const result = ctx.results.get(block);
   const out = useToolOutput(ctx, block.toolCallId, result);
   // A failed load forces the row open so its retry is visible.
   const open = !!result && (isExpanded(ctx.convId, ctx.key, ctx.app.settings.value.value.expandTools || ctx.app.ui.toolOutput.value) || !!out.error);
@@ -185,7 +184,7 @@ registerBlockRenderer<ToolCallBlock>("tool_call", ({ block, ctx }) => {
 
 /** A result whose call is not in the same message (rare) renders on its own. */
 registerBlockRenderer<ToolResultBlock>("tool_result", ({ block, ctx }) => {
-  if (ctx.calls.has(block.toolCallId)) return null;
+  if (ctx.paired.has(block)) return null;
   const out = useToolOutput(ctx, block.toolCallId, block);
   const open = isExpanded(ctx.convId, ctx.key, false) || !!out.error;
   const toggle = () => {

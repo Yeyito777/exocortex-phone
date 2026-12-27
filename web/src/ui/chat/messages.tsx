@@ -4,7 +4,8 @@ import { memo } from "preact/compat";
 import { useEffect } from "preact/hooks";
 import type { App } from "../../state/app";
 import { elidedRef, elidedRefs } from "../../state/transcript/elided";
-import type { Block, MessageMetadata, ToolResultBlock, ImageRef } from "../../daemon/types";
+import { collectResults } from "../../state/transcript/tools";
+import type { Block, MessageMetadata } from "../../daemon/types";
 import { LEGACY_CALL_STATUS_KIND, MODEL_ONLY_NOTICE_KINDS, CONTEXT_COMPACTION_FINISHED_KIND } from "../../daemon/types";
 import type { AssistantMsg, InstructionsMsg, Msg, PendingAI, SystemMsg, UserMsg } from "../../state/transcript/model";
 import type { TranscriptStore } from "../../state/transcripts";
@@ -379,19 +380,6 @@ function InstructionsRow({ msg, store }: { msg: InstructionsMsg; store: Transcri
   );
 }
 
-function collectResults(blocks: readonly Block[]): { results: Map<string, ToolResultBlock>; calls: Set<string>; images: ImageRef[] } {
-  const results = new Map<string, ToolResultBlock>();
-  const calls = new Set<string>();
-  const images: ImageRef[] = [];
-  for (const b of blocks) {
-    if (b.type === "tool_result") {
-      results.set(b.toolCallId, b);
-      if (b.images?.length) images.push(...b.images);
-    } else if (b.type === "tool_call") calls.add(b.toolCallId);
-  }
-  return { results, calls, images };
-}
-
 /** Merge consecutive thinking fragments for display (PAR-121). */
 function displayBlocks(blocks: readonly Block[], hidden: ReadonlySet<number> | null | undefined): { block: Block; index: number }[] {
   const out: { block: Block; index: number }[] = [];
@@ -412,7 +400,7 @@ function displayBlocks(blocks: readonly Block[], hidden: ReadonlySet<number> | n
  */
 function AssistantRow({ msg, store, meta, fold, live = false, chat = false, group = null }: { msg: AssistantMsg; store: TranscriptStore; meta: MessageMetadata | null; fold: AssistantFold | LiveFold | null; live?: boolean; chat?: boolean; group?: RowGroup }) {
   const app = useApp();
-  const { results, calls, images } = collectResults(msg.blocks);
+  const { results, paired, images } = collectResults(msg.blocks);
   const hidden = fold?.hidden;
   const all = displayBlocks(msg.blocks, hidden);
   // The end of a long turn is what matters: show its last 128 blocks, the rest in the reader.
@@ -457,7 +445,7 @@ function AssistantRow({ msg, store, meta, fold, live = false, chat = false, grou
       {fold && (live ? !status : !!fold.summary) && <TurnFoldRow fold={fold} store={store} working={live} />}
       {live && fold && "revealed" in fold && fold.revealed && <RevealedStep step={fold.revealed} store={store} />}
       {blocks.map(({ block, index }, i) => {
-        const bctx: BlockContext = { app, store, convId: store.convId, key: `${msg.key}/${base + index}`, live, growing: live && first + i === all.length - 1, results, calls };
+        const bctx: BlockContext = { app, store, convId: store.convId, key: `${msg.key}/${base + index}`, live, growing: live && first + i === all.length - 1, results, paired };
         return <BlockView key={base + index} block={block} ctx={bctx} />;
       })}
       {images.length > 0 && <ImageStrip images={images} convId={store.convId} />}
@@ -474,11 +462,11 @@ function AssistantRow({ msg, store, meta, fold, live = false, chat = false, grou
 /** The live turn's newest step, already committed: it shows under the working row (its key matches the committed row's). */
 function RevealedStep({ step, store }: { step: { msg: AssistantMsg; block: number }; store: TranscriptStore }) {
   const app = useApp();
-  const { results, calls } = collectResults(step.msg.blocks);
+  const { results, paired } = collectResults(step.msg.blocks);
   const block = step.msg.blocks[step.block];
   useEffect(() => { const ref = block && elidedRef(block); if (ref) app.elided.want(store.convId, [ref]); }, [block]);
   if (!block) return null;
-  const bctx: BlockContext = { app, store, convId: store.convId, key: `${step.msg.key}/${(step.msg.blockStart ?? 0) + step.block}`, live: true, growing: false, results, calls };
+  const bctx: BlockContext = { app, store, convId: store.convId, key: `${step.msg.key}/${(step.msg.blockStart ?? 0) + step.block}`, live: true, growing: false, results, paired };
   return <BlockView block={block} ctx={bctx} />;
 }
 
