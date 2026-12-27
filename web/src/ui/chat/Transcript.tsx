@@ -426,6 +426,7 @@ function TranscriptBody({ store, state, previewing }: { store: TranscriptStore; 
   const positioned = useRef(false);
   const lastScrollAt = useRef(0);
   const lastTop = useRef(0);
+  const placedHeight = useRef(0);
   const heights = useRef(new Map<string, number>());
   /** Top padding = estimated height of the rows above the window + drift. */
   const drift = useRef(0);
@@ -776,6 +777,7 @@ function TranscriptBody({ store, state, previewing }: { store: TranscriptStore; 
     const sc = scroller.current;
     const ct = content.current;
     if (!sc || !ct || !sc.clientHeight) return;
+    placedHeight.current = sc.clientHeight;
     applyPad();
 
     if (!positioned.current) {
@@ -990,6 +992,12 @@ function TranscriptBody({ store, state, previewing }: { store: TranscriptStore; 
   const onScroll = () => {
     const sc = scroller.current;
     if (!sc) return;
+    // WebKit can clamp against the taller viewport before it restores
+    // the home indicator inset when the keyboard closes. That scroll can
+    // arrive before ResizeObserver and look like a swipe up by the inset.
+    if (follow.current && sc.clientHeight > placedHeight.current && !app.ui.touching.peek()) {
+      layout.current.correct();
+    }
     // Reflow can clamp scrollTop before ResizeObserver runs. That scroll
     // belongs to the rotation, not a drag to the tail. Keep the old line
     // until correct() can measure it at the new width.

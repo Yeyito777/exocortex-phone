@@ -1,14 +1,17 @@
-/** Offline mobile transcript checks. Build first, then EXO_E2E_CHROMIUM=… bun e2e/field-scroll.ts */
+/** Offline mobile transcript checks. Build first, then EXO_E2E_CHROMIUM=… bun e2e/field-scroll.ts [--webkit] */
 import assert from "node:assert/strict";
-import { chromium, devices } from "playwright-core";
+import { chromium, devices, webkit } from "playwright-core";
 import type { FakeBridge } from "../src/bridge/fake";
 import type { App } from "../src/state/app";
 import { emptyTranscript, type Msg } from "../src/state/transcript/model";
 import { summary } from "../test/fake-daemon";
 
-const browser = await chromium.launch({ executablePath: process.env.EXO_E2E_CHROMIUM, args: ["--disable-background-networking", "--host-resolver-rules=MAP * ~NOTFOUND"] });
+const useWebKit = process.argv.includes("--webkit");
+const browser = useWebKit ? await webkit.launch() : await chromium.launch({ executablePath: process.env.EXO_E2E_CHROMIUM, args: ["--disable-background-networking", "--host-resolver-rules=MAP * ~NOTFOUND"] });
 const portrait = { width: 390, height: 844 };
-const page = await browser.newPage({ ...devices["iPhone 13"], viewport: portrait, offline: true, serviceWorkers: "block" });
+// WebKit aborts offline navigations before Playwright can fulfill them.
+// The route below serves only bundled files and aborts everything else.
+const page = await browser.newPage({ ...devices["iPhone 13"], viewport: portrait, offline: !useWebKit, serviceWorkers: "block" });
 page.setDefaultTimeout(5000);
 const errors: Error[] = [];
 page.on("pageerror", (error) => errors.push(error));
