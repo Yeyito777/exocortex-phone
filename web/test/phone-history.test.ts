@@ -99,6 +99,33 @@ for (const reopened of [false, true]) {
   });
 }
 
+for (const stale of ["absent", "previous"] as const) {
+  test(`a stale open cannot redirect the next follow-up (aside: ${stale})`, async () => {
+    const { app, daemon, loads } = await setup();
+    const aside = (sessionId: string) => ({
+      sessionId, query: "aside", provider: "anthropic" as const, model: "m", startedAt: 1, endedAt: 2,
+      phase: "complete" as const, text: "answer", status: "Complete",
+    });
+    app.start();
+    await until(() => app.client.status.peek() === "ready");
+    app.openConversation("a");
+    await until(() => loads().length === 1);
+    app.openConversation("b");
+    await until(() => loads().length === 2);
+    app.openConversation("a");
+    await until(() => loads().length === 3);
+    daemon.reply(loads()[2]!, page([fresh], { btw: aside("current") }));
+    await until(() => app.ops.btw.peek("a")?.sessionId === "current");
+    daemon.reply(loads()[0]!, page([original], { btw: stale === "absent" ? null : aside("previous") }));
+    await app.client.probe();
+    expect(app.transcripts.get("a").current.messages[0]?.kind).toBe("user");
+    expect(app.ops.btw.ask("a", "follow up")).toBeNull();
+    await app.client.probe();
+    expect(daemon.received.find(cmd => cmd.type === "btw_followup" || cmd.type === "btw_query"))
+      .toMatchObject({ type: "btw_followup", sessionId: "current", query: "follow up" });
+  });
+}
+
 test("only the matching live preview paints, never entering history or storage", async () => {
   const { app, daemon, loads } = await setup();
   app.start();

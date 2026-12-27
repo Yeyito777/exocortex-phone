@@ -103,7 +103,8 @@ export class Ops {
   /** Every daemon event, before the App routes it. True = consumed (the App skips it). */
   observe(e: Event, prev: ConversationSummary | undefined): boolean {
     if (this.notify.observe(e, prev)) return true;
-    if (this.btw.apply(e)) return true;
+    // App applies a loaded aside only after accepting the page's request id.
+    if (e.type !== "conversation_loaded" && this.btw.apply(e)) return true;
     if (this.accounts.apply(e)) return true;
     switch (e.type) {
       case "usage_update":

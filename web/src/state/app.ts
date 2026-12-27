@@ -713,6 +713,7 @@ export class App {
         // An A → B → A switch can have two opens in flight. An older page
         // cannot finish the latest spinner or replace its render-only preview.
         if (e.reqId && store.loadReqId && (e.reqId !== store.loadReqId || !store.loading.peek())) return;
+        this.ops.btw.apply(e);
         dlog("[app] conversation_loaded", e.reqId, "latest", store.loadReqId, "entries", e.entries.length);
         store.dispatch(e);
         store.loading.value = false;
