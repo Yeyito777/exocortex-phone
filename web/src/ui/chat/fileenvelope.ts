@@ -5,7 +5,7 @@
  * file chips; the body is the extracted text the model saw (PAR-114).
  */
 import { trimNewlines } from "./newlines";
-import { trailingDocuments } from "../../util/file-envelopes";
+import { inlineDocuments, trailingDocuments } from "../../util/file-envelopes";
 
 export type UserPart = { kind: "text"; text: string } | { kind: "file"; name: string; sizeBytes: number; truncated: boolean; body: string };
 
@@ -32,7 +32,7 @@ export function splitUserText(text: string): UserPart[] {
   let cursor = 0;
   const pushText = (s: string) => { const t = s.trim(); if (t) parts.push({ kind: "text", text: t }); };
   const documents = trailingDocuments(text);
-  for (const m of documents ?? text.matchAll(ENVELOPE)) {
+  for (const m of documents ?? inlineDocuments(text, ENVELOPE)) {
     pushText(text.slice(cursor, m.index));
     const name = decodeName(m[1] ?? "");
     // The body starts with "[Attached file: name]"; the rest is the extracted text.

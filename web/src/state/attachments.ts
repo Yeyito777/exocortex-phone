@@ -19,7 +19,7 @@ import type { Bridge, MediaFile } from "../bridge/types";
 import type { ImageAttachment } from "../daemon/types";
 import type { ImageMediaType } from "../daemon/protocol/messages";
 import { uuid } from "../util/id";
-import { trailingDocuments } from "../util/file-envelopes";
+import { inlineDocuments, trailingDocuments } from "../util/file-envelopes";
 import type { DraftLoadState } from "./drafts";
 import { keySegment, type Persist } from "./persist";
 
@@ -130,7 +130,7 @@ export function splitEnvelopes(text: string): { text: string; files: FileItem[] 
   const files: FileItem[] = [];
   if (!text.includes("<exocortex_file ")) return { text, files };
   let stripped = "", cursor = 0;
-  for (const m of trailingDocuments(text) ?? text.matchAll(ENVELOPE_RE)) {
+  for (const m of trailingDocuments(text) ?? inlineDocuments(text, ENVELOPE_RE, "\n</exocortex_file>")) {
     const [, b64 = "", size, truncated, body = ""] = m;
     let start = m.index;
     while (start > cursor && text[start - 1] === "\n") start--;

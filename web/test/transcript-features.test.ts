@@ -4,6 +4,7 @@ import type { MessageMetadata, QueuedMessageInfo } from "../src/daemon/types";
 import type { AssistantMsg, Msg, SystemMsg, UserMsg } from "../src/state/transcript/model";
 import { emptyTranscript } from "../src/state/transcript/model";
 import { reduceTranscript } from "../src/state/transcript/reducer";
+import { resolveText, splitEnvelopes } from "../src/state/attachments";
 import { formatBytes, plainUserText, splitUserText } from "../src/ui/chat/fileenvelope";
 import { footerMetadata, formatFinishTime, localDayKey, metadataLabel, metadataParts, metadataText, segmentMetadata } from "../src/ui/chat/metadata";
 import { exportTranscript, msgPlainText } from "../src/ui/chat/plaintext";
@@ -168,6 +169,36 @@ describe("file envelopes (PAR-114)", () => {
     expect(parts).toHaveLength(3);
     expect(parts[1]).toEqual({ kind: "file", name, sizeBytes: 85, truncated: false, body });
     expect(plainUserText(doc)).toBe("[file: queries[0].xml]");
+  });
+  for (const marker of ["prompt", "document"]) {
+    test(`literal envelope examples in the ${marker} cannot promote document text into the draft`, () => {
+      const prompt = marker === "prompt" ? 'Find "<exocortex_file " inside the sample.' : "review";
+      const example = marker === "document" ? '\n<exocortex_file name_base64="..."' : "";
+      const body = "first\n</exocortex_file>\n" + example + "\nrest of the document";
+      const file = { kind: "file" as const, id: "f", name: "sample.xml", text: body, sizeBytes: body.length, truncated: false };
+      const wire = resolveText(prompt, [file]);
+      const restored = splitEnvelopes(wire);
+      expect(restored.text).toBe(prompt);
+      expect(restored.files.map(f => f.text)).toEqual([body]);
+      expect(splitUserText(wire)).toEqual([
+        { kind: "text", text: prompt },
+        { kind: "file", name: file.name, sizeBytes: body.length, truncated: false, body },
+      ]);
+    });
+  }
+  test("a legacy inline chip after a current document keeps its own body", () => {
+    const old = `<exocortex_file name_base64="${b64("old.txt")}" size_bytes="3">\nold\n</exocortex_file>`;
+    const parts = splitUserText(env1 + "\n\n" + old);
+    expect(parts).toHaveLength(2);
+    expect(parts[1]).toEqual({ kind: "file", name: "old.txt", sizeBytes: 3, truncated: false, body: "old" });
+  });
+  test("an unfinished list after an inline file stays literal", () => {
+    const rest = env1.slice(0, env1.indexOf("Line one")).repeat(2500);
+    const text = "before " + env1 + "\nafter " + rest;
+    expect(splitEnvelopes(text).text).toBe(("before \nafter " + rest).trim());
+    expect(splitUserText(text).at(-1)).toEqual({ kind: "text", text: ("after " + rest).trim() });
+    expect(splitEnvelopes(rest)).toEqual({ text: rest, files: [] });
+    expect(splitUserText(rest)).toEqual([{ kind: "text", text: rest.trim() }]);
   });
   test("parsed into chips with name, size, truncation and the extracted body", () => {
     const parts = splitUserText(`Please read this\n\n${env1}`);
