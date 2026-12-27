@@ -298,8 +298,56 @@ try {
   assert.equal(await editor.inputValue(), "/new");
   console.log("PASS disabled Run with hardware keyboard");
 
+  // A second navigation can arrive before the first smooth scroll has
+  // moved even one pixel. Inspect its destination without a timing sleep.
+  await page.emulateMedia({ reducedMotion: "no-preference" });
+  const targets = await page.evaluate(async () => {
+    const app = (window as any).__exoApp as App;
+    const pager = document.querySelector<HTMLElement>(".pager")!;
+    const scroll = pager.scrollTo.bind(pager);
+    const destinations: number[] = [];
+    pager.scrollTo = ((opts: ScrollToOptions) => {
+      destinations.push(opts.left! / pager.clientWidth);
+      scroll(opts);
+    }) as typeof pager.scrollTo;
+    try {
+      app.setPage("sidebar");
+      await Promise.resolve();
+      app.setPage("chat");
+      await Promise.resolve();
+      return destinations;
+    } finally {
+      pager.scrollTo = scroll;
+    }
+  });
+  assert.deepEqual(targets, [1, 2], "the second navigation must cancel the pending scroll to the sidebar");
+  await page.emulateMedia({ reducedMotion: "reduce" });
+  await editor.focus();
+  // The last scroll callback from Chat can run after Back was requested,
+  // before the browser paints the programmatic change to the sidebar.
+  const destination = await page.evaluate(async () => {
+    const app = (window as any).__exoApp as App;
+    const pager = document.querySelector(".pager")!;
+    const schedule = window.setTimeout;
+    const callbacks: VoidFunction[] = [];
+    try {
+      window.setTimeout = ((fn: VoidFunction, ms: number) => {
+        if (ms !== 110 && ms !== 60) return schedule(fn, ms);
+        callbacks.push(fn);
+        return 0;
+      }) as typeof window.setTimeout;
+      pager.dispatchEvent(new Event("scroll"));
+    } finally {
+      window.setTimeout = schedule;
+    }
+    if (callbacks.length !== 1) throw Error("missing pager scroll callback");
+    app.setPage("sidebar");
+    await Promise.resolve();
+    callbacks[0]!();
+    return app.ui.page.peek();
+  });
+  assert.equal(destination, "sidebar", "a stale Chat scroll cannot reverse Back");
   // A failed send can restore its reply while the chat is offscreen.
-  await page.evaluate(() => ((window as any).__exoApp as App).setPage("sidebar"));
   await page.waitForFunction(() => {
     const pager = document.querySelector(".pager")!;
     return pager.scrollLeft === pager.clientWidth && document.activeElement?.tagName !== "TEXTAREA";

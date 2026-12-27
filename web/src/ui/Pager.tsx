@@ -45,12 +45,22 @@ export function Pager({ children }: { children: [ComponentChildren, ComponentChi
     if (el) el.scrollLeft = indexOf(app.ui.page.peek()) * el.clientWidth;
   }, []);
 
-  // Programmatic page changes (tap a chat, back buttons).
-  useEffect(() => {
+  // Claim programmatic navigation during layout. A scroll timer from the
+  // previous page can fire before a passive effect, undoing the tap.
+  useLayoutEffect(() => {
     const el = ref.current;
     if (!el || dragging.current) return;
     const target = indexOf(page) * el.clientWidth;
-    if (Math.abs(el.scrollLeft - target) < 2) return;
+    if (Math.abs(el.scrollLeft - target) < 2) {
+      // A second tap can reverse a smooth scroll before its first frame.
+      // The old animation would otherwise finish on the wrong page.
+      if (programmatic.current !== null) {
+        el.scrollTo({ left: target, behavior: "auto" });
+        programmatic.current = null;
+        app.ui.paging.value = false;
+      }
+      return;
+    }
     programmatic.current = performance.now();
     // WebKit keeps a focused field in view and cancels the scroll: a field on the page being
     // left gives up focus (and the keyboard), like it does when swiping away.
