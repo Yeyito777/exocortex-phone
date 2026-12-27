@@ -261,6 +261,8 @@ export interface ReplayConversationCommand {
   convId: string;
   /** Client-originated timestamp for the replayed assistant turn. */
   startedAt: number;
+  /** Last prompt the client reviewed. Optional for older clients and incomplete views. */
+  expectedLastUser?: UnwindConversationCommand["expectedLastUser"];
 }
 
 export interface CompactConversationCommand {
@@ -269,6 +271,8 @@ export interface CompactConversationCommand {
   convId: string;
   /** Client-originated timestamp used for progress and cancellation state. */
   startedAt: number;
+  /** Last prompt the client reviewed. Optional for older clients and incomplete views. */
+  expectedLastUser?: UnwindConversationCommand["expectedLastUser"];
 }
 
 /** Start an isolated BTW thread owned by a conversation until explicitly closed. */
@@ -953,6 +957,8 @@ export interface TrimConversationCommand {
   convId: string;
   mode: TrimMode;
   count: number;
+  /** Last prompt the client reviewed. Optional for older clients and incomplete views. */
+  expectedLastUser?: UnwindConversationCommand["expectedLastUser"];
 }
 
 export interface DeleteConversationCommand {
