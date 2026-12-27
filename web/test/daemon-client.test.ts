@@ -28,6 +28,23 @@ describe("DaemonClient", () => {
     expect(caps.capabilities).toContain("sidebar-state-patch");
   });
 
+  test("sidebar undo acknowledgements are negotiated per channel at bootstrap", async () => {
+    const { bridge, daemon, client } = await setup();
+    daemon.on("ping", (cmd, d) => d.reply(cmd, { type: "pong", sidebarUndoAck: true }));
+    client.start();
+    await until(() => client.status.peek() === "ready");
+    expect(client.sidebarUndoAck).toBe(true);
+    daemon.handlers.delete("ping");
+    await client.probe(); // Ordinary status-only pongs omit the capability.
+    expect(client.sidebarUndoAck).toBe(true);
+    bridge.dropSSH();
+    await until(() => client.status.peek() === "offline");
+    expect(client.sidebarUndoAck).toBe(false);
+    bridge.setSSH({ state: "connected" });
+    await until(() => client.connections.peek() === 2);
+    expect(client.sidebarUndoAck).toBe(false);
+  });
+
   test("events reach listeners before the request resolves; error rejects by reqId", async () => {
     const { daemon, client } = await setup();
     const seen: string[] = [];

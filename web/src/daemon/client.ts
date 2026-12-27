@@ -151,9 +151,11 @@ export class DaemonClient {
   private writeChain: Promise<unknown> = Promise.resolve();
   private reqSeq = 0;
   private taggedSends = false;
+  private taggedSidebarUndo = false;
 
   /** Negotiated by the readiness probe on this channel only. */
   get directSendIds(): boolean { return this.taggedSends; }
+  get sidebarUndoAck(): boolean { return this.taggedSidebarUndo; }
 
   private readonly pending = new Map<string, Pending>();
   private readonly eventListeners = new Set<(events: Event[]) => void>();
@@ -401,6 +403,7 @@ export class DaemonClient {
       const pong = await this.request({ type: "ping" }, { timeoutMs: this.opts.handshakeTimeoutMs, waitForReady: false, accept: (e) => e.type === "pong" });
       if (this.generation !== generation) return;
       this.taggedSends = pong.type === "pong" && pong.directSendIds === true;
+      this.taggedSidebarUndo = pong.type === "pong" && pong.sidebarUndoAck === true;
       this.latencyS.value = Date.now() - t0;
       this.attempt = 0;
       this.errorS.value = null;
@@ -429,6 +432,7 @@ export class DaemonClient {
     if (!this.channelId && this.statusS.value === "offline" && retry) return;
     this.channelId = null;
     this.taggedSends = false;
+    this.taggedSidebarUndo = false;
     this.generation += 1;
     this.statusS.value = "offline";
     if (error && error !== "stopped") this.errorS.value = error;

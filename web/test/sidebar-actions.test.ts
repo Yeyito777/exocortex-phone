@@ -16,14 +16,14 @@ afterEach(() => { app?.dispose(); app = null; });
 
 const folder = (id: string, extra: Partial<FolderSummary> = {}): FolderSummary => ({ id, name: id, parentId: null, createdAt: 1, updatedAt: 1, pinned: false, sortOrder: 0, ...extra });
 
-async function ready(convs = [summary("a", { sortOrder: 0 }), summary("b", { sortOrder: 1 }), summary("c", { sortOrder: 2, folderId: "f" })], folders = [folder("f", { sortOrder: 5 })]) {
+async function ready(convs = [summary("a", { sortOrder: 0 }), summary("b", { sortOrder: 1 }), summary("c", { sortOrder: 2, folderId: "f" })], folders = [folder("f", { sortOrder: 5 })], options: { sidebarUndoAck?: true } = {}) {
   const bridge = new FakeBridge();
   await bridge.start();
   const daemon = new FakeDaemon(bridge);
   app = new App(bridge);
   await app.hydrate();
   daemon.on("ping", (cmd, d) => {
-    d.reply(cmd, { type: "pong" });
+    d.reply(cmd, { type: "pong", ...options });
     if (!(cmd as { updateStatusOnly?: boolean }).updateStatusOnly) d.push({ type: "conversations_list", conversations: convs, folders }, { type: "queue_updated", messages: [] });
   });
   daemon.on("list_conversations", (cmd, d) => d.reply(cmd, { type: "conversations_list", conversations: convs, folders }));
@@ -179,6 +179,17 @@ describe("delete, undo, redo", () => {
   });
 
   for (const type of ["undo_delete", "redo_delete"] as const) {
+    test(`a peer patch in an earlier batch cannot acknowledge ${type} on a supporting daemon`, async () => {
+      const { app, daemon } = await ready(undefined, undefined, { sidebarUndoAck: true });
+      daemon.on(type, (_, d) => d.push({ type: "sidebar_state_patched", conversations: [summary("a", { title: "peer" })] }));
+      const action = type === "undo_delete" ? app.sidebarActions.undoDelete() : app.sidebarActions.redoDelete();
+      await until(() => app.sidebar.conversations.peek().get("a")?.title === "peer");
+      daemon.reply(daemon.received.find(c => c.type === type)!, { type: "error", message: "empty trash" });
+      expect(await action).toBe(false);
+      expect(lastToast(app)).toContain("empty trash");
+      expect(app.sidebarActions.snackbar.peek()).toBeNull();
+    });
+
     test(`a peer patch cannot mask a refusal of ${type} after native handoff`, async () => {
       const { app, daemon } = await ready();
       daemon.on(type, (cmd, d) => d.push(
@@ -211,6 +222,23 @@ describe("delete, undo, redo", () => {
       expect(app.sidebarActions.snackbar.peek()).toBeNull();
     });
   }
+
+  test("a supporting daemon finishes Undo after the whole restore and reveals the first restored chat", async () => {
+    const { app, daemon } = await ready(undefined, undefined, { sidebarUndoAck: true });
+    daemon.on("undo_delete", (cmd, d) => {
+      d.reply(cmd, { type: "conversation_restored", summary: summary("first") });
+      d.reply(cmd, { type: "conversation_restored", summary: summary("second") });
+      d.push({ type: "sidebar_state_patched", conversations: [summary("first"), summary("second")] });
+    });
+    const action = app.sidebarActions.undoDelete();
+    await until(() => app.sidebar.conversations.peek().has("second"));
+    const early = app.sidebarActions.snackbar.peek();
+    daemon.reply(daemon.received.find(c => c.type === "undo_delete")!, { type: "ack" });
+    expect(await action).toBe(true);
+    expect(early).toBeNull();
+    expect(app.sidebarActions.reveal.peek()?.key).toBe("c:first");
+    expect(app.sidebarActions.snackbar.peek()?.text).toBe("Undone");
+  });
 
   test("bulk delete sends one delete_conversations; Nothing to undo is reported", async () => {
     const { app, daemon } = await ready();

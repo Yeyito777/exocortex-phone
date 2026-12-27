@@ -14,7 +14,8 @@
  * pin/pin_folder/mute_folder/pin_sidebar_items/move_sidebar_items/create/rename/
  * delete folder → sidebar_state_patched; mute → conversation_updated;
  * delete → conversation_deleted; clone/undo/redo → conversation_restored{reqId};
- * a refused move → conversations_list{reqId}; undo/redo are async (no barrier).
+ * a refused move → conversations_list{reqId}; async undo/redo → ack on
+ * supporting daemons, otherwise restore events or a patch (no barrier).
  */
 import { batch, effect, signal } from "@preact/signals";
 import type { CommandInput, ConversationSummary, Event, FolderSummary, SidebarItemRef } from "../daemon/types";
@@ -358,20 +359,21 @@ export class SidebarActions {
   }
 
   private async undoRedo(type: "undo_delete" | "redo_delete"): Promise<boolean> {
-    const restored: string[] = [];
+    let first: string | undefined;
+    const waitForAck = this.app.client.sidebarUndoAck;
     const ok = await this.mutate({ type }, {
       noBarrier: true,
       accept: (e) => {
-        if (e.type === "conversation_restored") { restored.push(e.summary.id); return true; }
-        return e.type === "folder_instructions_updated";
+        if (e.type === "conversation_restored") first ??= e.summary.id;
+        return !waitForAck && (e.type === "conversation_restored" || e.type === "folder_instructions_updated");
       },
-      // Sidebar-state undos (folders) answer with broadcasts only; they always end with a patch.
-      resolveOn: (e) => e.type === "sidebar_state_patched" || e.type === "conversation_moved",
+      // Only older daemons rely on an untagged patch. A peer can produce
+      // that patch even when our own undo is about to be refused.
+      resolveOn: (e) => !waitForAck && (e.type === "sidebar_state_patched" || e.type === "conversation_moved"),
       failure: type === "undo_delete" ? "Could not undo" : "Could not redo",
     });
     if (!ok) return false;
     this.app.haptic("light");
-    const first = restored[0];
     if (type === "undo_delete") {
       if (first) this.revealItem(convKey(first), true);
       this.showSnackbar("Undone", { label: "Redo", run: () => void this.redoDelete() });
