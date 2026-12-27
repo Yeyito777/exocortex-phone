@@ -932,12 +932,22 @@ export class App {
       ...(preview ? { chatPreview: true as const } : {}),
       ...(!ownerChat && !historyBase ? { initialBackfill: { reqId: this.client.newReqId("hist"), turns: INITIAL_BACKFILL_TURNS } } : {}),
     };
-    const options = { historyBase: historyBase ?? undefined, accept: (e: Event) => e.type === "conversation_loaded", waitForReady: false };
+    const options = {
+      historyBase: historyBase ?? undefined, accept: (e: Event) => e.type === "conversation_loaded" && e.convId === convId, waitForReady: false,
+      // An open subscribes on the daemon. Recheck both the first write and
+      // any full-page retry after a bad delta, even after A → B → A.
+      beforeWrite: () => {
+        if (this.ui.openConvId.peek() !== convId || store.loadReqId !== reqId || this.transcripts.peek(convId) !== store) {
+          throw new Error("Conversation load superseded.");
+        }
+      },
+    };
     const req = ctx ? ctx.request(cmd, options) : this.client.request(cmd, options);
     req.catch((err: unknown) => {
       if (store.loadReqId !== reqId) return;
       store.preview.value = null;
       store.loading.value = false;
+      if (this.ui.openConvId.peek() !== convId) return;
       store.loadError.value = err instanceof DaemonError ? err.message : "The conversation did not respond. Retry to resync; your draft is safe.";
     });
   }

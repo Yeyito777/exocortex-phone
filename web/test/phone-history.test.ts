@@ -32,7 +32,7 @@ async function setup() {
     d.push({ type: "conversations_list", conversations: chats, folders: [] });
   });
   const loads = () => daemon.received.filter((c): c is LoadConversationCommand => c.type === "load_conversation");
-  return { app, daemon, loads };
+  return { app, bridge, daemon, loads };
 }
 
 test("opening before the channel connects requests only the last selection, once", async () => {
@@ -47,6 +47,57 @@ test("opening before the channel connects requests only the last selection, once
   expect(loads()[0]?.initialBackfill).toBeUndefined();
   expect(daemon.types().indexOf("load_conversation")).toBeLessThan(daemon.types().indexOf("ping"));
 });
+
+test("a blocked write cannot make superseded opens subscribe to chats the reader left", async () => {
+  const { app, bridge, loads } = await setup();
+  app.start();
+  await until(() => app.client.status.peek() === "ready");
+  let release!: () => void;
+  bridge.handlers["channel.write"] = ({ data }) => {
+    if (data.includes("list_tasks")) return new Promise<void>(resolve => { release = resolve; });
+  };
+  app.client.send({ type: "list_tasks" });
+  await until(() => !!release);
+  app.openConversation("a");
+  app.openConversation("b");
+  app.openConversation("a");
+  release();
+  await app.client.probe();
+  expect(loads().map(c => c.convId)).toEqual(["a"]);
+  expect(app.transcripts.peek("b")?.loading.peek()).toBe(false);
+  expect(app.transcripts.peek("b")?.loadError.peek()).toBeNull();
+  expect(app.transcripts.peek("a")?.loading.peek()).toBe(true);
+});
+
+for (const reopened of [false, true]) {
+  test(`a stale cache retry cannot reopen an unsubscribed chat${reopened ? " over a newer request" : ""}`, async () => {
+    const { app, daemon, loads } = await setup();
+    const a = app.transcripts.get("a");
+    a.dispatch(page([original]));
+    await until(() => !!a.historyBase);
+    app.openConversation("a");
+    app.start();
+    await until(() => !!loads()[0]?.cachedEntryHashes && app.client.status.peek() === "ready");
+    app.openConversation("b");
+    await app.client.probe();
+    if (reopened) {
+      app.openConversation("a");
+      await app.client.probe();
+    }
+    const active = loads().at(-1)!;
+    daemon.reply(loads()[0]!, page([], { entryOrder: [-1000] }));
+    daemon.push({ type: "conversation_updated", summary: summary("b", { title: "barrier" }) });
+    await until(() => app.sidebar.conversations.peek().get("b")?.title === "barrier");
+    await app.client.probe();
+    expect(loads().map(c => c.convId)).toEqual(reopened ? ["a", "b", "a"] : ["a", "b"]);
+    expect(a.loadError.peek()).toBeNull();
+    expect(a.loading.peek()).toBe(reopened);
+    daemon.reply(active, page([fresh], { convId: active.convId }));
+    const store = app.transcripts.get(active.convId);
+    await until(() => !store.loading.peek());
+    expect(store.current.messages[0]?.kind).toBe("user");
+  });
+}
 
 test("only the matching live preview paints, never entering history or storage", async () => {
   const { app, daemon, loads } = await setup();
@@ -66,6 +117,7 @@ test("only the matching live preview paints, never entering history or storage",
   expect(store.historyBase).toBeNull();
   app.openConversation("b");
   expect(store.preview.peek()).toBeNull();
+  await until(() => loads().length === 2); // let B reach native before switching back
   app.openConversation("a");
   await until(() => loads().length === 3);
   app.handleEvent(preview);
