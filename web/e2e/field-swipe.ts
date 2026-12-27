@@ -169,7 +169,21 @@ try {
   });
   await page.locator(".att-tray").waitFor();
   await checkSend();
+  // A rejection can leave his reply, the error and the attachment in
+  // place at once. Check hit testing before Playwright can scroll a
+  // clipped button into view on our behalf.
+  await page.evaluate(() => ((window as any).__exoApp as App).composer.setError("c1",
+    "Message exceeds the 12 MB attachment budget. Remove an item before sending."));
+  await page.locator(".composer-error").waitFor();
+  await checkSend();
+  for (const selector of [".att-remove", ".reply-bar-close", ".composer-error-close", ".composer .send"]) {
+    assert.ok(await page.locator(selector).evaluate(el => {
+      const r = el.getBoundingClientRect();
+      return el.contains(document.elementFromPoint(r.left + r.width / 2, r.top + r.height / 2));
+    }), `${selector} is clipped behind another row`);
+  }
   await page.locator(".att-remove").tap();
+  await page.locator(".att-tray").waitFor({ state: "hidden" });
   await send.tap();
   assert.deepEqual((await held()).at(-1), ["c1", draft, "m1"]);
   await rotate(false, 0);

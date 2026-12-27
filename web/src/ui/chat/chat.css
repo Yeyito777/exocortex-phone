@@ -1,4 +1,6 @@
 .chat-page {
+  /* Its content box excludes the space occupied by the keyboard. */
+  container: chat / size;
   display: flex;
   flex-direction: column;
   height: 100%;
