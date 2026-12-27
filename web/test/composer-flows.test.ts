@@ -342,13 +342,20 @@ describe("guards and small commands (PAR-211, 212, 216, 217, 232)", () => {
 });
 
 describe("vision check (PAR-193)", () => {
-  test("images on a model without vision are refused before sending", async () => {
+  for (const text of ["look", "//go"]) test(`images on a model without vision are refused before sending ${text}`, async () => {
     const { daemon, app } = await ready({ conversations: [summary("c1", { provider: "openai", model: "gpt-6-luna" })] });
     app.daemon.providers.value = app.daemon.providers.value.map((p) => p.id !== "openai" ? p : { ...p, models: p.models.map((m) => (m.id === "gpt-6-luna" ? { ...m, supportsImages: false } : m)) });
     await inChat(app);
-    expect(await submitPrompt(app, "look", { imageCount: 1 })).toBe(false);
+    daemon.on("send_message", (cmd, d) => d.reply(cmd, { type: "ack" }));
+    const photo = { kind: "image", id: "camera", name: "photo.png", mediaType: "image/png", base64: "AQID", sizeBytes: 3 } as const;
+    app.attachments.set("c1", [photo]);
+    app.drafts.set("c1", text);
+    const result = await submitPrompt(app, text);
+    expect(sent(daemon, "send_message")).toHaveLength(0);
+    expect(result).toBe(false);
     expect(app.composer.error("c1")).toBe("Image inputs are not supported by openai/gpt-6-luna. Remove the attachment or switch to a vision-capable model.");
-    expect(sent(daemon, "send_message")).toEqual([]);
+    expect(app.drafts.get("c1")).toBe(text);
+    expect(app.attachments.get("c1")).toEqual([photo]);
   });
 });
 

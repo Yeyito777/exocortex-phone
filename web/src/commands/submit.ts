@@ -16,7 +16,7 @@ import { NOT_ON_PHONE } from "./builtin/info";
 import { slashEnv, type CommandScope } from "./env";
 import { INLINE_COMMANDS, parseInline } from "./inline";
 import { expandMacros } from "./macros";
-import { modelInfo } from "../state/models";
+import { modelInfo, type Generation } from "../state/models";
 import { getCommand } from "./registry";
 import { runCommand, showNotice } from "./run";
 import { invocation, resolveShorthands, unescapeLiteral } from "./syntax";
@@ -71,9 +71,17 @@ export async function submitPrompt(app: App, text: string, opts: SubmitOptions =
     ...route, ...(images ? { images } : {}),
   }, prepare);
 
+  const acceptsImages = ({ provider, model }: Generation): boolean => {
+    if (!imageCount || modelInfo(app.daemon.providers.value, provider, model)?.supportsImages !== false) return true;
+    return fail(`Image inputs are not supported by ${provider}/${model}. Remove the attachment or switch to a vision-capable model.`);
+  };
+
   // `//` sends one literal slash and skips commands, modifiers and macros.
   const literal = unescapeLiteral(text);
-  if (literal !== null) return deliver(literal.trim(), { timing: opts.timing });
+  if (literal !== null) {
+    if (!acceptsImages(app.generation.complete(scope.convId, scope.draftId))) return false;
+    return deliver(literal.trim(), { timing: opts.timing });
+  }
 
   const env = slashEnv(app, scope);
   const resolved = resolveShorthands(env, text.trim());
@@ -122,10 +130,7 @@ export async function submitPrompt(app: App, text: string, opts: SubmitOptions =
   }
 
   // Images need a vision-capable model (after any /model modifier).
-  const target = inline.selection ?? g;
-  if (imageCount > 0 && modelInfo(app.daemon.providers.value, target.provider, target.model)?.supportsImages === false) {
-    return fail(`Image inputs are not supported by ${target.provider}/${target.model}. Remove the attachment or switch to a vision-capable model.`);
-  }
+  if (!acceptsImages(inline.selection ?? g)) return false;
 
   const selection = inline.selection;
   const convId = scope.convId;
