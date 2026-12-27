@@ -75,7 +75,9 @@ export function macroCatalog(env: MacroEnvironment | null | undefined): MacroCat
   return catalog;
 }
 
-const MACRO_RE = /(?<=^|\s)(\/[\w-]+(?:[ \t]+[\w-]+)*)/gm;
+// Keep /go/bin and /go.sh literal. Include word characters in the
+// lookahead so backtracking cannot match a shorter macro in a path.
+const MACRO_RE = /(?<=^|\s)(\/[\w-]+(?![\w/-]|\.[\w-])(?:[ \t]+[\w-]+)*)/gm;
 
 /** Expand macros anywhere in `text` (TUI `expandMacros`). URLs and paths are untouched. */
 export function expandMacros(text: string, env: MacroEnvironment | null | undefined): string {

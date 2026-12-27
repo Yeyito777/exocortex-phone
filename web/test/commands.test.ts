@@ -50,6 +50,12 @@ describe("macros (PAR-207/208)", () => {
     // Expansion text containing a slash word is not expanded again.
     expect(expandMacros("/todo", ENV_PATHS)).toBe("Make a <name>-todo.md for this with items - [ ] and finish it sequentially.");
   });
+  test("absolute paths and file extensions cannot expand macro names, punctuation still can", () => {
+    const paths = "see /go/bin /plan/other /commit/ /html.sh /tool.log /go.tar.gz";
+    expect(expandMacros(paths, ENV_PATHS)).toBe(paths);
+    expect(expandMacros("/go.", ENV_PATHS)).toBe("Go ahead and implement that.");
+    expect(expandMacros("/go, then /fix!", ENV_PATHS)).toBe("Go ahead and implement that, then Go ahead and fix it!");
+  });
   test("a long pasted paragraph after a macro only probes possible catalog prefixes", () => {
     const catalog = macroCatalog(ENV_PATHS);
     const original = catalog.expansions;

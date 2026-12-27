@@ -121,6 +121,15 @@ describe("messages: escapes, macros, inline modifiers (PAR-203, 207, 209)", () =
     expect(app.composer.error("c1")).toBe("Not sent: boom");
   });
 
+  test("a path starting with a macro name reaches the daemon literally", async () => {
+    const { daemon, app } = await ready();
+    daemon.on("send_message", (cmd, d) => d.reply(cmd, { type: "ack" }));
+    await inChat(app);
+    const body = "/go/bin/tool reads /html.data";
+    expect(await app.submit(body)).toBe(true);
+    expect(sent(daemon, "send_message")[0]!.text).toBe(body);
+  });
+
   test("a macro expansion over the 12 MiB budget never leaves the composer", async () => {
     const { daemon, app } = await ready();
     daemon.on("send_message", (cmd, d) => d.reply(cmd, { type: "ack" }));
