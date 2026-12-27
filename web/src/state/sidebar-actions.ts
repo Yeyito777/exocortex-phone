@@ -374,9 +374,9 @@ export class SidebarActions {
     const first = restored[0];
     if (type === "undo_delete") {
       if (first) this.revealItem(convKey(first), true);
-      this.showSnackbar("Restored from trash", { label: "Redo", run: () => void this.redoDelete() });
+      this.showSnackbar("Undone", { label: "Redo", run: () => void this.redoDelete() });
     } else {
-      this.showSnackbar("Moved to trash again", { label: "Undo", run: () => void this.undoDelete() });
+      this.showSnackbar("Redone", { label: "Undo", run: () => void this.undoDelete() });
     }
     return true;
   }

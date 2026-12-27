@@ -58,7 +58,7 @@ export function openFolderMenu(app: App, folderId: string, anchor: Rect): boolea
   return true;
 }
 
-/** Header "…": Select, Next unread, Undo/Redo deletion, Settings. */
+/** Header "…": Select, Next unread, Undo/Redo, Settings. */
 export function openSidebarMenu(app: App, anchor: Rect): void {
   const a = app.sidebarActions;
   const next = a.nextAttention();
@@ -73,8 +73,8 @@ export function openSidebarMenu(app: App, anchor: Rect): void {
         label: "Next unread", tone: "success", icon: <IconJump />, disabled: !next,
         run: () => { if (next) { a.revealItem(convKey(next)); app.openConversation(next); } },
       },
-      { label: "Undo last deletion", tone: "accent", icon: <IconUndo />, run: () => void a.undoDelete() },
-      { label: "Redo deletion", tone: "accent", icon: <IconRedo />, run: () => void a.redoDelete() },
+      { label: "Undo", tone: "accent", icon: <IconUndo />, run: () => void a.undoDelete() },
+      { label: "Redo", tone: "accent", icon: <IconRedo />, run: () => void a.redoDelete() },
       { label: "Settings", tone: "muted", icon: <IconGearSmall />, run: () => app.setPage("settings") },
     ],
   });

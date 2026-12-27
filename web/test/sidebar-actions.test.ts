@@ -5,6 +5,8 @@ import type { Event, FolderSummary } from "../src/daemon/types";
 import { App } from "../src/state/app";
 import { NOT_APPLIED } from "../src/state/sidebar-actions";
 import * as overlay from "../src/ui/overlay/overlay";
+import { openSidebarMenu } from "../src/ui/sidebar/menus";
+import { closeMenu, menu } from "../src/ui/sidebar/interaction";
 import { confirmDeleteMany } from "../src/ui/sidebar/sheets";
 import { FakeDaemon, summary } from "./fake-daemon";
 import { tick, until } from "./helpers";
@@ -138,6 +140,25 @@ describe("verified mutations", () => {
 });
 
 describe("delete, undo, redo", () => {
+  test("sidebar history also undoes and redoes renames without claiming to trash the chat", async () => {
+    const { app, daemon } = await ready();
+    openSidebarMenu(app, { left: 20, top: 40, width: 40, height: 40 });
+    const items = menu.peek()!.items;
+    closeMenu();
+    expect(items.map(item => item.label)).toContain("Undo");
+    expect(items.map(item => item.label)).toContain("Redo");
+    daemon.on("undo_delete", (_, d) => d.push({ type: "sidebar_state_patched", conversations: [summary("a", { title: "before" })] }));
+    daemon.on("redo_delete", (_, d) => d.push({ type: "sidebar_state_patched", conversations: [summary("a", { title: "after" })] }));
+    items.find(item => item.label === "Undo")!.run();
+    await until(() => app.sidebarActions.snackbar.peek()?.action?.label === "Redo");
+    expect(app.sidebarActions.snackbar.peek()?.text).toBe("Undone");
+    expect(app.sidebar.conversations.peek().get("a")?.title).toBe("before");
+    items.find(item => item.label === "Redo")!.run();
+    await until(() => app.sidebarActions.snackbar.peek()?.action?.label === "Undo");
+    expect(app.sidebarActions.snackbar.peek()?.text).toBe("Redone");
+    expect(app.sidebar.conversations.peek().get("a")?.title).toBe("after");
+  });
+
   test("delete removes the row at once, shows Undo; Undo restores and reveals it", async () => {
     const { app, daemon } = await ready();
     daemon.on("delete_conversation", (cmd, d) => d.push({ type: "conversation_deleted", convId: (cmd as { convId: string }).convId }));
