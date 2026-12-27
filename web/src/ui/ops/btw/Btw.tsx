@@ -105,10 +105,6 @@ function BtwView({ convId, close }: { convId: string; close(): void }) {
   );
 }
 
-export function openBtw(app: App, convId: string, query?: string): void {
-  if (query) {
-    const err = app.ops.btw.ask(convId, query);
-    if (err) app.ui.toast(err, "warning");
-  }
+export function openBtw(app: App, convId: string): void {
   openSheet((close) => <BtwView convId={convId} close={close} />, { title: "BTW", tall: true });
 }

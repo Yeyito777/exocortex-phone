@@ -2,6 +2,7 @@
 import { afterEach, describe, expect, test } from "bun:test";
 import { FakeBridge } from "../src/bridge/fake";
 import { setReaderPresenter } from "../src/commands/run";
+import "../src/ui/ops/commands";
 import { submitPrompt } from "../src/commands/submit";
 import { openReader } from "../src/ui/reader";
 import type { Event } from "../src/daemon/types";
@@ -53,6 +54,27 @@ const sent = (d: FakeDaemon, type: string) => d.received.filter((c) => c.type ==
 const systemRows = (a: App, convId = "c1") => a.transcripts.peek(convId)!.current.messages.filter((m) => m.kind === "system").map((m) => (m as { text: string }).text);
 
 describe("commands run only on Run and are never sent to the model (PAR-199, 204, 205)", () => {
+  for (const reason of ["busy", "offline"]) {
+    test(`a /btw command while ${reason} retains its question and is never replayed`, async () => {
+      const { app, daemon, bridge } = await ready();
+      await inChat(app);
+      if (reason === "busy") {
+        app.handleEvent({ type: "btw_started", convId: "c1", sessionId: "other", query: "first", provider: "anthropic", model: "m", startedAt: 1 });
+      } else {
+        bridge.dropSSH();
+        await until(() => app.client.status.peek() !== "ready");
+      }
+      const question = "/btw how about\nline two?";
+      app.drafts.set("c1", question);
+      expect(await app.submit(question)).toBe(false);
+      expect(app.composer.error("c1")).toContain(reason === "busy" ? "Wait for" : "connect");
+      expect(app.drafts.get("c1")).toBe(question);
+      expect(app.ops.btw.replay.size).toBe(0);
+      expect(app.ops.btw.peek("c1")?.sessionId).toBe(reason === "busy" ? "other" : undefined);
+      expect(daemon.types().filter(t => t.startsWith("btw_"))).toEqual([]);
+    });
+  }
+
   test("/model p m in a chat sends set_model with an ack, a local notice, no send_message", async () => {
     const { daemon, app } = await ready();
     await inChat(app);

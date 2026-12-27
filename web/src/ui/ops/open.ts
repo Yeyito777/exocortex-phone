@@ -18,7 +18,7 @@ const updates = lazy(() => import("./updates/UpdateHistory"));
 
 export const openAccounts = (app: App) => openLazy(accounts, (m) => m.openAccounts(app));
 export const openActivity = (app: App, convId: string) => openLazy(activity, (m) => m.openActivity(app, convId));
-export const openBtw = (app: App, convId: string, query?: string) => openLazy(btw, (m) => m.openBtw(app, convId, query));
+export const openBtw = (app: App, convId: string) => openLazy(btw, (m) => m.openBtw(app, convId));
 export const openChrono = (app: App, convId: string) => openLazy(chrono, (m) => m.openChrono(app, convId));
 export const openDiagnostics = () => openLazy(diagnostics, (m) => m.openDiagnostics());
 export const openGoal = (app: App, convId: string) => openLazy(goal, (m) => m.openGoal(app, convId));

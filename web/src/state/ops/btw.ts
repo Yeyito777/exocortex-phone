@@ -26,6 +26,7 @@ export interface BtwPanel {
 export type BtwEvent = Extract<Event, { type: `btw_${string}` }>;
 
 export const BTW_BUSY = "Wait for the current /btw answer before asking a follow-up.";
+const BTW_OFFLINE = "Reconnect before asking an aside.";
 export const BTW_EMPTY = "No answer was produced.";
 
 function turnFrom(t: ConversationBtwTurn): BtwTurn {
@@ -227,14 +228,14 @@ export class BtwStore {
     if (btwBusy(panel)) return BTW_BUSY;
     if (panel) {
       const turnId = this.deps.uuid();
+      if (!this.mutate({ type: "btw_followup", convId, sessionId: panel.sessionId, turnId, query: q, startedAt: now })) return BTW_OFFLINE;
       this.set(convId, appendFollowup(panel, turnId, q, now));
-      this.mutate({ type: "btw_followup", convId, sessionId: panel.sessionId, turnId, query: q, startedAt: now });
       return null;
     }
     const sessionId = this.deps.uuid();
     const m = this.deps.model(convId);
+    if (!this.mutate({ type: "btw_query", sessionId, convId, query: q, startedAt: now })) return BTW_OFFLINE;
     this.set(convId, startingPanel(convId, sessionId, q, now, m.provider, m.model));
-    this.mutate({ type: "btw_query", sessionId, convId, query: q, startedAt: now });
     return null;
   }
 
@@ -249,9 +250,12 @@ export class BtwStore {
     return true;
   }
 
-  private mutate(cmd: BtwMutation): void {
+  private mutate(cmd: BtwMutation): boolean {
+    // With no channel a question was definitely never handed off. Keep
+    // the text where it was typed instead of sending on a later reconnect.
+    if (!this.deps.send(cmd) && cmd.type !== "btw_close") return false;
     this.replay.record(cmd);
-    this.deps.send(cmd);
+    return true;
   }
 
   /** After every reconnect handshake: re-send what the daemon has not confirmed. */

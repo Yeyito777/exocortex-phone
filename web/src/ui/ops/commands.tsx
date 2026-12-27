@@ -117,7 +117,9 @@ registerCommand({
       return;
     }
     if (!q) ctx.fail("Usage: /btw <query>\n       /btw close");
-    openBtw(app, convId, q);
+    const error = app.ops.btw.ask(convId, q);
+    if (error) ctx.fail(error);
+    openBtw(app, convId);
   },
 });
 
