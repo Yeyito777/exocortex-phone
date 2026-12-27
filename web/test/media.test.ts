@@ -718,6 +718,32 @@ describe("queue", () => {
   });
 
   const picked = { id: "picked", author: "agent" as const, excerpt: "Which bus?", at: 7 };
+  test("Edit in composer keeps a queued reply to a message outside the loaded window", async () => {
+    const { app, daemon } = await ready();
+    const q = entry("peer", { replyTo: "m1x2y" });
+    app.handleEvent({ type: "queue_updated", messages: [q] });
+    daemon.on("unqueue_message", (cmd, d) => d.reply(cmd, { type: "ack", removedQueueId: q.id }));
+    expect(await app.queueOps.pullBack(q)).toBe(true);
+    daemon.on("send_message", (cmd, d) => d.reply(cmd, { type: "ack" }));
+    expect(await app.submit("edited")).toBe(true);
+    expect(daemon.received.find(c => c.type === "send_message")).toMatchObject({ text: "edited", replyTo: "m1x2y" });
+  });
+
+  test("queued replies quote a live sent message before its tool result", async () => {
+    const { app } = await ready();
+    const store = app.transcripts.get("c1");
+    const q = entry("peer", { replyTo: "m1x2y" });
+    const convId = "c1";
+    store.dispatch({ type: "streaming_started", convId, provider: "anthropic", model: "m", startedAt: 1, snapshotKind: "start" });
+    store.dispatch({ type: "tool_call", convId, toolCallId: "t", toolName: "send_user_message", input: {}, summary: "send" } as Event);
+    store.dispatch({ type: "system_message", convId, text: "The result", metadata: {
+      startedAt: 2, endedAt: 2, model: "m", tokens: 0, kind: "sent_message", sent: { route: "chat", id: "m1x2y" },
+    } } as Event);
+    expect(store.current.tail).toHaveLength(1);
+    expect(app.queueOps.replyFor(q)).toEqual({ id: "m1x2y", author: "agent", excerpt: "The result", at: 2 });
+    expect(app.queueOps.replyFor(entry("none"))).toBeNull();
+  });
+
   test("Edit in composer carries the original queued reply through the next send", async () => {
     const { app, daemon } = await ready();
     daemon.on("queue_message", (cmd, d) => {

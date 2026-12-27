@@ -214,7 +214,13 @@ export class QueueOps {
     if (!q.replyTo) return null;
     const picked = this.app.queuedReplies.get(q.id);
     if (picked?.id === q.replyTo) return picked;
-    return quoteFor(this.app.transcripts.peek(q.convId)?.current.messages ?? [], q.replyTo, this.app.sidebar.queueByConv.value.get(q.convId));
+    const store = this.app.transcripts.peek(q.convId);
+    const state = store?.preview.value ?? store?.current;
+    // The target can still be waiting on its tool result, or be on an
+    // older page. Keep the id for Edit in composer either way (TUI waitingQuote).
+    return (state?.tail.length ? quoteFor(state.tail, q.replyTo) : null)
+      ?? quoteFor(state?.messages ?? [], q.replyTo, this.app.sidebar.queueByConv.value.get(q.convId))
+      ?? { id: q.replyTo, author: "agent" as const, excerpt: "", at: 0 };
   }
 
   /**

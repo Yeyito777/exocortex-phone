@@ -300,6 +300,14 @@ describe("his replies (Exocortex aea60a80, docs/owner-chat.md \"His replies\")",
     expect(takesReply(wake("u:w", "[chrono] wake"))).toBe(false);
     expect(takesReply(ai("a:1", false))).toBe(false);
   });
+  test("a photo-only message and an attachment-only send can be quoted before reload", async () => {
+    const { chatQuoteOf } = await import("../src/state/chat-reply");
+    const image = { mediaType: "image/png" as const, base64: "", imageId: "img", sizeBytes: 42 };
+    const photo = { ...his("u:1", "", 1000, "k3f9a"), images: [image] };
+    expect(chatQuoteOf(photo)?.excerpt).toBe("(image)");
+    expect(chatQuoteOf(sentMsg("s:1", "", "s7k2q"))?.excerpt).toBe("(attachment)");
+    expect(chatQuoteOf({ ...photo, text: "caption" })?.excerpt).toBe("caption");
+  });
   test("a queued reply's bubble finds its quote by the id", async () => {
     const { quoteFor } = await import("../src/state/chat-reply");
     expect(quoteFor([his("u:1", "hi", 1_000, "k3f9a"), sentMsg("s:1", "Chapters 3 and 4.", "s7k2q")], "s7k2q")?.author).toBe("agent");

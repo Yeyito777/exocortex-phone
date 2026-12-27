@@ -30,10 +30,10 @@ export function chatQuoteOf(m: Msg): MessageQuote | null {
   if (!takesReply(m)) return null;
   if (m.kind === "system") {
     const id = m.metadata!.sent!.id!;
-    return { id, author: "agent", excerpt: plainExcerpt(m.text).slice(0, 200), at: m.metadata!.startedAt };
+    return { id, author: "agent", excerpt: plainExcerpt(m.text).slice(0, 200) || "(attachment)", at: m.metadata!.startedAt };
   }
   if (m.kind !== "user" || !m.metadata?.messageId) return null;
-  return { id: m.metadata.messageId, author: "owner", excerpt: plainExcerpt(m.text).slice(0, 200), at: m.metadata.startedAt };
+  return { id: m.metadata.messageId, author: "owner", excerpt: plainExcerpt(m.text).slice(0, 200) || (m.images?.length ? "(image)" : ""), at: m.metadata.startedAt };
 }
 
 /** The daemon uses the same chat id before and after taking this message. */
