@@ -764,6 +764,22 @@ async function loseCreation(followUp = "") {
   return { app, bridge, daemon, id, root };
 }
 
+for (const via of ["conversation_restored", "sidebar_state_patched", "conversation_moved"] as const) {
+  test(`a recovered new chat settles when its first live receipt is ${via}`, async () => {
+    const { app, id, root } = await loseCreation();
+    const row = summary(id, { messageCount: 1 });
+    app.sidebar.replaceAll([row], [], true);
+    app.handleEvent({ type: "sidebar_state_patched", conversations: [summary("other")] });
+    app.handleEvent({ type: "conversation_restored", summary: summary("other") });
+    expect(app.drafts.get(root)).toBe("new chat");
+    expect(app.attachments.get(root)).toEqual([picture]);
+    app.handleEvent(via === "conversation_restored" ? { type: via, summary: row } : { type: via, conversations: [row] });
+    expect(app.drafts.get(root)).toBe("");
+    expect(app.attachments.get(root)).toEqual([]);
+    expect(app.composer.error(root)).toBeNull();
+  });
+}
+
 test("after a lost creation reply only the real chat receipt retires the restored prompt and photo", async () => {
   const { app, bridge, daemon, id, root } = await loseCreation();
   const next = { ...picture, id: "new" };

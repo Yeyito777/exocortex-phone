@@ -781,12 +781,17 @@ export class App {
         break;
       default:
         if (this.sidebar.apply(e)) {
-          if (e.type === "conversations_list") this.reconcileCreations();
+          if (e.type === "conversation_restored" || e.type === "conversation_unwound") this.reconcileCreations(e.summary);
           if (e.type === "conversations_list" || e.type === "conversation_moved") {
+            this.reconcileCreations();
             this.transcripts.reconcileDetached(this.ui.openConvId.peek(), this.sidebar.authConversations.peek());
           } else if (e.type === "sidebar_state_patched") {
             for (const id of e.removedConversationIds ?? []) this.endDetachedTurn(id);
-            for (const row of e.conversations ?? []) if (!row.streaming) this.endDetachedTurn(row.id);
+            for (const row of e.conversations ?? []) {
+              // The other rows in the sidebar may still be from disk.
+              this.reconcileCreations(row);
+              if (!row.streaming) this.endDetachedTurn(row.id);
+            }
           } else if (e.type === "conversation_restored" && !e.summary.streaming) {
             this.endDetachedTurn(e.summary.id);
           }
