@@ -209,7 +209,7 @@ export class App {
     });
     this.ssh = this.client.ssh;
     this.settings = new SettingsStore(this.persist);
-    this.drafts = new DraftStore(this.persist, bridge);
+    this.drafts = new DraftStore(this.persist);
     this.ui = new UiStore(this.persist, () => [...this.sidebar.expanded.value]);
     this.transcripts = new Transcripts(this.persist);
     this.elided = new ElidedLoader(this.client, this.transcripts);

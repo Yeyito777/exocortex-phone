@@ -7,7 +7,6 @@
  * memory until a retried load succeeds, then merge after the saved text.
  */
 import { signal, type Signal } from "@preact/signals";
-import type { Bridge } from "../bridge/types";
 import { keySegment, type Persist } from "./persist";
 
 export type RestoredPrompt = ({ createdId: string } | { messageKey: string }) & {
@@ -47,23 +46,20 @@ export class DraftStore {
   private readonly dirtyBeforeLoad = new Set<string>();
   readonly loadState = signal<DraftLoadState>("loading");
 
-  constructor(private readonly persist: Persist, private readonly bridge: Bridge) {}
+  constructor(private readonly persist: Persist) {}
 
   /** Load every stored draft. Text typed before the load finished is kept after the saved text. */
   async load(): Promise<void> {
     this.loadState.value = "loading";
-    let values: Record<string, string | null>;
+    let values: Record<string, unknown>;
     try {
-      const { keys } = await this.bridge.call("storage.list", { prefix: "drafts/" });
-      values = keys.length ? await this.bridge.call("storage.getMany", { keys }) : {};
+      values = await this.persist.readProtected("drafts/");
     } catch {
       this.loadState.value = "failed";
       return;
     }
-    for (const [key, raw] of Object.entries(values)) {
-      if (raw == null) continue;
-      let d: Partial<Draft>;
-      try { d = JSON.parse(raw) as Partial<Draft>; } catch { continue; }
+    for (const [key, value] of Object.entries(values)) {
+      const d = value as Partial<Draft>;
       if (typeof d?.text !== "string") continue;
       const id = idFromStorage(key.slice("drafts/".length));
       const s = this.signalFor(id);

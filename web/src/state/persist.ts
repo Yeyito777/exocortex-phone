@@ -60,13 +60,17 @@ export class Persist {
   /** For user work, a failed read must not look like an empty store. */
   async readProtected(prefix: string): Promise<Record<string, unknown>> {
     const { keys } = await this.bridge.call("storage.list", { prefix });
-    return this.readManyJSON(keys);
+    return this.readManyJSON(keys, undefined, true);
   }
 
-  private async readManyJSON(keys: string[], timing?: ReadTiming): Promise<Record<string, unknown>> {
+  private async readManyJSON(keys: string[], timing?: ReadTiming, listed = false): Promise<Record<string, unknown>> {
     if (!keys.length) return {};
     const t0 = performance.now();
     const raw = await this.bridge.call("storage.getMany", { keys });
+    // Storage.readSync also returns nil when the file exists but iOS
+    // couldn't read it. A listed key must be readable before any edits
+    // can replace it. Optional startup and cache keys may simply be absent.
+    if (listed && keys.some(key => raw[key] == null)) throw new Error("Saved entry could not be read.");
     const t1 = performance.now();
     const out: Record<string, unknown> = {};
     const kb: Record<string, number> = {};

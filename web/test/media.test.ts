@@ -52,7 +52,7 @@ async function ready(opts: { entries?: DisplayEntry[]; extra?: Record<string, un
 // ── attachments ─────────────────────────────────────────────────────
 
 describe("attachments", () => {
-  for (const fault of ["delay", "failure"] as const) {
+  for (const fault of ["delay", "failure", "null value"] as const) {
     test(`cold start preserves saved and newly imported attachments across a read ${fault} and background flush`, async () => {
       const key = "attachments/c1";
       const original: FileItem = { id: "old", kind: "file", name: "old.txt", text: "old", sizeBytes: 3, truncated: false };
@@ -64,6 +64,7 @@ describe("attachments", () => {
         b.handlers["storage.getMany"] = async ({ keys }) => {
           if (!keys.includes(key)) return;
           if (fault === "failure") throw new Error("locked");
+          if (fault === "null value") return { [key]: null };
           await gate;
         };
       } });
@@ -76,7 +77,7 @@ describe("attachments", () => {
       finish();
       bridge.emit({ type: "app.state", state: "active" });
       expect(during).toBe(saved);
-      if (fault === "failure") {
+      if (fault !== "delay") {
         expect(app.draftStorageState).toBe("failed");
         await app.loadDraftStorage();
         expect(app.draftStorageState).toBe("ok");
@@ -253,19 +254,23 @@ describe("attachments", () => {
 // ── voice ───────────────────────────────────────────────────────────
 
 describe("voice", () => {
-  test("an unreadable recording index blocks the mic until a retry recovers the original", async () => {
+  for (const fault of ["list failure", "null value"]) test(`recording index ${fault} blocks the mic until a retry recovers the original`, async () => {
     const { app, bridge } = await ready({ seed(b) {
       b.recordingId = "original";
       const recording = b.stopFakeRecording();
       b.storage.set("voice/c1", JSON.stringify({ v: 1, draftId: "c1", segments: [recording], updatedAt: 1 }));
-      b.handlers["storage.list"] = ({ prefix }) => {
+      if (fault === "list failure") b.handlers["storage.list"] = ({ prefix }) => {
         if (prefix === "voice/") throw new Error("locked");
+      };
+      else b.handlers["storage.getMany"] = ({ keys }) => {
+        if (keys.includes("voice/c1")) return { "voice/c1": null };
       };
     } });
     await app.voice.start("c1");
     expect(bridge.recordingId).toBeNull();
     expect(bridge.calls.some((c) => c.method === "audio.start")).toBe(false);
     delete bridge.handlers["storage.list"];
+    delete bridge.handlers["storage.getMany"];
     await app.voice.start("c1");
     await until(() => !!app.voice.savedFor("c1"));
     expect(app.voice.savedFor("c1")!.segments.map((s) => s.recordingId)).toEqual(["original"]);

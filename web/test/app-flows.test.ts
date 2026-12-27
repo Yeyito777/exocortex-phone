@@ -358,6 +358,26 @@ describe("drafts", () => {
     expect(JSON.parse(bridge.storage.get("drafts/c3")!).text).toBe("precious\ntyped while locked");
   });
 
+  test("a listed draft or model returning null stays intact until Retry", async () => {
+    const oldText = JSON.stringify({ text: "original", updatedAt: 1 });
+    const oldConfig = JSON.stringify({ schemaVersion: 2, model: "old", effort: "high" });
+    const { app, bridge } = await boot(b => {
+      b.storage.set("drafts/c3", oldText);
+      b.storage.set("draftcfg/draft.root", oldConfig);
+      b.handlers["storage.getMany"] = ({ keys }) => Object.fromEntries(keys.map((key: string) => [key, null]));
+    });
+    await app.loadDraftStorage();
+    app.drafts.set("c3", "new");
+    app.generation.patchDraftConfig("draft:root", { effort: "low" });
+    await app.flush();
+    expect([bridge.storage.get("drafts/c3"), bridge.storage.get("draftcfg/draft.root")]).toEqual([oldText, oldConfig]);
+    expect(app.draftStorageState).toBe("failed");
+    delete bridge.handlers["storage.getMany"];
+    await app.loadDraftStorage();
+    expect(app.drafts.get("c3")).toBe("original\nnew");
+    expect(app.generation.draftConfig("draft:root")).toEqual({ model: "old", effort: "low" });
+  });
+
   test("new-chat drafts round-trip through storage keys", async () => {
     const { app, bridge } = await boot();
     await app.drafts.load();
