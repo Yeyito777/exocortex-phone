@@ -100,6 +100,16 @@ describe("elided blocks: helpers", () => {
 });
 
 describe("elided blocks: reducer", () => {
+  test("after an offline trim the surviving fold fetches its work at its new history index", () => {
+    let s = reduceTranscript(emptyTranscript(C), loadedEvent(FOLDED));
+    const trimmed = FULL.slice(2);
+    s = reduceTranscript(s, loadedEvent(trimmed.map(elide)));
+    const ranges = rangesFor(elidedRefs(s.messages));
+    expect(ranges).toEqual([{ entry: 1, start: 0, end: 4 }]);
+    s = reduceTranscript(s, answer({ type: "load_display_blocks", convId: C, ranges }, trimmed));
+    expect((s.messages[1] as AssistantMsg).blocks).toEqual((FULL[3] as { blocks: Block[] }).blocks);
+  });
+
   test("display_blocks_loaded fills the transcript; a reload keeps what was fetched", () => {
     let s = reduceTranscript(emptyTranscript(C), loadedEvent(FOLDED));
     s = reduceTranscript(s, { type: "display_blocks_loaded", convId: C, ranges: [{ entry: 3, start: 0, blocks: (FULL[3] as { blocks: Block[] }).blocks.slice(0, 4) }] });

@@ -40,7 +40,7 @@ import {
   type TranscriptState,
   type UserMsg,
 } from "./model";
-import { applyDisplayBlocks, keepFetched } from "./elided";
+import { applyDisplayBlocks, elidedRef, keepFetched } from "./elided";
 
 /** Local (client-originated) actions. */
 export type TranscriptAction =
@@ -677,6 +677,10 @@ function blocksSame(a: readonly Block[], b: readonly Block[]): boolean {
   for (let i = 0; i < a.length; i++) {
     const x = a[i]!, y = b[i]!;
     if (x.type !== y.type) return false;
+    // A trim can move an otherwise identical folded turn. Its placeholders
+    // must fetch by the new absolute positions on the next unfold.
+    const left = elidedRef(x), right = elidedRef(y);
+    if (left?.entry !== right?.entry || left?.block !== right?.block || left?.end !== right?.end || left?.tool !== right?.tool) return false;
     if (x.type === "text" || x.type === "thinking") { if (x.text !== (y as typeof x).text) return false; }
     else if (x.type === "tool_call") { if (x.toolCallId !== (y as typeof x).toolCallId || x.summary !== (y as typeof x).summary) return false; }
     else if (x.type === "tool_result") {
