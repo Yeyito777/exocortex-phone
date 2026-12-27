@@ -487,6 +487,9 @@ describe("voice", () => {
     expect(p.data.length).toBe(400);
     expect(p.format).toEqual({ audioFormat: 1, channels: 1, sampleRate: 16000, bitsPerSample: 16 });
     expect(concatWav([a])).toBe(a);
+    // A finite declared size is distinct from a crash placeholder.
+    expect(concatWav([a, b.subarray(0, 44)])).toBeNull();
+    expect(concatWav([b.subarray(0, 44)])).toBeNull();
   });
 });
 

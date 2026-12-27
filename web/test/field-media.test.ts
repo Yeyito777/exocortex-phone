@@ -1,5 +1,6 @@
 import { afterEach, expect, test } from "bun:test";
-import { FakeBridge } from "../src/bridge/fake";
+import { FakeBridge, fakeWAV } from "../src/bridge/fake";
+import { base64ToBytes, bytesToBase64, parseWav } from "../src/util/wav";
 import { ATTACH_ERRORS, fromMediaFile } from "../src/state/attachments";
 import { onComposerPaste } from "../src/ui/media/ComposerMedia";
 import type { Event } from "../src/daemon/types";
@@ -133,6 +134,79 @@ test("Retry with an unreadable second segment never uploads or deletes the first
   expect([...bridge.recordings.keys()]).toEqual(ids);
   expect(restored.voice.savedFor("c1")?.segments.map(s => s.recordingId)).toEqual(ids);
   delete bridge.handlers["audio.read"];
+  await restored.voice.finish("c1");
+  expect(restored.drafts.get("c1")).toBe("both");
+  expect(bridge.recordings.size).toBe(0);
+});
+
+for (const placeholder of [0, 0xffffffff]) {
+  test(`Retry repairs AVAudioRecorder lengths left at ${placeholder} on a single interrupted segment`, async () => {
+    const { app, voice, bridge, daemon } = await ready();
+    await voice.start("c1");
+    const id = bridge.recordingId!;
+    // The shell's VoiceSpoolTests model the extra FLLR before the data chunk.
+    // A crash during recording leaves RIFF and data sizes unwritten.
+    const wav = fakeWAV(32000);
+    const bytes = new Uint8Array(4096 + 32000);
+    bytes.set(wav.subarray(0, 36));
+    bytes.set(new TextEncoder().encode("FLLR"), 36);
+    bytes.set(wav.subarray(36), 4088);
+    bytes.fill(7, 4096);
+    const view = new DataView(bytes.buffer);
+    view.setUint32(4, placeholder, true);
+    view.setUint32(40, 4044, true);
+    view.setUint32(4092, placeholder, true);
+    const recording = bridge.stopFakeRecording();
+    bridge.recordings.set(id, { recording: { ...recording, sizeBytes: bytes.length }, base64: bytesToBase64(bytes) });
+    await until(() => !!bridge.storage.get("voice/c1")?.includes(id));
+    app.dispose();
+    const restored = running = new App(bridge);
+    await restored.hydrate();
+    restored.start();
+    await until(() => restored.client.status.peek() === "ready" && !!restored.voice.savedFor("c1"));
+    daemon.on("transcribe_audio", (cmd, d) => d.reply(cmd, { type: "error", message: "offline" }));
+    await restored.voice.finish("c1");
+    const upload = daemon.received.find(c => c.type === "transcribe_audio")!;
+    const raw = base64ToBytes(upload.audioBase64);
+    const header = new DataView(raw.buffer, raw.byteOffset, raw.byteLength);
+    expect(header.getUint32(4, true)).toBe(raw.length - 8);
+    const pcm = parseWav(raw)!.data;
+    expect(header.getUint32(pcm.byteOffset - raw.byteOffset - 4, true)).toBe(32000);
+    expect(pcm.length).toBe(32000);
+    expect(pcm.every(b => b === 7)).toBe(true);
+    expect(bridge.recordings.get(id)?.base64 === bytesToBase64(bytes)).toBe(true);
+    expect(restored.voice.savedFor("c1")?.segments.map(s => s.recordingId)).toEqual([id]);
+  });
+}
+
+test("a shortened second WAV must not silently discard the missing audio on Retry", async () => {
+  const { app, voice, bridge, daemon } = await ready();
+  await voice.start("c1");
+  await voice.pause();
+  await voice.resume();
+  await voice.suspend();
+  const ids = [...bridge.recordings.keys()];
+  const second = ids[1]!;
+  await until(() => !!bridge.storage.get("voice/c1")?.includes(second));
+  app.dispose();
+  // audio.list uses the current file size even if the original was longer.
+  const full = bridge.recordings.get(second)!;
+  const short = fakeWAV(2000); // Valid WAV header but smaller than audio.stop reported.
+  bridge.recordings.set(second, {
+    recording: { ...full.recording, sizeBytes: short.length }, base64: bytesToBase64(short),
+  });
+  daemon.on("transcribe_audio", (cmd, d) => d.reply(cmd, { type: "transcription_result", text: "heard only the first" }));
+  const restored = running = new App(bridge);
+  await restored.hydrate();
+  restored.start();
+  await until(() => restored.client.status.peek() === "ready" && restored.drafts.isLoaded && !!restored.voice.savedFor("c1"));
+  await restored.voice.finish("c1");
+  expect(daemon.types()).not.toContain("transcribe_audio");
+  expect(restored.drafts.get("c1")).toBe("");
+  expect([...bridge.recordings.keys()]).toEqual(ids);
+  expect(restored.voice.savedFor("c1")?.segments.map(s => s.recordingId)).toEqual(ids);
+  bridge.recordings.set(second, full);
+  daemon.on("transcribe_audio", (cmd, d) => d.reply(cmd, { type: "transcription_result", text: "both" }));
   await restored.voice.finish("c1");
   expect(restored.drafts.get("c1")).toBe("both");
   expect(bridge.recordings.size).toBe(0);

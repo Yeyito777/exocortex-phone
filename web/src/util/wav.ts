@@ -32,11 +32,12 @@ export function parseWav(bytes: Uint8Array): ParsedWav | null {
     const id = ascii(bytes, o, 4);
     let size = v.getUint32(o + 4, true);
     const body = o + 8;
-    if (id === "fmt " && body + 16 <= bytes.length) {
+    if (id === "fmt " && size >= 16 && body + 16 <= bytes.length) {
       format = { audioFormat: v.getUint16(body, true), channels: v.getUint16(body + 2, true), sampleRate: v.getUint32(body + 4, true), bitsPerSample: v.getUint16(body + 14, true) };
     } else if (id === "data") {
       // Recorders that were stopped abruptly may leave the size at 0 / 0xFFFFFFFF.
-      if (size === 0 || body + size > bytes.length) size = bytes.length - body;
+      if (size === 0 || size === 0xffffffff) size = bytes.length - body;
+      if (body + size > bytes.length) return null;
       return format ? { format, data: bytes.subarray(body, body + size) } : null;
     }
     o = body + size + (size & 1);
@@ -58,13 +59,25 @@ export function wavHeader(format: PcmFormat, dataBytes: number): Uint8Array {
 }
 
 /**
- * Join WAV segments of the same format into one file. A single segment is
- * returned as is. Returns null if any segment is not PCM WAV or the formats differ.
+ * Join WAV segments of the same format into one file. Keep a healthy
+ * single segment as is, repairing crash placeholders only in the upload.
  */
 export function concatWav(segments: Uint8Array[]): Uint8Array | null {
-  if (segments.length === 1) return segments[0]!;
   const parsed = segments.map(parseWav);
-  if (parsed.some((p) => !p)) return null;
+  if (!parsed.length || parsed.some((p) => !p)) return null;
+  if (segments.length === 1) {
+    const original = segments[0]!;
+    const pcm = parsed[0]!.data;
+    // AVAudioRecorder puts a filler chunk before data. Its length varies.
+    const sizeOffset = pcm.byteOffset - original.byteOffset - 4;
+    const header = new DataView(original.buffer, original.byteOffset, original.length);
+    if (header.getUint32(4, true) === original.length - 8 && header.getUint32(sizeOffset, true) === pcm.length) return original;
+    const copy = new Uint8Array(original);
+    const repaired = new DataView(copy.buffer);
+    repaired.setUint32(4, copy.length - 8, true);
+    repaired.setUint32(sizeOffset, pcm.length, true);
+    return copy;
+  }
   const first = parsed[0]!.format;
   if (parsed.some((p) => p!.format.sampleRate !== first.sampleRate || p!.format.channels !== first.channels || p!.format.bitsPerSample !== first.bitsPerSample || p!.format.audioFormat !== first.audioFormat)) return null;
   const total = parsed.reduce((n, p) => n + p!.data.length, 0);
@@ -77,7 +90,7 @@ export function concatWav(segments: Uint8Array[]): Uint8Array | null {
 
 /** PCM payload bytes (0 when not a WAV). */
 export function wavDataBytes(bytes: Uint8Array): number {
-  return parseWav(bytes)?.data.length ?? Math.max(0, bytes.length - 44);
+  return parseWav(bytes)?.data.length ?? 0;
 }
 
 export function base64ToBytes(b64: string): Uint8Array<ArrayBuffer> {

@@ -47,6 +47,7 @@ export const VOICE_TEXT = {
   timeout: "Voice transcription took too long. Try again.",
   couldNotStart: "The microphone recording could not start.",
   storage: "The transcript could not be saved. Your recording is still available.",
+  incomplete: "The recording could not be read in full. Retry or discard it.",
   offline: "Connect to Exocortex to transcribe voice.",
   busy: "Another recording is in progress.",
 } as const;
@@ -153,7 +154,12 @@ export class VoiceStore {
       if (sv.current) segments = [...segments, { recordingId: sv.current, mimeType: "audio/wav", durationMs: 0, sizeBytes: 0, createdAt: sv.updatedAt ?? Date.now() }];
       // The shell omits an active recording and can return [] on a directory
       // error. Only Retry reads the files. It needs every segment in order.
-      segments = segments.map(s => present.get(s.recordingId) ?? s);
+      segments = segments.map(s => {
+        const file = present.get(s.recordingId);
+        // audio.list reports today's file size. Keep a longer known size
+        // from audio.stop so Retry can detect a truncated recording.
+        return file && file.sizeBytes >= s.sizeBytes ? file : s;
+      });
       if (!segments.length) {
         void persist.remove(this.key(sv.draftId));
         continue;
@@ -552,13 +558,15 @@ export class VoiceStore {
       for (const s of sv.segments) {
         if (!current()) return;
         const r = await this.app.bridge.call("audio.read", { recordingId: s.recordingId });
-        parts.push(base64ToBytes(r.base64));
+        const bytes = base64ToBytes(r.base64);
+        if (bytes.length < s.sizeBytes) throw new Error(VOICE_TEXT.incomplete);
+        parts.push(bytes);
         mimeType = r.mimeType || mimeType;
       }
       if (!current()) return;
-      const audio = concatWav(parts);
-      if (!audio) throw new Error("The recording segments could not be joined. Retry or discard it.");
-      if (/wav/.test(mimeType) && wavDataBytes(audio) < MIN_PCM_BYTES) throw new Error(VOICE_TEXT.tooShort);
+      const audio = parts.length === 1 && !/wav/i.test(mimeType) ? parts[0] : concatWav(parts);
+      if (!audio) throw new Error(VOICE_TEXT.incomplete);
+      if (/wav/i.test(mimeType) && wavDataBytes(audio) < MIN_PCM_BYTES) throw new Error(VOICE_TEXT.tooShort);
       // The link can drop during audio.read. Wait here so a cancelled
       // attempt never sends its audio from inside request() on reconnect.
       if (this.app.client.status.peek() !== "ready") await waitForConnection();
