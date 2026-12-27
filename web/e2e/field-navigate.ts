@@ -26,7 +26,9 @@ try {
   const states = ["a", "b"].map((id) => {
     const s = emptyTranscript(id);
     s.loaded = true;
-    s.messages = [{ kind: "user", key: id, text: "Question " + id, metadata: null }];
+    const file = '<exocortex_file name_base64="cmVwb3J0LnR4dA==" size_bytes="128" truncated="false">\n[Attached file: report.txt]\n'
+      + "row\n".repeat(30) + "needle\n</exocortex_file>";
+    s.messages = [{ kind: "user", key: id, text: id === "a" ? "Question a" : file, metadata: null }];
     s.window.total = 1;
     return s;
   });
@@ -103,6 +105,38 @@ try {
   await page.locator(".find-input").waitFor({ state: "detached" });
   assert.deepEqual(errors, []);
   console.log("Offline notification opened B and dismissed A's mixed older/live results.");
+
+  // An extracted attachment uses the full-text reader. Change the keyboard
+  // height without typing again so the previous match must be re-revealed.
+  await page.locator(".file-chip").tap();
+  await page.getByLabel("Find in text").tap();
+  const readerFind = page.locator(".reader-find-input");
+  await readerFind.fill("needle");
+  const status = page.locator(".reader-find-status");
+  await status.filter({ hasText: "1/1" }).waitFor();
+  await page.waitForFunction(() => CSS.highlights.has("reader-current"));
+  await readerFind.fill("absent");
+  await status.filter({ hasText: "No matches" }).waitFor();
+  await page.waitForFunction(() => !CSS.highlights.has("reader-match"));
+  const stale = await page.evaluate(() => CSS.highlights.has("reader-current"));
+  await readerFind.fill("needle");
+  await status.filter({ hasText: "1/1" }).waitFor();
+  const heights: number[] = [];
+  for (const height of [216, 253]) {
+    await keyboard(height);
+    heights.push(await page.locator(".reader-scroll").evaluate(el => el.clientHeight));
+  }
+  assert.deepEqual({ stale, readable: heights.every(h => h >= 44) }, { stale: false, readable: true });
+  await page.waitForFunction(() => {
+    const match = CSS.highlights.get("reader-current")?.values().next().value as Range | undefined;
+    const box = document.querySelector(".reader-scroll")!.getBoundingClientRect();
+    const r = match?.getBoundingClientRect();
+    return r && r.top >= box.top && r.bottom <= box.bottom;
+  });
+  await keyboard(0);
+  await page.locator(".reader-done").tap();
+  await readerFind.waitFor({ state: "detached" });
+  console.log("Reader clears obsolete highlights and keeps the match visible above the keyboard.");
 
   // A save can sit behind another write. Do not let a second edit appear
   // to take effect while the first one is still awaiting its reply.

@@ -46,7 +46,11 @@ export function ReaderView({ title, text, query: initialQuery, onDone, empty }: 
   useEffect(() => {
     const node = pre.current?.firstChild;
     const reg = highlights();
-    if (!node || node.nodeType !== Node.TEXT_NODE) return;
+    reg?.delete("reader-current");
+    if (!node || node.nodeType !== Node.TEXT_NODE) {
+      reg?.delete("reader-match");
+      return;
+    }
     const len = debounced.length;
     if (reg && HighlightCtor) {
       if (matches.length) {
@@ -61,11 +65,23 @@ export function ReaderView({ title, text, query: initialQuery, onDone, empty }: 
     if (reg && HighlightCtor) reg.set("reader-current", new HighlightCtor(range));
     else { const sel = getSelection(); sel?.removeAllRanges(); sel?.addRange(range); }
     const sc = scroller.current;
-    if (sc) {
+    if (!sc) return;
+    const reveal = () => {
       const r = range.getBoundingClientRect();
       const box = sc.getBoundingClientRect();
       if (r.top < box.top + 8 || r.bottom > box.bottom - 8) sc.scrollTop += r.top - box.top - box.height / 3;
-    }
+    };
+    reveal();
+    // The keyboard or a rotation can hide the match without a new query.
+    const resize = new ResizeObserver(reveal);
+    resize.observe(sc);
+    return () => {
+      resize.disconnect();
+      if (!reg || !HighlightCtor) {
+        const sel = getSelection();
+        if (sel?.rangeCount && sel.getRangeAt(0) === range) sel.removeAllRanges();
+      }
+    };
   }, [matches, current, debounced]);
   useEffect(() => () => { highlights()?.delete("reader-match"); highlights()?.delete("reader-current"); }, []);
 
@@ -78,31 +94,33 @@ export function ReaderView({ title, text, query: initialQuery, onDone, empty }: 
 
   return (
     <div class="reader">
-      <div class="reader-bar">
-        {onDone && <button class="btn plain reader-done" onClick={onDone}>Done</button>}
-        <span class="reader-meta meta">{text ? `${text.length.toLocaleString("en-US")} characters` : ""}</span>
-        <button class={`reader-icon${findOpen ? " on" : ""}`} aria-label="Find in text" aria-pressed={findOpen} disabled={!text} onClick={() => setFindOpen(!findOpen)}><IconSearch /></button>
-        <button class="reader-icon" aria-label="Copy full text" disabled={!text} onClick={() => app.copy(text)}><IconCopy /></button>
-        <button class="reader-icon" aria-label="Share" disabled={!text} onClick={() => shareText(app, text)}><IconShare /></button>
-      </div>
-      {findOpen && (
-        <div class="reader-find">
-          <input
-            class="reader-find-input"
-            type="search"
-            placeholder={`Find in ${title}`}
-            aria-label="Find"
-            value={query}
-            autoFocus={!initialQuery}
-            enterKeyHint="search"
-            onInput={(e) => setQuery((e.target as HTMLInputElement).value)}
-            onKeyDown={(e) => { if (e.key === "Enter") { e.preventDefault(); step(e.shiftKey ? -1 : 1); } }}
-          />
-          <span class="reader-find-status meta" aria-live="polite">{status}</span>
-          <button class="reader-icon" aria-label="Previous match" disabled={!matches.length} onClick={() => step(-1)}><IconChevronUp /></button>
-          <button class="reader-icon" aria-label="Next match" disabled={!matches.length} onClick={() => step(1)}><IconChevronDown /></button>
+      <div class="reader-controls">
+        <div class="reader-bar">
+          {onDone && <button class="btn plain reader-done" onClick={onDone}>Done</button>}
+          <span class="reader-meta meta">{text ? `${text.length.toLocaleString("en-US")} characters` : ""}</span>
+          <button class={`reader-icon${findOpen ? " on" : ""}`} aria-label="Find in text" aria-pressed={findOpen} disabled={!text} onClick={() => setFindOpen(!findOpen)}><IconSearch /></button>
+          <button class="reader-icon" aria-label="Copy full text" disabled={!text} onClick={() => app.copy(text)}><IconCopy /></button>
+          <button class="reader-icon" aria-label="Share" disabled={!text} onClick={() => shareText(app, text)}><IconShare /></button>
         </div>
-      )}
+        {findOpen && (
+          <div class="reader-find">
+            <input
+              class="reader-find-input"
+              type="search"
+              placeholder={`Find in ${title}`}
+              aria-label="Find"
+              value={query}
+              autoFocus={!initialQuery}
+              enterKeyHint="search"
+              onInput={(e) => setQuery((e.target as HTMLInputElement).value)}
+              onKeyDown={(e) => { if (e.key === "Enter") { e.preventDefault(); step(e.shiftKey ? -1 : 1); } }}
+            />
+            <span class="reader-find-status meta" aria-live="polite">{status}</span>
+            <button class="reader-icon" aria-label="Previous match" disabled={!matches.length} onClick={() => step(-1)}><IconChevronUp /></button>
+            <button class="reader-icon" aria-label="Next match" disabled={!matches.length} onClick={() => step(1)}><IconChevronDown /></button>
+          </div>
+        )}
+      </div>
       <div class="reader-scroll" ref={scroller}>
         {text || !empty ? <pre class="reader-text selectable" ref={pre}>{text}</pre> : <div class="reader-empty meta">{empty}</div>}
       </div>

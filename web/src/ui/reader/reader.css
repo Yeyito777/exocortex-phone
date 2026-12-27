@@ -5,6 +5,7 @@
   flex: 1;
   min-height: 0;
 }
+.reader-controls { flex: none; }
 .reader-bar {
   flex: none;
   display: flex;
@@ -58,6 +59,15 @@
   font-family: var(--font-mono);
 }
 .reader-empty { padding: 20px 16px; line-height: 1.45; }
+/* Give the document and search field separate columns when vertical
+   space is tight. The keyboard must leave the active match readable. */
+@container sheet (min-width: 450px) and (max-height: 235px) {
+  .reader { flex-direction: row; }
+  .reader-controls { display: flex; flex-direction: column; width: 50%; overflow-y: auto; overscroll-behavior: contain; }
+  .reader-find { order: -1; }
+  .reader-scroll { min-width: 0; }
+}
+
 /* Same tokens as sidebar search hits (theme searchBackground/searchForeground). */
 ::highlight(reader-match) { background-color: color-mix(in srgb, var(--search-background) 40%, transparent); color: inherit; }
 ::highlight(reader-current) { background-color: var(--search-background); color: var(--search-foreground); }
