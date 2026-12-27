@@ -200,9 +200,14 @@ they never show up as a draft's saved recording.
 
 | method | params | result |
 |---|---|---|
-| `actionVoice.list` | — | `{ recordings: { recordingId, createdAt, durationMs, state, error? }[] }` — `state`: `pending`, `uploaded`, `no_speech`, `too_short`, `failed` |
-| `actionVoice.retry` | `{ recordingId }` | `null` |
-| `actionVoice.discard` | `{ recordingId }` | `null` — deletes the phone's copy and whale's |
+| `actionVoice.list` | — | `{ recordings: { recordingId, createdAt, durationMs, state, error?, localFailure? }[] }` — `state`: `pending`, `uploaded`, `no_speech`, `too_short`, `failed` |
+| `actionVoice.retry` | `{ recordingId }` | `null` after the retry is saved. Rejects when the recording is unavailable or awaiting local removal. |
+| `actionVoice.discard` | `{ recordingId }` | `null` after local removal, rejects if audio could not be removed. Requests remote deletion when connected unless delivery is already confirmed. |
+
+A `failed` row with `localFailure: "metadata"` needs an explicit Retry or
+Discard. A `localFailure` of `"discard"` or `"cleanup"` means local removal
+failed after an explicit discard or a confirmed delivery respectively. These
+rows offer Discard alone. A discard cannot recall a message already sent.
 
 Event: `{ type: "actionVoice.changed" }`. While the Action Button records,
 `audio.start` rejects with `failed`; a press during an `audio.*` recording stops it

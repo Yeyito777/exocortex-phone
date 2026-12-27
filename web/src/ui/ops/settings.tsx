@@ -4,7 +4,7 @@
  * (25), app updates (30), privacy & diagnostics (80) and about (90).
  */
 import { useEffect, useState } from "preact/hooks";
-import { actionVoiceRow, type ActionVoiceRecording } from "../../state/ops/action-voice";
+import { actionVoiceRow, type ActionVoiceRecording, type ActionVoiceRow } from "../../state/ops/action-voice";
 import { DENIED_MESSAGE } from "../../state/ops/notify";
 import { useApp } from "../context";
 import { badgeCount } from "../format";
@@ -109,12 +109,21 @@ function ActionVoiceRecordings() {
     const offState = app.bridge.on("app.state", (e) => { if (e.state === "active") load(); });
     return () => { offChanged(); offState(); };
   }, [supported]);
-  const discard = (recordingId: string) => confirmAction({
-    title: "Discard voice message?",
-    message: "It was not sent. The recording is deleted from this iPhone and from whale.",
+  const discard = ({ recordingId, delivered }: ActionVoiceRow) => confirmAction({
+    title: "Delete this recording?",
+    ...(!delivered && { message: "It may already have been sent." }),
     confirm: "Discard",
-    run: async () => { await app.bridge.call("actionVoice.discard", { recordingId }); },
+    run: async () => {
+      try {
+        await app.bridge.call("actionVoice.discard", { recordingId });
+      } catch {
+        app.ui.toast(delivered ? "Message delivered. Could not remove the recording." : "Could not confirm discard.");
+      }
+    },
   });
+  const retry = (recordingId: string) => {
+    void app.bridge.call("actionVoice.retry", { recordingId }).catch(() => app.ui.toast("Could not retry recording."));
+  };
   return (
     <>
       {recordings.map(actionVoiceRow).map((r) => (
@@ -122,8 +131,8 @@ function ActionVoiceRecordings() {
           <div class="action-voice-title">Action Button voice · {r.title}</div>
           <div class={`meta${r.stopped ? " error-text" : ""}`}>{r.status}</div>
           <div class="action-voice-actions">
-            {r.canRetry && <button class="ops-row-btn" onClick={() => void app.bridge.call("actionVoice.retry", { recordingId: r.recordingId })}>Retry</button>}
-            <button class="ops-row-btn" onClick={() => discard(r.recordingId)}>Discard</button>
+            {r.canRetry && <button class="ops-row-btn" onClick={() => retry(r.recordingId)}>Retry</button>}
+            <button class="ops-row-btn" onClick={() => discard(r)}>Discard</button>
           </div>
         </div>
       ))}

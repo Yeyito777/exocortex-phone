@@ -399,6 +399,55 @@ try {
   }), 0);
   assert.deepEqual(errors, []);
   console.log("Held copies returned or discarded independently without sending or replacing a draft.");
+
+  await page.goto("https://offline.test/?bridge=fake&safe=47,34");
+  await editor.waitFor();
+  await page.evaluate(() => {
+    const app = (window as any).__exoApp as App;
+    const bridge = app.bridge as FakeBridge;
+    bridge.hello.methods.push("actionVoice.list", "actionVoice.retry", "actionVoice.discard");
+    let refused = false;
+    let cleaned = false;
+    bridge.handlers["actionVoice.list"] = () => ({
+      recordings: [
+        { recordingId: "unconfirmed", state: refused ? "failed" : "pending", ...(refused && { localFailure: "discard" }) },
+        { recordingId: "metadata", state: "failed", localFailure: "metadata" },
+        ...(!cleaned ? [{ recordingId: "delivered", state: "failed", localFailure: "cleanup" }] : []),
+      ].map(r => ({ ...r, createdAt: Date.now(), durationMs: 1000 })),
+    });
+    bridge.handlers["actionVoice.discard"] = ({ recordingId }) => {
+      if (recordingId === "delivered") cleaned = true;
+      else refused = true;
+      bridge.emit({ type: "actionVoice.changed" });
+      if (!cleaned) throw new Error("refused");
+      return null;
+    };
+    bridge.handlers["actionVoice.retry"] = () => { throw new Error("refused"); };
+    app.setPage("settings");
+  });
+  const voice = page.locator(".action-voice-row");
+  await voice.nth(2).waitFor();
+  await voice.first().getByText("Discard", { exact: true }).tap();
+  await page.getByRole("dialog", { name: "Delete this recording?" }).waitFor();
+  assert.equal(await page.locator(".action-message").innerText(), "It may already have been sent.");
+  await page.locator(".action-item.destructive").tap();
+  await closed();
+  await voice.first().getByText("Could not confirm discard.", { exact: true }).waitFor();
+  assert.equal(await voice.first().getByText("Retry").count(), 0);
+  assert.match(await voice.nth(1).innerText(), /Recording status unavailable/);
+  await voice.nth(1).getByText("Retry").tap();
+  await page.getByText("Could not retry recording.", { exact: true }).waitFor();
+  const cleanup = voice.nth(2);
+  assert.match(await cleanup.innerText(), /Message delivered\. Could not remove the recording\./);
+  assert.equal(await cleanup.getByText("Retry").count(), 0);
+  await cleanup.getByText("Discard").tap();
+  await page.getByRole("dialog", { name: "Delete this recording?" }).waitFor();
+  assert.equal(await page.locator(".action-message").count(), 0);
+  await page.locator(".action-item.destructive").tap();
+  await closed();
+  await cleanup.waitFor({ state: "detached" });
+  assert.deepEqual(errors, []);
+  console.log("Action Button cleanup never offered a resend or promised withdrawal.");
 } finally {
   await browser.close();
 }

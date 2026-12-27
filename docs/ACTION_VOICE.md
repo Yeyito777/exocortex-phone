@@ -56,7 +56,14 @@ phone keeps its recording.
   queue so a retry doesn't pay twice, and drops audio and transcript once delivered.
 - A recording cut off by a crash has placeholder WAV sizes. `VoiceSpool` repairs
   the header on the next list. Nothing unreadable is removed: before the first
-  unlock every file reads as an error.
+  unlock every file reads as an error. A missing sidecar allows crash recovery.
+  An existing unreadable sidecar waits for access. Malformed status or an id
+  mismatch preserves the files and requires explicit Retry or Discard.
+- If local removal fails, the recording stays out of delivery. An empty local
+  `.discard` or `.cleanup` marker remembers a requested discard or a confirmed
+  delivery respectively. If the directory will not accept a marker, the app holds
+  the recording in memory and tries to save the marker again on list. Termination
+  before storage recovers can lose that hold.
 
 ## Retrying with no network
 

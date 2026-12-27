@@ -119,6 +119,14 @@ describe("usage view (old app thresholds + combined capacity)", () => {
 
 describe("Action Button recordings", () => {
   const row = (state: ActionVoiceRecording["state"], error?: string) => actionVoiceRow({ recordingId: "r", createdAt: NOW, durationMs: 72_400, state, ...(error ? { error } : {}) });
+  test("lost status requires Retry, a requested discard or a delivered message only needs cleanup", () => {
+    const local = (localFailure: ActionVoiceRecording["localFailure"]) => actionVoiceRow({
+      recordingId: "r", createdAt: NOW, durationMs: 72_400, state: "failed", localFailure,
+    });
+    expect(local("metadata")).toMatchObject({ status: "Recording status unavailable.", canRetry: true });
+    expect(local("discard")).toMatchObject({ status: "Could not confirm discard.", canRetry: false, delivered: false });
+    expect(local("cleanup")).toMatchObject({ status: "Message delivered. Could not remove the recording.", canRetry: false, delivered: true });
+  });
   test("length, status and what can be done", () => {
     expect(formatRecordingLength(0)).toBe("0:00");
     expect(formatRecordingLength(72_400)).toBe("1:12");

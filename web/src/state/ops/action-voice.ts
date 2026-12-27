@@ -9,6 +9,7 @@ export interface ActionVoiceRecording {
   durationMs: number;
   state: ActionVoiceState;
   error?: string;
+  localFailure?: "metadata" | "discard" | "cleanup";
 }
 
 export interface ActionVoiceRow {
@@ -19,6 +20,7 @@ export interface ActionVoiceRow {
   /** The tone of a recording that waits for a decision. */
   stopped: boolean;
   canRetry: boolean;
+  delivered: boolean;
 }
 
 export function formatRecordingLength(ms: number): string {
@@ -27,7 +29,10 @@ export function formatRecordingLength(ms: number): string {
 }
 
 export function actionVoiceRow(r: ActionVoiceRecording): ActionVoiceRow {
-  const status = r.state === "pending" ? "Not sent yet"
+  const status = r.localFailure === "metadata" ? "Recording status unavailable."
+    : r.localFailure === "discard" ? "Could not confirm discard."
+    : r.localFailure === "cleanup" ? "Message delivered. Could not remove the recording."
+    : r.state === "pending" ? "Not sent yet"
     : r.state === "uploaded" ? "Transcribing"
     : r.state === "no_speech" ? "No speech was detected in the recording."
     : r.state === "too_short" ? "The recording was too short to transcribe."
@@ -38,6 +43,7 @@ export function actionVoiceRow(r: ActionVoiceRecording): ActionVoiceRow {
     title: `${formatRecordingLength(r.durationMs)} · ${formatDateTime(r.createdAt)}`,
     status,
     stopped,
-    canRetry: stopped || r.state === "pending",
+    canRetry: r.localFailure ? r.localFailure === "metadata" : stopped || r.state === "pending",
+    delivered: r.localFailure === "cleanup",
   };
 }
