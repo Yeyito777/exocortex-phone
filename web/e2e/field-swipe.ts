@@ -238,6 +238,28 @@ try {
       }), `${selector} is clipped behind another row at text size ${size}`);
     }
   }
+  // The same recovery state in portrait needs a full attachment target,
+  // even when the enlarged error would take six lines above the keyboard.
+  await rotate(false, 336);
+  const hittable = (selector: string) => page.locator(selector).evaluate(el => {
+    const r = el.getBoundingClientRect();
+    return el.contains(document.elementFromPoint(r.left + r.width / 2, r.top + r.height / 2));
+  });
+  for (const selector of [".att-remove", ".reply-bar-close", ".composer-error-close", ".composer .send"]) {
+    assert.ok(await hittable(selector), `${selector} is clipped in portrait with large text`);
+  }
+  await page.evaluate(async () => {
+    const app = (window as any).__exoApp as App;
+    await app.voice.start("c1");
+    await app.voice.suspend();
+  });
+  await editor.focus();
+  await discard.waitFor();
+  assert.ok(await hittable(".composer .send"));
+  await discard.scrollIntoViewIfNeeded();
+  assert.ok(await hittable(".saved-voice-actions .destructive"), "saved voice actions overlap the editor");
+  await discard.tap();
+  await discard.waitFor({ state: "hidden" });
   await page.locator(".att-remove").tap();
   await page.locator(".att-tray").waitFor({ state: "hidden" });
   await send.tap();

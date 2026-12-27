@@ -324,3 +324,19 @@
   .text-large .att-chip { max-width: 100%; }
   .text-large .att-remove { margin-right: 7px; }
 }
+
+/* In portrait, a large error can squeeze the attachment tray down to
+   its padding. Keep the controls reachable while the keyboard is up. */
+@container chat (width < 560px) and (max-height: 560px) {
+  .text-large .composer-error-text { max-height: 2.7em; overflow-y: auto; }
+  .text-large .composer-wrap:has(.composer-notices, .draft-notices) {
+    flex-direction: column-reverse;
+    justify-content: flex-start;
+    overflow-y: auto;
+    overscroll-behavior-y: contain;
+  }
+  .text-large .composer-wrap:has(.composer-notices, .draft-notices) > * { flex: none; }
+  .text-large .composer-anchor { max-height: 100%; }
+  .text-large .composer-notices { order: 1; }
+  .text-large .draft-notices { order: 2; }
+}
