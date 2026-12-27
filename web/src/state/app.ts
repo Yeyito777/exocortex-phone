@@ -1989,10 +1989,17 @@ export class App {
     }
   }
 
-  private mergeFailedSends(rows: FailedSend[]): void {
+  private mergeFailedSends(saved: FailedSend[]): void {
     if (this.failedStorage.loadState.peek() === "ok") return;
-    const saved = rows.filter(f => typeof f?.at === "number");
-    for (const f of saved) if (typeof f.photoId !== "string") delete f.photoId;
+    // Filtering a damaged row would authorize the next refusal to erase
+    // that caption. Keep new refusals in memory until the read succeeds.
+    if (saved.some(f => typeof f?.at !== "number" || typeof f.convId !== "string" || typeof f.id !== "string"
+      || typeof f.text !== "string" || typeof f.reason !== "string" || typeof f.restored !== "boolean"
+      || (f.photoId !== undefined && typeof f.photoId !== "string")
+      || (f.restoredFiles !== undefined && !Array.isArray(f.restoredFiles)))) {
+      this.failedStorage.loadState.value = "failed";
+      return;
+    }
     const kept = saved.filter(f => {
       if (!this.deferredClears.has(f.convId)) return true;
       this.removeFailedPhotos(f);

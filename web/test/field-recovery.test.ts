@@ -194,11 +194,14 @@ const protectedEntries = {
   "voice/c1": { v: 1, draftId: "c1", segments: [{ recordingId: "old", sizeBytes: 3, mimeType: "audio/wav", durationMs: 20, createdAt: 1 }] },
   "chat/failedSends": [{ convId: "c2", text: "earlier", id: "a", at: 1, reason: "old", restored: false }],
 };
-for (const form of ["truncated", "invalid"] as const) {
-  for (const [key, saved] of Object.entries(protectedEntries)) {
+for (const [key, saved] of Object.entries(protectedEntries)) {
+  const forms = ["truncated", "invalid"];
+  if (key === "chat/failedSends") forms.push("damaged row");
+  for (const form of forms) {
     test(`a ${form} read of ${key} cannot authorize overwriting it`, async () => {
       const raw = JSON.stringify(saved);
       const unreadable = form === "truncated" ? raw.slice(0, -1)
+        : form === "damaged row" ? '[{"id":"a","at":1,"convId":"c2"}]'
         : JSON.stringify("draftId" in saved ? { ...saved, draftId: "c2" } : null);
       const { app, daemon, bridge } = await phone(new Map([[key, raw]]), "SHA256:fake", b => {
         b.handlers["storage.getMany"] = ({ keys }) => {
