@@ -699,3 +699,32 @@ for (const second of ["saved", "cancelled", "imported"] as const) {
     }
   });
 }
+
+for (const end of ["cancel", "interrupt"] as const) {
+  test(`a delayed stop after ${end} cannot leave the next mic running when leaving its chat`, async () => {
+    const { voice, app, bridge } = await ready();
+    await voice.start("c1");
+    const first = bridge.recordingId!;
+    let release!: () => void;
+    bridge.handlers["audio.stop"] = () => {
+      const rec = bridge.stopFakeRecording();
+      return new Promise(resolve => { release = () => resolve(rec); });
+    };
+    const pending = voice.suspend();
+    if (end === "cancel") await voice.cancel("c1");
+    else await voice.onInterrupted({ recordingId: first });
+    delete bridge.handlers["audio.stop"];
+    app.openConversation("c2");
+    await voice.start("c2");
+    const second = bridge.recordingId!;
+    expect(second).toBeTruthy();
+    app.openConversation("c1");
+    release();
+    await pending;
+    expect(bridge.recordingId).toBeNull();
+    await until(() => !voice.busy);
+    expect(voice.savedFor("c2")?.segments.map(s => s.recordingId)).toEqual([second]);
+    expect(voice.savedFor("c1")?.segments.map(s => s.recordingId)).toEqual(end === "cancel" ? undefined : [first]);
+    expect(bridge.calls.filter(c => c.method === "audio.stop")).toHaveLength(2);
+  });
+}

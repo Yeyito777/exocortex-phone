@@ -94,7 +94,6 @@ export class VoiceStore {
   private restoreState: "loading" | "failed" | "ready" = "loading";
   private readonly stops = new WeakMap<LiveSession, Promise<Recording | null>>();
   private starting: Promise<void> | null = null;
-  private stopping: Promise<void> | null = null;
 
   constructor(private readonly app: App) {}
 
@@ -424,27 +423,28 @@ export class VoiceStore {
    * chat, backgrounding, the limit). Transcriptions already running continue
    * and still land in their draft.
    */
-  suspend(message?: string): Promise<void> {
-    if (this.stopping) return this.stopping;
+  async suspend(message?: string): Promise<void> {
     const live = this.live.peek();
-    if (!live) return Promise.resolve();
-    if (this.starting) return this.starting.then(() => {
+    if (!live) return;
+    if (this.starting) {
+      await this.starting;
       if (this.live.peek()?.attempt === live.attempt) return this.suspend(message);
-    });
+      return;
+    }
     this.stopTicker();
     if (live.phase === "permission") {
       this.live.value = null;
-      return Promise.resolve();
+      return;
     }
-    this.stopping = (async () => {
-      const rec = live.phase === "recording" ? await this.stopCurrent(live) : null;
-      const cur = this.live.peek();
-      if (cur?.attempt === live.attempt) {
-        this.toSaved(cur, rec);
-        if (message) this.errorFor(cur.draftId).value = message;
-      }
-    })().finally(() => { this.stopping = null; });
-    return this.stopping;
+    // stopCurrent already joins calls for one live segment. A cancelled
+    // or interrupted segment can still be awaiting its native reply when
+    // a different recording needs to stop.
+    const rec = live.phase === "recording" ? await this.stopCurrent(live) : null;
+    const cur = this.live.peek();
+    if (cur?.attempt === live.attempt) {
+      this.toSaved(cur, rec);
+      if (message) this.errorFor(cur.draftId).value = message;
+    }
   }
 
   /** ✕ while recording/paused: discard this recording. While transcribing: stop waiting, keep the audio. */
