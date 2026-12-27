@@ -536,9 +536,8 @@ test("a chat waiting for sign-in does not block delivery in a different signed-i
   expect(app.heldSends.value.map((s) => s.convId)).toEqual(["c1", "c2"]);
 
   app.daemon.authByProvider.value = { anthropic: false, openai: true };
-  await Promise.resolve(); // allow the sign-in effect to start the flush
-  expect(app.heldSends.value.map((s) => s.convId)).toEqual(["c1"]);
   await until(() => sent(daemon, "send_message").length === 1);
+  expect(app.heldSends.value.map((s) => s.convId)).toEqual(["c1"]);
   expect(sent(daemon, "send_message")[0]).toMatchObject({ convId: "c2", text: "second" });
 
   app.daemon.authByProvider.value = { anthropic: true, openai: true };

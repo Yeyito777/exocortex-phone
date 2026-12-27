@@ -11,6 +11,8 @@ import { storageId, type DraftLoadState } from "./drafts";
 import { HELD_SENDS_PREFIX, keySegment } from "./persist";
 import { messageKey, someReceipt } from "./receipts";
 
+export type HeldAttempt = { id: string; startedAt?: undefined } | { id?: string; startedAt: number };
+
 interface StoredSend {
   v: 1;
   scope: string;
@@ -22,8 +24,8 @@ interface StoredSend {
   original?: string;
   attachments: readonly ComposerAttachment[];
   replyTo?: MessageQuote;
-  /** Only set when leaving the write queue. Missing id means a legacy direct send. */
-  attempt?: { id?: string; startedAt?: number };
+  /** Saved before admitting a write. Missing id means a legacy direct send. */
+  attempt?: HeldAttempt;
 }
 
 export type KeptSend = StoredSend & FailedSend;
@@ -67,8 +69,7 @@ export class ChatRecovery {
 
   /** One atomic file per bubble. Keep images once, among the original
    * attachments, even for a message with no caption. */
-  protect(send: HeldSend, attempt?: StoredSend["attempt"]): void {
-    if (attempt && this.scope() !== send.scope) throw new Error("The connection changed.");
+  async protect(send: HeldSend, attempt?: HeldAttempt): Promise<boolean> {
     const { scope, id, convId, at, text, replyTo, origin } = send;
     const files = origin.restoreAttachments ?? [];
     const extra = (send.images?.length ?? 0) - files.filter(f => f.kind === "image").length;
@@ -78,10 +79,15 @@ export class ChatRecovery {
     const key = keyFor(id);
     this.copies.set(id, record);
     if (this.loadState.peek() !== "ok") this.skip.add(key);
-    void this.app.persist.setJSON(key, record);
+    await this.app.persist.setJSON(key, record);
+    return this.copies.get(id) === record && !this.app.persist.isScheduled(key);
   }
 
   nextOrder(): number { return this.order++; }
+
+  requireScope(send: HeldSend): void {
+    if (this.scope() !== send.scope) throw new Error("The connection changed.");
+  }
 
   private remove(id: string): void {
     const key = keyFor(id);

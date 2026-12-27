@@ -49,7 +49,7 @@ import { GenerationStore, type DraftConfig } from "./generation";
 import { PathCompletionStore } from "./paths";
 import { Prewarmer } from "./prewarm";
 import { loadHighlight, loadKatex } from "../markdown/lazy";
-import { ChatRecovery, daemonScope } from "./chat-recovery";
+import { ChatRecovery, daemonScope, type HeldAttempt } from "./chat-recovery";
 import { chatQuoteOf } from "./chat-reply";
 import type { Msg } from "./transcript/model";
 import { currentView, flagsForView, isFoldedView, offersChat, type TranscriptView, type ViewFlags } from "./view";
@@ -132,7 +132,7 @@ export interface SendOrigin {
   /** Sent from the chat view: shown as delivered at once; a refusal stays on its bubble. */
   fromChat?: boolean;
   /** Already consumed its draft and reply when the message was held. */
-  fromHeld?: HeldSend;
+  fromHeld?: HeldSend & { attempt: HeldAttempt; epoch?: string };
 }
 
 /**
@@ -218,6 +218,7 @@ export class App {
   /** His next chat message's reply target, per conversation (`↩ Replying: …` above the composer). */
   readonly chatReplies = signal<ReadonlyMap<string, MessageQuote>>(new Map());
   private heldWatch: (() => void) | null = null;
+  private readonly blockedHolds = signal<ReadonlySet<string>>(new Set());
   /** Whether the owner is at this phone, for the daemon's phone push (state/presence.ts). */
   presence: PresenceTracker | null = null;
   private readonly disposers: (() => void)[] = [];
@@ -353,11 +354,13 @@ export class App {
    * successful store could bring back a draft the user already cleared. */
   get draftStorageState() {
     const states = [this.drafts.loadState.value, this.attachments.loadState.value, this.generation.loadState.value, this.failedStorage.loadState.value, this.chatRecovery.loadState.value];
+    if (this.heldSends.value.some(send => this.blockedHolds.value.has(send.id))) states.push("failed");
     if (this.failedSends.value.some(f => f.photoId && !f.images?.length)) states.push(this.readingFailedPhotos.value ? "loading" : "failed");
     return states.includes("loading") ? "loading" : states.includes("failed") ? "failed" : "ok";
   }
 
   async loadDraftStorage(): Promise<void> {
+    this.retryHeldWrite();
     this.readingFailedPhotos.value = true;
     await Promise.all([this.drafts, this.attachments, this.generation, this.failedStorage, this.chatRecovery].map(async (store) => {
       if (store.loadState.peek() === "ok") return;
@@ -591,6 +594,7 @@ export class App {
 
   /** Every (re)connection, before the bootstrap ping: catch up the open chat first. */
   private onConnected(ctx: ConnectedContext): void {
+    this.retryHeldWrite();
     const id = this.ui.openConvId.value;
     if (id && !id.startsWith("pending:")) this.requestLoad(id, ctx);
     this.ops.onConnected(ctx);
@@ -602,6 +606,7 @@ export class App {
     this.ops.onAppState(state);
     if (state === "background") void this.flush();
     if (state === "active") {
+      this.retryHeldWrite();
       this.importLegacy(); // the shell defers its copy while the device is locked
       const id = this.ui.openConvId.value;
       if (id && this.ui.page.value === "chat") this.bridge.send("notifications.remove", { threadId: id });
@@ -1225,10 +1230,10 @@ export class App {
 
   async sendMessage(convId: string, text: string, images?: ImageAttachment[], send: SendOrigin = {}, reply?: MessageQuote): Promise<boolean> {
     const store = this.transcripts.get(convId);
-    const startedAt = Date.now();
+    const startedAt = send.fromHeld?.attempt.startedAt ?? Date.now();
     const chat = send.fromChat ?? this.viewOf(convId) === "chat";
-    const directSendId = this.client.directSendIds ? uuid().toLowerCase() : undefined;
-    const deliveryEpoch = this.client.deliveryEpoch;
+    const directSendId = send.fromHeld ? send.fromHeld.attempt.id : this.client.directSendIds ? uuid().toLowerCase() : undefined;
+    const deliveryEpoch = send.fromHeld ? send.fromHeld.epoch : this.client.deliveryEpoch;
     const identity = directSendId ? { directSendId } : {};
     // Held sends already cleared older failures on submit. Draining the
     // backlog must not hide a refusal that arrived after that tap.
@@ -1244,7 +1249,7 @@ export class App {
         type: "send_message", convId, text, startedAt, ...(directSendId ? { directSendId, acceptAck: true, deliveryEpoch } : {}),
         ...(images?.length ? { images } : {}), ...(reply ? { replyTo: reply.id } : {}),
       }, {
-        beforeWrite: send.fromHeld && (() => this.chatRecovery.protect(send.fromHeld!, { id: directSendId, startedAt })),
+        beforeWrite: send.fromHeld && (() => this.chatRecovery.requireScope(send.fromHeld!)),
         accept: (e) => e.type === "ack",
         resolveOn: (e) => {
           if (directSendId) return hasReceipt(e, convId, directSendId, startedAt);
@@ -1274,8 +1279,8 @@ export class App {
   }
 
   async queueMessage(convId: string, text: string, timing: QueueTiming, images?: ImageAttachment[], send: SendOrigin = {}, reply?: MessageQuote): Promise<boolean> {
-    const queueId = uuid().toLowerCase();
-    const deliveryEpoch = this.client.deliveryEpoch;
+    const queueId = send.fromHeld?.attempt.id ?? uuid().toLowerCase();
+    const deliveryEpoch = send.fromHeld ? send.fromHeld.epoch : this.client.deliveryEpoch;
     const optimistic = { id: queueId, convId, text, timing, source: "daemon" as const, createdAt: Date.now(), ...(images?.length ? { images } : {}), ...(reply ? { replyTo: reply.id } : {}) };
     if (reply) this.queuedReplies.set(queueId, reply);
     // A new send from the chat clears the bubbles of earlier refused ones.
@@ -1285,7 +1290,7 @@ export class App {
     try {
       await this.client.request({ type: "queue_message", queueId, deliveryEpoch, convId, text, timing, ...(images?.length ? { images } : {}), ...(reply ? { replyTo: reply.id } : {}) }, {
         timeoutMs: 20_000,
-        beforeWrite: send.fromHeld && (() => this.chatRecovery.protect(send.fromHeld!, { id: queueId })),
+        beforeWrite: send.fromHeld && (() => this.chatRecovery.requireScope(send.fromHeld!)),
         accept: (e) => e.type === "ack",
         // Settled by the authoritative snapshot even if the ack is lost.
         resolveOn: (e) => hasReceipt(e, convId, queueId)
@@ -1498,7 +1503,7 @@ export class App {
     this.clearFailedSends(convId);
     const held: HeldSend = { id: uuid().toLowerCase(), scope, order: this.chatRecovery.nextOrder(), convId, at: Date.now(),
       text, ...(images?.length ? { images } : {}), origin, waitingFor, ...(reply ? { replyTo: reply } : {}) };
-    this.chatRecovery.protect(held);
+    void this.chatRecovery.protect(held);
     this.waitingSends.value = [...this.waitingSends.peek(), held];
     this.haptic("light");
     // Retried when the link, a sign-in or a conversation's model changes.
@@ -1518,6 +1523,12 @@ export class App {
     return auth && provider && auth[provider] === false ? provider : null;
   }
 
+  private retryHeldWrite(): void {
+    if (!this.blockedHolds.peek().size) return;
+    this.blockedHolds.value = new Set();
+    void this.flushHeldSends();
+  }
+
   private flushing = false;
   /** Send in order within each chat. Sign-in elsewhere must not block a ready chat. */
   private async flushHeldSends(): Promise<void> {
@@ -1526,12 +1537,31 @@ export class App {
     try {
       while (this.client.status.peek() === "ready") {
         const held = this.heldSends.peek();
-        const next = held.find((send) => !this.signedOutProvider(send.convId));
+        const blocked = new Set(held.filter(send => this.blockedHolds.peek().has(send.id)).map(send => send.convId));
+        const next = held.find(send => !blocked.has(send.convId) && !this.signedOutProvider(send.convId));
         if (!next) break;
+        // The receipt must be durable before native can see this send. Keep
+        // the bubble in the backlog so a newer tap cannot overtake it, and
+        // leave the channel free for pings while protected storage waits.
+        const connection = this.client.connections.peek();
+        const epoch = this.client.deliveryEpoch;
+        const queued = this.isStreaming(next.convId);
+        const attempt: HeldAttempt = queued ? { id: uuid().toLowerCase() }
+          : { id: this.client.directSendIds ? uuid().toLowerCase() : undefined, startedAt: Date.now() };
+        const saved = await this.chatRecovery.protect(next, attempt);
+        if (!saved || this.client.status.peek() !== "ready" || connection !== this.client.connections.peek()
+          || this.chatRecovery.scope() !== next.scope || this.signedOutProvider(next.convId)
+          || queued !== this.isStreaming(next.convId)) {
+          void this.chatRecovery.protect(next);
+          if (saved) continue;
+          this.blockedHolds.value = new Set(this.blockedHolds.peek()).add(next.id);
+          if (!blocked.size) this.ui.toast("Message waiting. Protected storage is unavailable.", "warning", 6000);
+          continue;
+        }
         this.waitingSends.value = this.waitingSends.peek().filter((send) => send !== next);
         await this.deliverNow({
           convId: next.convId, body: next.text, images: next.images,
-          origin: { ...next.origin, fromHeld: next }, reply: next.replyTo,
+          origin: { ...next.origin, fromHeld: { ...next, attempt, epoch } }, reply: next.replyTo,
         });
       }
     } finally {

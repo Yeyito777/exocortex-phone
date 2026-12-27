@@ -22,6 +22,7 @@ async function phone(saved?: ReadonlyMap<string, string>, fingerprint = "SHA256:
   const daemon = new FakeDaemon(bridge);
   daemon.on("ping", (cmd, d) => {
     d.reply(cmd, { type: "pong", directSendIds: true });
+    if (cmd.type === "ping" && cmd.updateStatusOnly) return;
     d.push({ type: "conversations_list", conversations: rows, folders: [] }, { type: "queue_updated", messages: [] },
       { type: "tools_available", providers: [], tools: [{ name: "send_user_message" }] } as unknown as Event);
   });
@@ -335,4 +336,129 @@ test("a tunnel replacement during a handoff cannot restore into the new daemon's
   const original = await phone(await close());
   expect(original.app.chatRecovery.rows.peek()).toMatchObject([{ original: "dictated", unconfirmed: "direct" }]);
   expect(transmissions(original.daemon)).toEqual([]);
+});
+
+for (const queued of [false, true]) {
+  for (const storage of ["blocked", "refused"] as const) {
+    test(`a held ${queued ? "queue" : "direct"} write waits for its ${storage} receipt record before native handoff`, async () => {
+      const { app, daemon, bridge, close } = await waiting("sign-in");
+      await app.flush();
+      const key = [...bridge.storage.keys()].find(key => key.startsWith("chat/heldSends/"))!;
+      const baseline = bridge.storage.get(key)!;
+      expect(JSON.parse(baseline).attempt).toBeUndefined();
+      app.sidebar.upsert(summary("c1", { ownerChat: true, streaming: queued }));
+      let release: (() => void) | undefined;
+      let writes = 0;
+      bridge.handlers["storage.set"] = async p => {
+        if (p.key !== key || !JSON.parse(p.value).attempt) return;
+        writes++;
+        if (storage === "refused") throw Error("locked");
+        await new Promise<void>(done => { release = done; });
+      };
+      let diskAtHandoff: Map<string, string> | undefined;
+      daemon.on(queued ? "queue_message" : "send_message", (cmd, d) => {
+        diskAtHandoff = new Map(bridge.storage);
+        d.reply(cmd, { type: "ack" });
+      });
+      app.daemon.authByProvider.value = { anthropic: true };
+      await until(() => !!writes);
+      await app.client.probe();
+      expect(bridge.storage.get(key)).toBe(baseline);
+      expect(transmissions(daemon)).toEqual([]);
+      expect(app.heldSends.peek()).toHaveLength(1);
+      delete bridge.handlers["storage.set"];
+      if (storage === "refused") {
+        expect(app.draftStorageState).toBe("failed");
+        await app.loadDraftStorage();
+      } else release!();
+      await until(() => transmissions(daemon).length === 1);
+      const cmd = transmissions(daemon)[0]!;
+      if (cmd.type !== "queue_message" && cmd.type !== "send_message") throw Error("expected send");
+      const attempt = cmd.type === "queue_message" ? { id: cmd.queueId } : { id: cmd.directSendId, startedAt: cmd.startedAt };
+      expect(cmd.type).toBe(queued ? "queue_message" : "send_message");
+      expect(JSON.parse(diskAtHandoff!.get(key)!).attempt).toEqual(attempt);
+      await app.client.probe();
+      expect(app.heldSends.peek()).toHaveLength(0);
+      expect(app.failedSends.peek()).toHaveLength(0);
+      const afterAck = await close();
+      expect(afterAck.has(key)).toBe(false);
+      // Simulate termination after the daemon received the write, before
+      // the phone could save the acknowledgement.
+      const cold = await phone(diskAtHandoff);
+      expect(cold.app.chatRecovery.rows.peek()[0]?.unconfirmed).toBe(queued ? "queue" : "direct");
+      cold.app.handleEvent({ type: "user_message", convId: "c1", text: cmd.text,
+        ...(cmd.type === "queue_message" ? { queueId: cmd.queueId } : { directSendId: cmd.directSendId, startedAt: cmd.startedAt }) });
+      expect(cold.app.chatRecovery.rows.peek()).toHaveLength(0);
+      expect(transmissions(cold.daemon)).toHaveLength(0);
+    });
+  }
+}
+
+test("a scoped hold rechecks the daemon after its storage write unblocks", async () => {
+  const { app, daemon, bridge, close } = await waiting("sign-in");
+  await app.flush();
+  let release: (() => void) | undefined;
+  bridge.handlers["storage.set"] = async p => {
+    if (p.key.startsWith("chat/heldSends/") && JSON.parse(p.value).attempt) {
+      await new Promise<void>(done => { release = done; });
+    }
+  };
+  app.daemon.authByProvider.value = { anthropic: true };
+  await until(() => !!release);
+  bridge.dropSSH();
+  bridge.setSSH({ state: "connected", hostKeyFingerprint: "SHA256:other" });
+  delete bridge.handlers["storage.set"];
+  release!();
+  await until(() => app.client.status.peek() === "ready");
+  await app.client.probe();
+  await app.flush();
+  expect(transmissions(daemon)).toHaveLength(0);
+  expect(app.chatRecovery.rows.peek()).toHaveLength(0);
+  const original = await phone(await close());
+  expect(original.app.chatRecovery.rows.peek()).toMatchObject([{ original: "dictated" }]);
+  expect(original.app.chatRecovery.rows.peek()[0]?.unconfirmed).toBeUndefined();
+});
+
+test("a refused receipt write pauses that chat in order while another chat can drain", async () => {
+  const { app, daemon, bridge } = await waiting("sign-in", true);
+  await app.flush();
+  bridge.handlers["storage.set"] = p => {
+    if (!p.key.startsWith("chat/heldSends/")) return;
+    const record = JSON.parse(p.value);
+    if (record.attempt && record.original === "dictated") throw Error("locked");
+  };
+  for (const type of ["queue_message", "send_message"]) daemon.on(type, (cmd, d) => d.reply(cmd, { type: "ack" }));
+  app.daemon.authByProvider.value = { anthropic: true };
+  await until(() => app.draftStorageState === "failed");
+  await app.client.probe();
+  await until(() => transmissions(daemon).length === 1);
+  expect(transmissions(daemon)).toMatchObject([{ convId: "c2", text: "third" }]);
+  expect(app.heldSends.peek().map(h => h.convId)).toEqual(["c1", "c1"]);
+  delete bridge.handlers["storage.set"];
+  bridge.emit({ type: "app.state", state: "active" });
+  await until(() => transmissions(daemon).length === 3);
+  expect(transmissions(daemon).slice(1)).toMatchObject([{ convId: "c1" }, { convId: "c1", text: "second" }]);
+  expect(app.draftStorageState).toBe("ok");
+});
+
+test("a peer turn during the save replaces the direct proof with the queue id actually handed off", async () => {
+  const { app, daemon, bridge } = await waiting("sign-in");
+  await app.flush();
+  let release: (() => void) | undefined;
+  let direct: string | undefined;
+  bridge.handlers["storage.set"] = async p => {
+    if (!p.key.startsWith("chat/heldSends/") || !JSON.parse(p.value).attempt?.startedAt) return;
+    direct = JSON.parse(p.value).attempt.id;
+    await new Promise<void>(done => { release = done; });
+  };
+  app.daemon.authByProvider.value = { anthropic: true };
+  await until(() => !!release);
+  app.sidebar.upsert(summary("c1", { ownerChat: true, streaming: true }));
+  release!();
+  await until(() => transmissions(daemon).length === 1);
+  const sent = transmissions(daemon)[0]!;
+  if (sent.type !== "queue_message") throw Error("expected queue");
+  const key = [...bridge.storage.keys()].find(k => k.startsWith("chat/heldSends/"))!;
+  expect(JSON.parse(bridge.storage.get(key)!).attempt).toEqual({ id: sent.queueId });
+  expect(sent.queueId).not.toBe(direct);
 });
