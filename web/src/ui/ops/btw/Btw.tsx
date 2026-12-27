@@ -81,7 +81,7 @@ function BtwView({ convId, close }: { convId: string; close(): void }) {
   const title = app.sidebar.conversations.value.get(convId)?.title?.trim();
 
   return (
-    <div class="ops-sheet">
+    <div class="ops-sheet btw-sheet">
       <div class="btw-bar">
         <span class="meta btw-bar-text">{panel ? `${app.daemon.modelLabel(panel.provider, panel.model)} · read-only aside` : `Ask without touching${title ? ` “${title}”` : " this chat"}`}</span>
         {panel && <button class="btn plain destructive" onClick={end}>End aside</button>}
@@ -90,24 +90,26 @@ function BtwView({ convId, close }: { convId: string; close(): void }) {
         {!panel && <div class="ops-empty">A side question answered from this conversation's context. It never enters the transcript.</div>}
         {panel?.turns.map((t, i) => <TurnView key={t.id} turn={t} convId={convId} sessionId={panel.sessionId} last={i === panel.turns.length - 1} />)}
       </div>
-      {(error || busy) && <div class={`meta btw-guard${error && error !== BTW_BUSY ? " error-text" : ""}`}>{error ?? BTW_BUSY}</div>}
-      <form class="btw-input" onSubmit={(e) => { e.preventDefault(); ask(); }}>
-        <textarea
-          class="ops-input"
-          rows={Math.min(3, text.split("\n", 3).length)}
-          placeholder={panel ? "Follow up…" : "Ask aside…"}
-          value={text}
-          enterkeyhint="send"
-          onInput={(e) => { draft.value = e.currentTarget.value; if (error) setError(null); }}
-          onKeyDown={(e) => {
-            if (e.key !== "Enter" || e.shiftKey || e.isComposing || e.keyCode === 229) return;
-            e.preventDefault();
-            ask();
-          }}
-          aria-label="Ask aside"
-        />
-        <button type="submit" class="btw-send" disabled={!text.trim() || busy || !connected} aria-label="Ask"><IconArrowUp /></button>
-      </form>
+      <div class="btw-asking">
+        {(error || busy) && <div class={`meta btw-guard${error && error !== BTW_BUSY ? " error-text" : ""}`}>{error ?? BTW_BUSY}</div>}
+        <form class="btw-input" onSubmit={(e) => { e.preventDefault(); ask(); }}>
+          <textarea
+            class="ops-input"
+            rows={Math.min(3, text.split("\n", 3).length)}
+            placeholder={panel ? "Follow up…" : "Ask aside…"}
+            value={text}
+            enterkeyhint="send"
+            onInput={(e) => { draft.value = e.currentTarget.value; if (error) setError(null); }}
+            onKeyDown={(e) => {
+              if (e.key !== "Enter" || e.shiftKey || e.isComposing || e.keyCode === 229) return;
+              e.preventDefault();
+              ask();
+            }}
+            aria-label="Ask aside"
+          />
+          <button type="submit" class="btw-send" disabled={!text.trim() || busy || !connected} aria-label="Ask"><IconArrowUp /></button>
+        </form>
+      </div>
     </div>
   );
 }

@@ -138,6 +138,39 @@ try {
   await readerFind.waitFor({ state: "detached" });
   console.log("Reader clears obsolete highlights and keeps the match visible above the keyboard.");
 
+  // Landscape can leave only 72px between the sheet title and keyboard.
+  // A multiline recovery must not push the field, Ask or the answer below it.
+  await page.evaluate(() => {
+    const app = (window as any).__exoApp as App;
+    app.handleEvent({ type: "btw_started", convId: "b", sessionId: "test", provider: "anthropic", model: "m", startedAt: 1, query: "one" });
+    app.handleEvent({ type: "btw_text_chunk", convId: "b", sessionId: "test", text: "two" });
+    app.handleEvent({ type: "btw_finished", convId: "b", sessionId: "test", endedAt: 2 });
+  });
+  await page.getByLabel("Aside: answered. Open.").tap();
+  const aside = page.getByLabel("Ask aside", { exact: true });
+  await aside.fill("first\nnewer");
+  await page.waitForFunction(() => document.querySelector(".sheet")!.getBoundingClientRect().bottom <= innerHeight);
+  for (const [height, textSize] of [[216, 0], [253, 0], [253, 6]] as const) {
+    await page.evaluate(textSize => ((window as any).__exoApp as App).settings.update({ textSize }), textSize);
+    await page.waitForFunction(large => document.documentElement.classList.contains("text-large") === large, textSize === 6);
+    await keyboard(height);
+    for (const selector of [".btw-input .ops-input", ".btw-send", ".btw-bar button", ".btw-scroll"]) {
+      const visible = await page.locator(selector).evaluate((el, height) => {
+        const r = el.getBoundingClientRect();
+        const x = r.x + r.width / 2;
+        return r.height >= 44 && r.bottom <= innerHeight - height && r.left >= 59 && r.right <= innerWidth - 59
+          && [r.top + 2, r.bottom - 2].every(y => el.contains(document.elementFromPoint(x, y)));
+      }, height);
+      assert.ok(visible, `${selector} clipped with a ${height}px keyboard at text size ${textSize}`);
+    }
+  }
+  await page.evaluate(() => ((window as any).__exoApp as App).settings.update({ textSize: 0 }));
+  await keyboard(0);
+  assert.equal(await aside.inputValue(), "first\nnewer");
+  await page.locator(".overlay-backdrop").tap({ position: { x: 15, y: 15 } });
+  await aside.waitFor({ state: "detached" });
+  console.log("Aside controls and answer stay visible above the keyboard.");
+
   // A save can sit behind another write. Do not let a second edit appear
   // to take effect while the first one is still awaiting its reply.
   await page.evaluate(() => {
