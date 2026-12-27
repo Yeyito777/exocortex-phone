@@ -20,7 +20,7 @@ export interface Draft {
   updatedAt: number;
   /** Reconnect can undo an automatic restore until the first edit. */
   restoredFrom?: string | RestoredPrompt;
-  /** Only for a waiting message explicitly returned to the composer. */
+  /** Only for a held or queued message explicitly returned to the composer. */
   returnedReply?: { scope: string; quote: MessageQuote };
 }
 

@@ -462,3 +462,67 @@ test("a peer turn during the save replaces the direct proof with the queue id ac
   expect(JSON.parse(bridge.storage.get(key)!).attempt).toEqual({ id: sent.queueId });
   expect(sent.queueId).not.toBe(direct);
 });
+
+const quotedQueueEntry = { id: "q", text: "queued", convId: "c1", timing: "message-end" as const, source: "daemon" as const, createdAt: 1, replyTo: quote.id };
+
+for (const present of [true, false]) {
+  test(`Edit in composer keeps a ${present ? "picked" : "paged-out"} quote across relaunch`, async () => {
+    const { app, daemon, close } = await phone();
+    const q = quotedQueueEntry;
+    app.handleEvent({ type: "queue_updated", messages: [q] });
+    if (present) app.queuedReplies.set(q.id, quote);
+    daemon.on("unqueue_message", (cmd, d) => d.reply(cmd, { type: "ack", removedQueueId: q.id }));
+    expect(await app.queueOps.pullBack(q)).toBe(true);
+    const returned = app.chatReplies.peek().get("c1");
+    expect(returned?.id).toBe(quote.id);
+    const cold = await phone(await close());
+    expect(transmissions(cold.daemon)).toEqual([]);
+    expect(cold.app.drafts.get("c1")).toBe(q.text);
+    expect(cold.app.chatReplies.peek().get("c1")).toEqual(returned);
+    cold.daemon.on("send_message", (cmd, d) => d.reply(cmd, { type: "ack" }));
+    expect(await cold.app.submit("edited")).toBe(true);
+    expect(transmissions(cold.daemon)).toMatchObject([{ text: "edited", replyTo: quote.id }]);
+    expect((await phone(await cold.close())).app.chatReplies.peek().has("c1")).toBe(false);
+  });
+}
+
+test("a selection cancelled while Edit in composer waits never returns with the pulled quote", async () => {
+  const { app, daemon, close } = await phone();
+  const q = quotedQueueEntry;
+  app.handleEvent({ type: "queue_updated", messages: [q] });
+  const pulling = app.queueOps.pullBack(q);
+  await until(() => daemon.types().includes("unqueue_message"));
+  app.restoreReply("c1", { ...quote, id: "new" });
+  app.clearReply("c1");
+  daemon.reply(daemon.received.find(c => c.type === "unqueue_message")!, { type: "ack", removedQueueId: q.id });
+  expect(await pulling).toBe(true);
+  expect(app.chatReplies.peek().has("c1")).toBe(false);
+  const cold = await phone(await close());
+  expect(cold.app.drafts.get("c1")).toBe(q.text);
+  expect(cold.app.chatReplies.peek().has("c1")).toBe(false);
+});
+
+for (const replace of [true, false]) {
+  test(`${replace ? "Replacing" : "Cancelling"} a returned queue quote wins over an in-flight draft write`, async () => {
+    const { app, daemon, bridge, close } = await phone();
+    const q = quotedQueueEntry;
+    app.handleEvent({ type: "queue_updated", messages: [q] });
+    daemon.on("unqueue_message", (cmd, d) => d.reply(cmd, { type: "ack", removedQueueId: q.id }));
+    let release: (() => void) | undefined;
+    bridge.handlers["storage.setMany"] = ({ entries }) => {
+      if (entries["drafts/c1"]) return new Promise<void>(done => { release = done; });
+    };
+    expect(await app.queueOps.pullBack(q)).toBe(true);
+    await until(() => !!release);
+    expect(app.chatReplies.peek().get("c1")?.id).toBe(quote.id);
+    app.clearReply("c1");
+    if (replace) app.restoreReply("c1", { ...quote, id: "new" });
+    delete bridge.handlers["storage.setMany"];
+    release!();
+    await app.flush();
+    expect(app.chatReplies.peek().get("c1")?.id).toBe(replace ? "new" : undefined);
+    const cold = await phone(await close());
+    expect(cold.app.drafts.get("c1")).toBe(q.text);
+    expect(cold.app.chatReplies.peek().has("c1")).toBe(false);
+  });
+}
