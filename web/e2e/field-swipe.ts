@@ -460,17 +460,18 @@ try {
     const ui = ((window as any).__exoApp as App).ui;
     return [ui.page.peek(), ui.paging.peek(), ui.composerFocused.peek()];
   });
-  await moveBack("start");
-  await page.clock.runFor(250);
-  const during = await navigation();
-  await moveBack("reverse");
-  await page.clock.runFor(250);
-  assert.deepEqual(during, ["chat", true, false], "a paused back swipe has not left Chat");
+  // The browser's native scroll can follow the synthetic scroll and
+  // restart settling, independently of the clock used to pause the drag.
+  const release = async (phase: "reverse" | "finish") => {
+    await moveBack("start");
+    await page.clock.runFor(250);
+    assert.deepEqual(await navigation(), ["chat", true, false], "a paused back swipe has not left Chat");
+    await moveBack(phase);
+    await page.waitForFunction(() => !((window as any).__exoApp as App).ui.paging.peek());
+  };
+  await release("reverse");
   assert.deepEqual(await navigation(), ["chat", false, false]);
-  await moveBack("start");
-  await page.clock.runFor(250);
-  await moveBack("finish");
-  await page.clock.runFor(250);
+  await release("finish");
   assert.deepEqual(await navigation(), ["sidebar", false, false]);
   console.log("PASS paused, reversed and completed back swipes");
   assert.deepEqual(errors, []);
