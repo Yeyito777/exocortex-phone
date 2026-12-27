@@ -24,7 +24,7 @@ import { RequestTimeoutError } from "../daemon/client";
 import type { TranscriptionResultEvent } from "../daemon/types";
 import { base64ToBytes, bytesToBase64, concatWav, wavDataBytes } from "../util/wav";
 import type { App } from "./app";
-import { storageId } from "./drafts";
+import { MAX_DRAFT_CHARS, storageId } from "./drafts";
 import { uuid } from "../util/id";
 import { keySegment } from "./persist";
 
@@ -573,14 +573,28 @@ export class VoiceStore {
       const drafts = this.app.drafts;
       if (!drafts.isLoaded) throw new Error(VOICE_TEXT.storage);
       const previous = drafts.get(draftId);
+      const restoredFrom = drafts.restoredFrom(draftId);
       this.insert(draftId, text);
       const inserted = drafts.get(draftId);
       this.undoInsert.set(draftId, () => {
         this.undoInsert.delete(draftId);
-        if (drafts.get(draftId) === inserted) drafts.set(draftId, previous);
+        const now = drafts.get(draftId);
+        if (now === inserted) drafts.set(draftId, previous, restoredFrom);
+        else if (now.endsWith("\n" + inserted)) {
+          // A queued item pulled back while the voice strip replaces the
+          // editor goes in front. Keep it, undo only our own insertion.
+          drafts.set(draftId, now.slice(0, -inserted.length - 1) + (previous ? "\n" + previous : ""));
+        }
       });
       const draftKey = `drafts/${storageId(draftId)}`;
-      const stored = await this.app.persist.flushDraft(draftKey);
+      let saving = inserted;
+      let stored = await this.app.persist.flushDraft(draftKey);
+      // A prepend replaces the pending write. Save the combined draft
+      // before deleting the recording. A failed unchanged write stops here.
+      while (current() && !stored && drafts.get(draftId).endsWith("\n" + saving)) {
+        saving = drafts.get(draftId);
+        stored = await this.app.persist.flushDraft(draftKey);
+      }
       if (!current()) {
         // Cancellation undid the insertion while its write was in flight.
         // Persist the replacement even if backgrounding already flushed.
@@ -618,6 +632,7 @@ export class VoiceStore {
     if (!cleaned) return;
     const cur = this.app.drafts.get(draftId);
     const next = !cur ? cleaned : /\s$/.test(cur) ? cur + cleaned : `${cur} ${cleaned}`;
+    if (next.length > MAX_DRAFT_CHARS) throw new Error("Your recording is saved. Please shorten the draft before retrying voice.");
     this.app.drafts.set(draftId, next);
   }
 

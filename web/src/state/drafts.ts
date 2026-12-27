@@ -37,7 +37,7 @@ function idFromStorage(segment: string): string {
 }
 
 const SAVE_DELAY_MS = 500;
-const MAX_DRAFT_CHARS = 32 * 1024 * 1024;
+export const MAX_DRAFT_CHARS = 32 * 1024 * 1024;
 
 export type DraftLoadState = "loading" | "ok" | "failed";
 

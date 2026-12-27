@@ -4,6 +4,7 @@ import { ATTACH_ERRORS, fromMediaFile } from "../src/state/attachments";
 import { onComposerPaste } from "../src/ui/media/ComposerMedia";
 import type { Event } from "../src/daemon/types";
 import { App } from "../src/state/app";
+import { MAX_DRAFT_CHARS } from "../src/state/drafts";
 import { FakeDaemon, summary } from "./fake-daemon";
 import { until } from "./helpers";
 
@@ -728,3 +729,57 @@ for (const end of ["cancel", "interrupt"] as const) {
     expect(bridge.calls.filter(c => c.method === "audio.stop")).toHaveLength(2);
   });
 }
+
+for (const action of ["save", "cancel", "fail"] as const) {
+  test(`pulling a queue entry into a saving transcript respects ${action} without a duplicate`, async () => {
+    const { app, voice, bridge, daemon } = await ready();
+    daemon.on("transcribe_audio", (cmd, d) => d.reply(cmd, { type: "transcription_result", text: "spoken" }));
+    daemon.on("unqueue_message", (cmd, d) => d.reply(cmd, { type: "ack" }));
+    const q = { id: "q", text: "queued", convId: "c1", timing: "message-end" as const, source: "daemon" as const, createdAt: 1 };
+    app.handleEvent({ type: "queue_updated", messages: [q] });
+    if (action === "cancel") app.drafts.set("c1", "prefix");
+    await voice.start("c1");
+    let release: (() => void) | undefined;
+    bridge.handlers["storage.set"] = ({ key }) => {
+      if (key === "drafts/c1") return new Promise<void>(resolve => { release = resolve; });
+    };
+    const saving = voice.finish("c1");
+    await until(() => !!release);
+    expect(await app.queueOps.pullBack(q)).toBe(true);
+    if (action === "cancel") await voice.cancel("c1");
+    delete bridge.handlers["storage.set"];
+    if (action === "fail") bridge.handlers["storage.set"] = ({ key }) => { if (key === "drafts/c1") throw new Error("full"); };
+    release!();
+    await saving;
+    delete bridge.handlers["storage.set"];
+    const prefix = action === "cancel" ? "queued\nprefix" : "queued";
+    if (action !== "save") {
+      expect(voice.savedFor("c1")).toBeDefined();
+      expect(app.drafts.get("c1")).toBe(prefix);
+      await voice.finish("c1");
+    }
+    const final = action === "save" ? "queued\nspoken" : prefix + " spoken";
+    expect(app.drafts.get("c1")).toBe(final);
+    expect(voice.savedFor("c1")).toBeUndefined();
+    expect(voice.errorFor("c1").peek()).toBeNull();
+    expect(JSON.parse(bridge.storage.get("drafts/c1")!).text).toBe(final);
+  });
+}
+
+test("a transcript too large for the remaining draft space keeps the recording and never inserts a fragment", async () => {
+  const { app, voice, bridge, daemon } = await ready();
+  const before = "a".repeat(MAX_DRAFT_CHARS - 3);
+  app.drafts.set("c1", before);
+  daemon.on("transcribe_audio", (cmd, d) => d.reply(cmd, { type: "transcription_result", text: "spoken" }));
+  await voice.start("c1");
+  const id = bridge.recordingId!;
+  await voice.finish("c1");
+  expect(bridge.recordings.has(id)).toBe(true);
+  expect(voice.savedFor("c1")?.segments.map(s => s.recordingId)).toEqual([id]);
+  expect(voice.errorFor("c1").peek()).toContain("shorten");
+  expect(app.drafts.get("c1").length).toBe(before.length);
+  app.drafts.set("c1", "short");
+  await voice.finish("c1");
+  expect(app.drafts.get("c1")).toBe("short spoken");
+  expect(bridge.recordings.has(id)).toBe(false);
+});
