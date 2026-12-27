@@ -65,7 +65,7 @@ export function KV({ k, v, mono, tone }: { k: string; v: ComponentChildren; mono
 }
 
 /** A command-style result from an ops screen: a notice in the open chat (or above a new chat's composer); long text also opens the reader. */
-export function showNotice(app: App, text: string, opts: { title?: string; level?: "info" | "warning" | "error" } = {}): void {
+export function showNotice(app: App, text: string, opts: { title?: string; reader?: boolean; level?: "info" | "warning" | "error" } = {}): void {
   showCommandNotice(app, { convId: app.ui.openConvId.value, draftId: app.currentDraftId() }, text, opts);
 }
 

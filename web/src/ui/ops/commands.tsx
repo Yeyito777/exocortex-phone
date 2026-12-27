@@ -100,7 +100,7 @@ registerCommand({
     if (req.action === "create" && req.message) req.message = expandMacros(req.message, app.daemon.macroEnvironment.value);
     const r = await app.ops.chronoRequest(convId, req);
     app.haptic("light");
-    ctx.notice(formatChronoResult(r), { title: "Chrono" });
+    ctx.notice(formatChronoResult(r), { title: "Chrono", level: r.warning ? "warning" : "info" });
   },
 });
 

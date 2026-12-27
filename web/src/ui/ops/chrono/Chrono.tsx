@@ -96,7 +96,7 @@ function NewSchedule({ convId, onDone }: { convId: string; onDone(): void }) {
     try {
       const r = await app.ops.chronoRequest(convId, parsed);
       app.haptic("light");
-      showNotice(app, formatChronoResult(r));
+      showNotice(app, formatChronoResult(r), r.warning ? { level: "warning", reader: true } : {});
       setText(""); setPayload("");
       onDone();
     } catch (err) {
@@ -173,7 +173,7 @@ function ChronoView({ convId }: { convId: string }) {
     title: id === "all" ? "Cancel every schedule?" : `Cancel ${chronoShortId(id)}?`,
     message: title,
     confirm: id === "all" ? "Cancel all" : "Cancel schedule",
-    run: () => app.ops.chronoRequest(convId, { action: "cancel", scheduleId: id }).then((r) => { app.haptic("light"); showNotice(app, formatChronoResult(r)); }, (e: unknown) => app.ui.toast(String(e instanceof Error ? e.message : e), "error")),
+    run: () => app.ops.chronoRequest(convId, { action: "cancel", scheduleId: id }).then((r) => { app.haptic("light"); showNotice(app, formatChronoResult(r), r.warning ? { level: "warning", reader: true } : {}); }, (e: unknown) => app.ui.toast(String(e instanceof Error ? e.message : e), "error")),
   });
   return (
     <div class="ops-sheet">

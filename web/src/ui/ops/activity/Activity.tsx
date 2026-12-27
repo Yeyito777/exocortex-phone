@@ -6,14 +6,14 @@
 import { useEffect, useState } from "preact/hooks";
 import type { App } from "../../../state/app";
 import { activityRows, COLLAPSED_ROWS, nextRepaintMs, type ActivityRow } from "../../../state/ops/activity";
-import { chronoShortId } from "../../../state/ops/chrono";
+import { chronoShortId, formatChronoResult } from "../../../state/ops/chrono";
 import { formatTaskCountdown, formatTaskElapsed } from "../../../state/ops/time";
 import { IconMore } from "../../icons";
 import { useApp } from "../../context";
 import { confirmAction, openActionSheet, openSheet, type SheetAction } from "../../overlay/overlay";
 import { openChrono, openGoal } from "../open";
 import { useActivityRows } from "./rows";
-import { useRepaintIn } from "../common";
+import { showNotice, useRepaintIn } from "../common";
 
 function childGlyphColor(app: App, row: ActivityRow): string | null {
   if (row.kind !== "subagent" || !row.task) return null;
@@ -93,7 +93,10 @@ function onRow(app: App, convId: string, row: ActivityRow, close?: () => void, m
     if (task.id.startsWith("chrono:") && task.chronoMode === "wake") {
       actions.push({
         label: "Cancel schedule", destructive: true,
-        run: () => confirmAction({ title: `Cancel ${chronoShortId(task.id)}?`, message: row.title, confirm: "Cancel schedule", run: () => void app.ops.chronoRequest(convId, { action: "cancel", scheduleId: task.id }).then(() => app.haptic("light"), (e: unknown) => app.ui.toast(String(e instanceof Error ? e.message : e), "error")) }),
+        run: () => confirmAction({ title: `Cancel ${chronoShortId(task.id)}?`, message: row.title, confirm: "Cancel schedule", run: () => void app.ops.chronoRequest(convId, { action: "cancel", scheduleId: task.id }).then((r) => {
+          app.haptic("light");
+          if (r.warning) showNotice(app, formatChronoResult(r), { level: "warning", reader: true });
+        }, (e: unknown) => app.ui.toast(String(e instanceof Error ? e.message : e), "error")) }),
       });
     }
     openActionSheet({ title: row.title, message: `${row.label} · ${row.time}`, actions });

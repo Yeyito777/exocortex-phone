@@ -331,11 +331,12 @@ export function formatChronoList(schedules: ChronoScheduleSummary[], now = Date.
   return [`Chrono schedules (${schedules.length}):`, ...schedules.map((s) => `  ${formatChronoSchedule(s, now)}`)].join("\n");
 }
 
-export function formatChronoResult(event: Pick<ChronoResultEvent, "created" | "cancelled" | "schedules">, now = Date.now()): string {
+export function formatChronoResult(event: Pick<ChronoResultEvent, "created" | "cancelled" | "schedules" | "warning">, now = Date.now()): string {
   if (event.created) return `Scheduled ${formatChronoSchedule(event.created, now)}`;
   if (event.cancelled) {
     const [only] = event.cancelled;
-    return event.cancelled.length === 1 && only ? `Cancelled ${chronoShortId(only.id)} · ${only.title}` : `Cancelled ${event.cancelled.length} Chrono schedules.`;
+    const summary = event.cancelled.length === 1 && only ? `Cancelled ${chronoShortId(only.id)} · ${only.title}` : `Cancelled ${event.cancelled.length} Chrono schedules.`;
+    return event.warning ? `${summary}\n${event.warning}` : summary;
   }
   return formatChronoList(event.schedules, now);
 }

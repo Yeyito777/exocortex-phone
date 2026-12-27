@@ -23,6 +23,16 @@ describe("chrono grammar (tui/src/chronoschedule.ts)", () => {
     expect(parseChronoArgs("cancel ab12cd34", NOW)).toEqual({ action: "cancel", scheduleId: "ab12cd34" });
     expect(parseChronoArgs("cancel", NOW)).toEqual({ error: "Usage: /chrono cancel <id|all>" });
   });
+  test("a cancelled schedule can still have a wake on its way", () => {
+    const cancelled = [{ id: "chrono:abcdefgh1234", title: "Check" }];
+    const warning = "A queued wake could not be recalled and may still arrive.";
+    expect(formatChronoResult({ cancelled, schedules: [], warning })).toContain(warning);
+    expect(formatChronoResult({ cancelled, schedules: [] })).toBe("Cancelled abcdefgh · Check");
+  });
+  test("migrated schedules have distinct cancellation ids", () => {
+    const cancelled = [{ id: "chrono:migrated:abcdefgh1234", title: "Check" }];
+    expect(formatChronoResult({ cancelled, schedules: [] })).toContain("migrated:abcdefgh");
+  });
   test("once: delays, clock times, days, ISO", () => {
     expect(parseChronoArgs("30m check it", NOW)).toEqual({ action: "create", at: NOW + 30 * 60_000, message: "check it" });
     expect(parseChronoArgs("in 2h 30m check it", NOW)).toMatchObject({ at: NOW + 150 * 60_000, message: "check it" });
