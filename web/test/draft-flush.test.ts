@@ -21,6 +21,28 @@ async function boot(locked = false) {
   return { bridge, daemon };
 }
 
+test("one unreadable boot cache cannot hide other settings, but protected reads still fail as a unit", async () => {
+  const bridge = new FakeBridge();
+  await bridge.start();
+  bridge.storage.set("ui", JSON.stringify({ page: "settings" }));
+  bridge.storage.set("settings", JSON.stringify({ theme: "tonikawa" }));
+  bridge.storage.set("drafts/c1", JSON.stringify({ text: "saved", updatedAt: 1 }));
+  bridge.handlers["storage.getMany"] = () => { throw Error("locked"); };
+  bridge.handlers["storage.get"] = ({ key }) => { if (key === "cache/daemon") throw Error("locked"); };
+  app = new App(bridge);
+  await app.hydrate();
+  expect(app.ui.page.peek()).toBe("settings");
+  expect(app.settings.value.peek().theme).toBe("tonikawa");
+  await app.drafts.load();
+  expect(app.drafts.loadState.peek()).toBe("failed");
+  app.drafts.set("c1", "new");
+  await app.flush();
+  expect(JSON.parse(bridge.storage.get("drafts/c1")!).text).toBe("saved");
+  delete bridge.handlers["storage.getMany"];
+  await app.drafts.load();
+  expect(app.drafts.get("c1")).toBe("saved\nnew");
+});
+
 function holdFirstWrite(bridge: FakeBridge) {
   let release!: () => void;
   const gate = new Promise<void>((resolve) => { release = resolve; });

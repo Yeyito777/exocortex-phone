@@ -2,7 +2,7 @@
 import { afterEach, describe, expect, test } from "bun:test";
 import { FakeBridge } from "../src/bridge/fake";
 import { App } from "../src/state/app";
-import { mergeDraftText, parseLegacyDrafts } from "../src/state/legacy-import";
+import { importLegacy, mergeDraftText, parseLegacyDrafts } from "../src/state/legacy-import";
 import { until } from "./helpers";
 
 let app: App | null = null;
@@ -92,6 +92,28 @@ describe("legacy import", () => {
     await until(() => !bridge.storage.has("legacy/old-app/drafts-v1"), 3000);
     expect(app!.settings.value.value.theme).toBe("tonikawa");
     expect(app!.drafts.get("c1")).toBe("old chat draft\nnewer");
+  });
+
+  test("keep a damaged recording index or blocked listing until a clean retry", async () => {
+    const key = "legacy/old-app/recordings";
+    const bridge = await boot(() => {});
+    await until(() => app!.draftStorageState === "ok");
+    for (const raw of ["partial", "{}", '[{"recordingId":"one"},{"damaged":true}]']) {
+      bridge.storage.set(key, raw);
+      await importLegacy(app!);
+      expect(bridge.storage.get(key)).toBe(raw);
+    }
+    const pending = '[{"recordingId":"one"}]';
+    bridge.storage.set(key, pending);
+    bridge.handlers["audio.list"] = () => { throw Error("locked"); };
+    await expect(importLegacy(app!)).rejects.toThrow(/locked/);
+    expect(bridge.storage.get(key)).toBe(pending);
+    delete bridge.handlers["audio.list"];
+    await importLegacy(app!);
+    expect(bridge.storage.has(key)).toBe(false);
+    bridge.storage.set(key, "[]");
+    await importLegacy(app!);
+    expect(bridge.storage.has(key)).toBe(false);
   });
 
   test("keeps the legacy copy when the drafts file is unreadable", async () => {

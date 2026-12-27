@@ -60,7 +60,19 @@ export class Persist {
 
   /** `timing` gets how long the read and the parse took and how big each value was (startup timing). */
   async getManyJSON(keys: string[], timing?: ReadTiming): Promise<Record<string, unknown>> {
-    return this.readManyJSON(keys, timing).catch(() => ({}));
+    try {
+      return await this.readManyJSON(keys, timing);
+    } catch {
+      // An unreadable cache file rejects a whole native getMany. Optional
+      // startup values can still load individually. Protected reads below
+      // must never accept such a partial result.
+      const out: Record<string, unknown> = {};
+      await Promise.all(keys.map(async key => {
+        const value = await this.getJSON<unknown>(key);
+        if (value != null) out[key] = value;
+      }));
+      return out;
+    }
   }
 
   /** For user work, a failed read must not look like an empty store. */
@@ -73,7 +85,7 @@ export class Persist {
     if (!keys.length) return {};
     const t0 = performance.now();
     const raw = await this.bridge.call("storage.getMany", { keys });
-    // Storage.readSync also returns nil when the file exists but iOS
+    // Older shells also return nil when the file exists but iOS
     // couldn't read it. A listed key must be readable before any edits
     // can replace it. Optional startup and cache keys may simply be absent.
     if (listed && keys.some(key => raw[key] == null)) throw new Error("Saved entry could not be read.");

@@ -176,10 +176,17 @@ export async function importLegacy(app: App): Promise<void> {
 
   // Recordings: become the saved recording of the chat they belonged to.
   const rawRecordings = values[RECORDINGS_KEY];
-  let remaining: LegacyRecordingRef[] = [];
+  const remaining: LegacyRecordingRef[] = [];
+  let refs: LegacyRecordingRef[] | undefined;
   if (rawRecordings != null) {
-    let refs: LegacyRecordingRef[] = [];
-    try { const v: unknown = JSON.parse(rawRecordings); if (Array.isArray(v)) refs = v.filter((r): r is LegacyRecordingRef => isObj(r) && typeof r.recordingId === "string"); } catch { /* none */ }
+    try {
+      const value: unknown = JSON.parse(rawRecordings);
+      if (Array.isArray(value) && value.every((r): r is LegacyRecordingRef =>
+        isObj(r) && typeof r.recordingId === "string" && r.recordingId.length > 0)) refs = value;
+    } catch { /* keep the original index */ }
+    if (!refs) log("recording index is not readable; keeping the legacy copy");
+  }
+  if (refs) {
     const present = new Map<string, Recording>((await bridge.call("audio.list")).recordings.map((r) => [r.recordingId, r]));
     for (const ref of refs) {
       const rec = present.get(ref.recordingId);
@@ -202,7 +209,7 @@ export async function importLegacy(app: App): Promise<void> {
     }
   }
   for (const key of finished) await bridge.call("storage.remove", { key });
-  if (rawRecordings != null) {
+  if (refs) {
     if (remaining.length) await bridge.call("storage.set", { key: RECORDINGS_KEY, value: JSON.stringify(remaining) });
     else await bridge.call("storage.remove", { key: RECORDINGS_KEY });
   }
