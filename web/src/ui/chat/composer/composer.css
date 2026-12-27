@@ -335,6 +335,7 @@
     overflow-y: auto;
     overscroll-behavior-y: contain;
   }
+  .text-large .composer-wrap:has(.picker) { overflow-y: visible; }
   .text-large .composer-wrap:has(.composer-notices, .draft-notices) > * { flex: none; }
   .text-large .composer-anchor { max-height: 100%; }
   .text-large .composer-notices { order: 1; }

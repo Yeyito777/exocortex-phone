@@ -264,6 +264,19 @@ try {
   await page.locator(".att-tray").waitFor({ state: "hidden" });
   await send.tap();
   assert.deepEqual((await held()).at(-1), ["c1", draft, "m1"]);
+  // The notice scroll area must not clip the picker that opens above it.
+  await page.evaluate(async () => {
+    const app = (window as any).__exoApp as App;
+    app.settings.update({ textSize: 4 });
+    await app.voice.start("c1");
+    await app.voice.suspend();
+  });
+  await editor.fill("/");
+  await page.locator(".picker-close").waitFor();
+  assert.ok(await hittable(".picker-close"), "the saved recording hides the top of the slash picker");
+  await page.locator(".picker-close").tap();
+  await discard.tap();
+  await discard.waitFor({ state: "hidden" });
   await page.evaluate(() => ((window as any).__exoApp as App).settings.update({ textSize: 0 }));
   await rotate(false, 0);
   await chip.waitFor();
