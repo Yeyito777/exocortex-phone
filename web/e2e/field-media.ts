@@ -130,6 +130,50 @@ try {
   assert.equal(await page.locator(".att-remove").count(), 0);
   console.log("Draft discard respects active imports and changes during confirmation.");
 
+  // An aside can be replaced or receive another question while the
+  // confirmation is open. Do not target the new work with the old tap.
+  const beginAside = (sessionId: string) => page.evaluate(sessionId => {
+    const app = (window as any).__exoApp as App;
+    const convId = "c1";
+    const old = app.ops.btw.peek(convId);
+    if (old) app.handleEvent({ type: "btw_closed", convId, sessionId: old.sessionId });
+    app.handleEvent({ type: "btw_started", sessionId, convId, query: "Question " + sessionId, provider: "anthropic", model: "m", startedAt: 1 });
+    app.handleEvent({ type: "btw_finished", convId, sessionId, endedAt: 2 });
+  }, sessionId);
+  await beginAside("original");
+  await page.getByLabel("Aside: answered. Open.").tap();
+  const endAside = page.locator(".btw-bar button");
+  const endConfirm = page.locator(".action-item.destructive", { hasText: "End aside" });
+  const asideCloses = () => page.evaluate(() => {
+    const bridge = (window as any).__exoApp.bridge as FakeBridge;
+    return bridge.calls.filter(c => c.method === "channel.write").map(c => JSON.parse((c.params as { data: string }).data))
+      .filter(c => c.type === "btw_close").map(c => c.sessionId);
+  });
+  for (const change of ["replacement", "followup"]) {
+    await endAside.tap();
+    await endConfirm.waitFor();
+    if (change === "replacement") await beginAside("peer");
+    else await page.evaluate(() => {
+      const app = (window as any).__exoApp as App;
+      app.handleEvent({ type: "btw_followup_started", convId: "c1", sessionId: "peer", turnId: "turn", query: "Follow up", startedAt: 3 });
+    });
+    await endConfirm.tap();
+    await closed();
+    assert.deepEqual(await asideCloses(), [], change);
+    assert.equal(await page.evaluate(() => ((window as any).__exoApp as App).ops.btw.peek("c1")?.sessionId), "peer");
+  }
+  await endAside.tap();
+  await endConfirm.waitFor();
+  await page.evaluate(() => {
+    const app = (window as any).__exoApp as App;
+    app.handleEvent({ type: "btw_finished", convId: "c1", sessionId: "peer", turnId: "turn", endedAt: 4 });
+  });
+  await endConfirm.tap();
+  await closed();
+  assert.deepEqual(await asideCloses(), ["peer"]);
+  await endAside.waitFor({ state: "detached" });
+  console.log("End aside requires the reviewed session and latest question.");
+
   // A static action sheet can outlive both the foreground tool and the
   // entire turn. It must not operate on their replacements.
   const replace = (turn: string, tool: string) => page.evaluate(({ turn, tool }) => {

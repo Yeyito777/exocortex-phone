@@ -239,9 +239,11 @@ export class BtwStore {
   }
 
   /** Close optimistically; the replay layer keeps the close until settled. */
-  close(convId: string): boolean {
+  close(convId: string, reviewed = this.peek(convId)): boolean {
     const panel = this.peek(convId);
-    if (!panel) return false;
+    // Another client can start a new aside or add a follow-up under
+    // confirmation. More output from the same question is still safe.
+    if (!panel || panel.sessionId !== reviewed?.sessionId || panel.turns.at(-1)?.id !== reviewed.turns.at(-1)?.id) return false;
     this.set(convId, null);
     this.mutate({ type: "btw_close", convId, sessionId: panel.sessionId });
     return true;

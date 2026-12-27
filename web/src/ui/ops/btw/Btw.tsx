@@ -72,7 +72,10 @@ function BtwView({ convId, close }: { convId: string; close(): void }) {
   };
   const end = () => confirmAction({
     title: "End this aside?", message: "Its questions and answers are discarded.", confirm: "End aside",
-    run: () => { app.ops.btw.close(convId); close(); },
+    run: () => {
+      if (app.ops.btw.close(convId, panel)) close();
+      else app.ui.toast("This aside changed. Review it before ending it.", "warning");
+    },
   });
   const title = app.sidebar.conversations.value.get(convId)?.title?.trim();
 
