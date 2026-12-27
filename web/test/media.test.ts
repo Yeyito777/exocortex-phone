@@ -1226,6 +1226,29 @@ describe("turns", () => {
     expect(app.turns.canRewind("c1", users[3]!).ok).toBe(false);
   });
 
+  for (const mode of ["identified", "legacy", "live echo"] as const) {
+    test(`rewind names the last reviewed canonical user on the wire (${mode})`, async () => {
+      const last: DisplayEntry = mode === "legacy" ? { type: "user", text: "last" }
+        : USER("last", 70, { metadata: { startedAt: 70, endedAt: 70, model: "m", tokens: 0, messageId: "last-id" } });
+      const entries = [USER("before", 10), AI("past", 20), USER("edit", 30), AI("one", 40), USER("other", 50), AI("two", 60), last, AI("end", 80)];
+      const { app, daemon } = await ready({ entries, extra: {
+        historyStartIndex: 14, historyStartUserIndex: 7, historyTotalEntries: 14 + entries.length, hasOlderHistory: true,
+      } });
+      if (mode === "live echo") app.handleEvent({ type: "user_message", convId: "c1", text: "not canonical", startedAt: 90, messageId: "new-id" });
+      const reviewed = app.transcripts.get("c1").current.messages;
+      const target = reviewed[2] as UserMsg;
+      daemon.on("unwind_conversation", (cmd, d) => d.reply(cmd, { type: "error", message: "A newer message arrived." }));
+      await expect(app.turns.rewind("c1", target, "edited", reviewed)).rejects.toThrow("A newer message arrived.");
+      const sent = daemon.received.filter(c => c.type === "unwind_conversation");
+      expect(sent).toHaveLength(1);
+      expect(sent[0]).toMatchObject({ userMessageIndex: 8, targetFingerprint: "fp-30", expectedStartedAt: 30 });
+      expect(sent[0]?.expectedLastUser).toEqual(mode === "legacy"
+        ? { index: 10 } : { index: 10, startedAt: 70, messageId: "last-id", fingerprint: "fp-70" });
+      expect(app.drafts.get("c1")).toBe("edited");
+      expect(app.transcripts.get("c1").current.messages).toEqual(reviewed);
+    });
+  }
+
   test("rewind: draft + images flushed before unwind; stream events suppressed; submit refused; suffix cut", async () => {
     const entries = [USER("first", 10), AI("a", 11), USER("second", 20, { images: [IMG] }), AI("b", 21)];
     const { app, bridge, daemon } = await ready({ entries, extra: { historyStartUserIndex: 4, historyStartIndex: 8, historyTotalEntries: 12 } });
@@ -1242,7 +1265,8 @@ describe("turns", () => {
     expect(setIdx).toBeGreaterThanOrEqual(0);
     expect(setIdx).toBeLessThan(writeIdx);
     expect(JSON.parse((bridge.calls[setIdx]!.params as { entries: Record<string, string> }).entries["drafts/c1"]!).text).toBe("second, edited\nhalf typed");
-    expect(held).toMatchObject({ userMessageIndex: 5, targetFingerprint: "fp-20", expectedStartedAt: 20 });
+    expect(held).toMatchObject({ userMessageIndex: 5, targetFingerprint: "fp-20", expectedStartedAt: 20,
+      expectedLastUser: { index: 5, startedAt: 20, fingerprint: "fp-20" } });
     expect(app.drafts.get("c1")).toBe("second, edited\nhalf typed");
     expect(app.attachments.get("c1").map((a) => a.kind)).toEqual(["image"]);
     // Pending: the doomed suffix's stream events are ignored and a submit is refused.

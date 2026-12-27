@@ -67,6 +67,19 @@ function sameSuffix(target: UserMsg, reviewed: readonly Msg[], current: readonly
   });
 }
 
+/** Bound the other end of the rewind as well. Only canonical user rows
+ * have an absolute index. Live echoes, notices and replies don't count. */
+function lastReviewedUser(reviewed: readonly Msg[], target: UserMsg, index: number) {
+  let last = target;
+  for (let i = reviewed.indexOf(target) + 1; i < reviewed.length; i++) {
+    const row = reviewed[i]!;
+    if (row.kind !== "user" || row.idx === undefined) continue;
+    index++;
+    last = row;
+  }
+  return { index, startedAt: last.metadata?.startedAt, messageId: last.metadata?.messageId, fingerprint: last.unwindFingerprint };
+}
+
 export class TurnOps {
   /** Conversations whose Stop is in flight: one slot each, so stopping a subagent never blocks the open chat's Stop. */
   readonly stopping = signal<ReadonlySet<string>>(new Set());
@@ -233,6 +246,7 @@ export class TurnOps {
       await this.app.client.request({
         type: "unwind_conversation", reqId, operationId, convId, userMessageIndex: check.userMessageIndex,
         targetFingerprint: msg.unwindFingerprint!,
+        expectedLastUser: lastReviewedUser(reviewed, msg, check.userMessageIndex),
         ...(msg.metadata?.startedAt !== undefined ? { expectedStartedAt: msg.metadata.startedAt } : {}),
       }, {
         timeoutMs: UNWIND_TIMEOUT_MS,
