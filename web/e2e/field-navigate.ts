@@ -136,6 +136,45 @@ try {
   });
   assert.deepEqual(errors, []);
   console.log("Queue controls lock through Save and stale instructions preserve a recovered draft.");
+
+  // A pullback can finish while he chooses a delivery time for a different
+  // message. Capture submissions at the boundary instead of opening a channel.
+  await page.evaluate(() => {
+    const w = window as any;
+    const app = w.__exoApp as App;
+    (app.client.status as { value: string }).value = "ready";
+    w.choices = [];
+    app.submit = async (text, opts) => {
+      w.choices.push([text, opts?.timing ?? null, app.attachments.get("b").length, app.chatReplies.peek().get("b")?.id ?? null]);
+      return true;
+    };
+  });
+  for (const change of ["text", "file", "reply", "none", "finished"]) {
+    await page.evaluate(() => {
+      const app = (window as any).__exoApp as App;
+      app.attachments.clear("b");
+      app.clearReply("b");
+      app.sidebar.patch("b", { streaming: true });
+    });
+    await page.locator(".composer-grow textarea").fill(change);
+    await page.getByLabel("Choose when to queue message").tap();
+    const deliver = page.locator(".action-item", { hasText: /^Next tool call/ });
+    await deliver.waitFor();
+    await page.evaluate(change => {
+      const app = (window as any).__exoApp as App;
+      if (change === "text") app.restoreDraft("b", "earlier");
+      if (change === "file") app.restoreDraft("b", "", [{ id: "f", kind: "file", name: "restored.txt", text: "older", sizeBytes: 5, truncated: false }]);
+      if (change === "reply") app.restoreReply("b", { id: "earlier", author: "agent", at: 3, excerpt: "old" });
+      if (change === "finished") app.sidebar.patch("b", { streaming: false });
+    }, change);
+    await deliver.tap();
+    await deliver.waitFor({ state: "detached" });
+  }
+  assert.deepEqual(await page.evaluate(() => (window as any).choices), [
+    ["none", "next-turn", 0, null], ["finished", null, 0, null],
+  ]);
+  assert.deepEqual(errors, []);
+  console.log("Delivery choices send only the original draft, even if the reply finished.");
 } finally {
   await browser.close();
 }

@@ -227,12 +227,25 @@ export function Composer({ draftId, convId }: { draftId: string; convId: string 
     // Chat and long Chrono sleeps use the first option automatically.
     if (nowStreaming && convId && !timing && !isCommand && app.queueOps.asksTiming(convId)) {
       const options = queueTimingOptions(app.generation.forConversation(convId).provider);
+      const files = app.attachments.signalFor(draftId).peek();
+      const target = app.chatReplies.peek().get(convId);
+      const confirmQueue = (choice: QueueTiming) => {
+        if (app.currentDraftId() !== draftId) return;
+        // A late pullback or refusal can change the prompt under the menu.
+        // A timing choice only applies to what he tapped Send on.
+        if (editor.current?.state().text !== cur || draft.peek() !== cur
+          || app.attachments.get(draftId) !== files || app.chatReplies.peek().get(convId) !== target) {
+          app.ui.toast("Draft changed. Review it before sending.", "warning");
+          return;
+        }
+        void submit(app.isStreaming(convId) ? choice : undefined);
+      };
       openActionSheet({
         title: "Deliver message",
         actions: options.map((t) => ({
           ...QUEUE_CHOICES[t],
           icon: t === "steer" ? <IconBolt /> : t === "next-turn" ? <IconQueue /> : <IconClock />,
-          run: () => void confirmQueue(t),
+          run: () => confirmQueue(t),
         })),
       });
       return;
@@ -247,13 +260,6 @@ export function Composer({ draftId, convId }: { draftId: string; convId: string 
       inFlight.current = false;
       app.composer.setSubmitting(draftId, false);
     }
-  };
-
-  // The turn may have ended (or the text gone) while the menu was open.
-  const confirmQueue = async (timing: QueueTiming) => {
-    const cur = editor.current?.state().text ?? "";
-    if (!cur.trim() && !extensionContentCount(app, draftId)) return;
-    await submit(app.isStreaming(convId) ? timing : undefined);
   };
 
   const stop = () => { if (convId && !stopping) void app.abort(convId); };
