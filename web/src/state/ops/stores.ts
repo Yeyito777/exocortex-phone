@@ -1,5 +1,5 @@
 /** Usage (per-provider receipt times + on-device cache) and the Accounts screen's watch lifecycle. */
-import { batch, signal } from "@preact/signals";
+import { batch, computed, signal } from "@preact/signals";
 import type { AccountsEvent, AccountsSnapshot, Event, UsageData } from "../../daemon/types";
 import type { App } from "../app";
 import { ACCOUNTS_PROXIED_HINT, ACCOUNTS_UNAVAILABLE_HINT } from "./accounts-view";
@@ -48,7 +48,7 @@ export class AccountsStore {
   readonly loading = signal(false);
   readonly error = signal<string | null>(null);
   private watching = false;
-  private watchConvId: string | null = null;
+  private unsubscribe?: () => void;
   private pendingReqId: string | null = null;
   private onUnavailable: ((hint: string) => void) | null = null;
 
@@ -56,28 +56,35 @@ export class AccountsStore {
 
   /** Open: shows the last snapshot immediately; `onUnavailable` runs when the daemon says there is only one account. */
   show(convId: string | null, onUnavailable: (hint: string) => void): void {
+    this.hide();
     this.onUnavailable = onUnavailable;
-    this.watchConvId = convId;
     this.open.value = true;
-    this.watch();
+    // Watch only the current ready channel. A request waiting for readiness
+    // could outlive the sheet and subscribe again after its unwatch.
+    this.unsubscribe = computed(() => this.app.client.status.value === "ready" && this.app.appState.value !== "background")
+      .subscribe(active => active ? this.watch(convId) : this.unwatch());
   }
 
   hide(): void {
     if (!this.open.peek()) return;
+    this.unsubscribe?.();
+    this.unsubscribe = undefined;
     this.open.value = false;
     this.onUnavailable = null;
     this.unwatch();
   }
 
-  private watch(): void {
+  private watch(convId: string | null): void {
     const reqId = this.app.client.newReqId("acct");
     this.pendingReqId = reqId;
     this.loading.value = !this.snapshot.peek();
     this.error.value = null;
-    this.watching = true;
     this.app.client.request<AccountsEvent>(
-      { type: "accounts", reqId, watch: true, ...(this.watchConvId ? { convId: this.watchConvId } : {}) },
-      { accept: (e) => e.type === "accounts" },
+      { type: "accounts", reqId, watch: true, ...(convId ? { convId } : {}) },
+      { accept: (e) => e.type === "accounts", waitForReady: false, beforeWrite: () => {
+        if (this.pendingReqId !== reqId) throw Error("Accounts watch superseded.");
+        this.watching = true;
+      } },
     ).catch((err: unknown) => {
       if (this.pendingReqId !== reqId) return;
       this.pendingReqId = null;
@@ -87,9 +94,9 @@ export class AccountsStore {
   }
 
   private unwatch(): void {
+    this.pendingReqId = null;
     if (!this.watching) return;
     this.watching = false;
-    this.pendingReqId = null;
     this.app.client.send({ type: "accounts", watch: false });
   }
 
@@ -116,16 +123,5 @@ export class AccountsStore {
   async probe(convId: string | null): Promise<AccountsSnapshot> {
     const e = await this.app.client.request<AccountsEvent>({ type: "accounts", ...(convId ? { convId } : {}) }, { accept: (ev) => ev.type === "accounts" });
     return e.snapshot;
-  }
-
-  /** Re-watch after reconnect (the daemon forgot the watcher with the old connection). */
-  onReconnected(): void {
-    if (this.open.peek() && this.app.appState.peek() === "active") this.watch();
-  }
-
-  onAppState(state: "active" | "inactive" | "background"): void {
-    if (!this.open.peek()) return;
-    if (state === "background") this.unwatch();
-    else if (state === "active" && !this.watching) this.watch();
   }
 }

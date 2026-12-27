@@ -85,17 +85,16 @@ export class Ops {
   }
 
   dispose(): void {
+    this.accounts.hide();
     this.notify.dispose();
     this.diagnostics.dispose();
   }
 
   onConnected(ctx: ConnectedContext): void {
     this.btw.replayUnresolved((cmd) => ctx.send(cmd));
-    if (!ctx.first) queueMicrotask(() => this.accounts.onReconnected());
   }
 
   onAppState(state: "active" | "inactive" | "background"): void {
-    this.accounts.onAppState(state);
     if (state === "active") void this.notify.refreshAuthorization();
   }
 

@@ -300,6 +300,33 @@ describe("accounts watch lifecycle (PAR-288)", () => {
     await until(() => watches().at(-1) === false);
   });
 
+  for (const state of ["closed", "background", "open", "inactive"] as const) {
+    test(`reconnecting with Accounts ${state} leaves only the visible watch`, async () => {
+      const { app, daemon, bridge } = await ready();
+      const watched = () => daemon.received.filter(c => c.type === "accounts" && c.watch);
+      daemon.on("accounts", (cmd, d) => {
+        if (cmd.type === "accounts" && cmd.watch) d.reply(cmd, { type: "accounts", snapshot: snap(true) } as Event);
+      });
+      if (state === "inactive") {
+        app.ops.accounts.show("c1", () => {});
+        await until(() => !!app.ops.accounts.snapshot.peek());
+        bridge.emit({ type: "app.state", state: "inactive" });
+      }
+      bridge.dropSSH();
+      await until(() => app.client.status.peek() === "offline");
+      const before = watched().length;
+      if (state !== "inactive") app.ops.accounts.show("c1", () => {});
+      if (state === "closed") app.ops.accounts.hide();
+      if (state === "background") bridge.emit({ type: "app.state", state: "background" });
+      bridge.setSSH({ state: "connected" });
+      await until(() => app.client.status.peek() === "ready");
+      if (state === "inactive") bridge.emit({ type: "app.state", state: "active" });
+      await Promise.resolve();
+      await app.client.probe();
+      expect(watched().length - before).toBe(state === "open" || state === "inactive" ? 1 : 0);
+    });
+  }
+
   test("a single-account answer closes the screen with the hint", async () => {
     const { app, daemon } = await ready();
     daemon.on("accounts", (cmd, d) => d.reply(cmd, { type: "accounts", snapshot: snap(false) } as Event));
