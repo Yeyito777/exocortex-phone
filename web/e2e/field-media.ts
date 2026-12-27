@@ -58,8 +58,11 @@ try {
         if (location.search.includes("recovery=1")) {
           const scope = JSON.stringify([bridge.ssh.host, bridge.ssh.hostKeyFingerprint]);
           const row = { v: 1, scope, convId: "c1", at: Date.now() + 1, order: 1 };
-          storage.set("chat/heldSends/first", JSON.stringify({ ...row, id: "first", text: "dictated",
-            attachments: [{ ...photo, kind: "image", id: "img", name: "plot.png" }],
+          const envelope = '\n\n<exocortex_file name_base64="bm90ZS50eHQ=" size_bytes="3" truncated="false">\n[Attached file: note.txt]\nabc\n</exocortex_file>';
+          storage.set("chat/failedSends", JSON.stringify([{ ...failed, text: "ordinary" + envelope }]));
+          storage.set("chat/heldSends/first", JSON.stringify({ ...row, id: "first", text: "dictated" + envelope, original: "dictated",
+            attachments: [{ ...photo, kind: "image", id: "img", name: "plot.png" },
+              { kind: "file", id: "note", name: "note.txt", text: "abc", sizeBytes: 3, truncated: false }],
             replyTo: { id: "original", author: "agent", excerpt: "Which one?", at: 1 } }));
           storage.set("chat/heldSends/second", JSON.stringify({ ...row, id: "second", text: "in flight", order: 2,
             attachments: [], attempt: { id: "wire", startedAt: 10 } }));
@@ -360,6 +363,13 @@ try {
   await back.waitFor();
   assert.match(await uncertain.innerText(), /delivery unconfirmed/);
   assert.match(await held.innerText(), /kept on this phone/);
+  for (const bubble of [held, page.locator(".failed-send", { hasText: "ordinary" })]) {
+    assert.doesNotMatch(await bubble.innerText(), /exocortex_file/);
+    await bubble.getByRole("button", { name: /Attached file note.txt/ }).tap();
+    assert.match(await page.locator(".reader-scroll").innerText(), /abc/);
+    await page.locator(".reader-done").tap();
+    await page.locator(".reader-scroll").waitFor({ state: "detached" });
+  }
   assert.equal(await page.getByRole("button", { name: "Return to draft", exact: true }).count(), 2);
   await back.tap();
   await page.getByText("Finish or clear the current draft first.", { exact: true }).waitFor();
@@ -380,7 +390,7 @@ try {
   await back.tap();
   await held.waitFor({ state: "detached" });
   assert.equal(await editor.inputValue(), "dictated");
-  assert.equal(await page.locator(".att-remove").count(), 1);
+  assert.equal(await page.locator(".att-remove").count(), 2);
   assert.match(await reply.innerText(), /Which one/);
   assert.equal(await page.locator(".failed-send").count(), 1);
   assert.equal(await page.evaluate(() => {

@@ -14,6 +14,7 @@ import { confirmAction, openActionSheet } from "../overlay/overlay";
 import { useApp } from "../context";
 import { formatDuration } from "../format";
 import { useLocalDay, useSecondTick } from "../time";
+import { UserText } from "./UserText";
 import { ImageStrip } from "./blocks";
 import { Markdown } from "./Markdown";
 import { openMessageActions } from "./message-actions";
@@ -229,7 +230,7 @@ export function FailedSendRow({ failed, sending = false }: { failed: FailedSend;
   return (
     <div class={`row-user ${sending ? "held-send" : "failed-send"}`} data-key={`f:${failed.id}`}>
       {failed.replyTo && <QuoteRow quote={failed.replyTo} agent={agent} mine />}
-      <div class="bubble"><div class="bubble-text">{failed.text}</div></div>
+      <div class="bubble selectable"><UserText text={failed.text} /></div>
       {failed.images?.length ? <ImageStrip images={failed.images} convId={failed.convId} square /> : null}
       {sending
         ? <div class="automation-label meta held-label">{failed.reason === "sign-in" ? "waiting for sign-in" : "sending…"}</div>

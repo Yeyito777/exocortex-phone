@@ -18,7 +18,7 @@ import { takesReply } from "../../state/chat-reply";
 import { BlockView, ImageStrip, type BlockContext } from "./blocks";
 import { disclosureSet, isExpanded, toggleExpanded } from "./expansion";
 import { transcriptControl } from "./control";
-import { formatBytes, splitUserText } from "./fileenvelope";
+import { UserText } from "./UserText";
 import { trimTrailingNewlines } from "./newlines";
 import { Markdown } from "./Markdown";
 import { metadataLabel, metadataParts, metadataText, metadataWhen } from "./metadata";
@@ -218,7 +218,6 @@ function BubbleBody({ msg, store, bubble }: { msg: UserMsg; store: TranscriptSto
   const app = useApp();
   // The owner's own relayed Discord/WhatsApp message reads as theirs.
   const relay = ownerRelay(msg);
-  const parts = splitUserText(relay?.text ?? msg.text);
   const automated = bubble.automated;
   const ctx = { app, store, convId: store.convId };
   const images = msg.images ?? [];
@@ -227,10 +226,7 @@ function BubbleBody({ msg, store, bubble }: { msg: UserMsg; store: TranscriptSto
     <>
       {relay?.replyTo && <div class="relay-quote meta">↳ in reply to a message</div>}
       <div class="bubble selectable" onClick={(e) => onMessageTap(e, msg, ctx)} role="article" aria-label={automated ? `Automated message, ${bubble.label?.replace(/^⚙ /, "")}` : "Your message"}>
-        {parts.map((p, i) => p.kind === "text"
-          ? <div class="bubble-text" key={i}>{p.text}</div>
-          : <FileChip key={i} name={p.name} size={p.sizeBytes} truncated={p.truncated} body={p.body} />)}
-        {!parts.length && !images.length && <div class="bubble-text muted">(empty message)</div>}
+        <UserText text={relay?.text ?? msg.text} showEmpty={!images.length} />
       </div>
       {viewable.length > 0 && <ImageStrip images={viewable} convId={store.convId} square />}
       {images.length > viewable.length && <div class="image-count meta">{images.length - viewable.length} image attachment{images.length - viewable.length === 1 ? "" : "s"}</div>}
@@ -305,21 +301,6 @@ function TurnFoldRow({ fold, store, working }: { fold: AssistantFold | LiveFold;
       {working && <span class="eyebrow shimmer">Working</span>}
       {label && <span class="disc-chevron"><IconChevronRight /></span>}
       {label && <span class="eyebrow turn-fold-label">{label}</span>}
-    </button>
-  );
-}
-
-function FileChip({ name, size, truncated, body }: { name: string; size: number; truncated: boolean; body: string }) {
-  return (
-    <button class="file-chip" onClick={(e) => { e.stopPropagation(); openReader({ title: `${name} · extracted text`, text: body }); }}
-      aria-label={`Attached file ${name}, ${formatBytes(size)}${truncated ? ", truncated" : ""}`}
-      aria-describedby="file-chip-hint">
-      <span class="file-icon"><IconDoc /></span>
-      <span class="file-text">
-        <span class="file-name">{name}</span>
-        <span class="file-size meta">{formatBytes(size)}{truncated && <span class="warning-text"> · truncated</span>}</span>
-      </span>
-      <span class="sr-only" id="file-chip-hint">Opens the extracted text sent to the model, not the original file.</span>
     </button>
   );
 }
