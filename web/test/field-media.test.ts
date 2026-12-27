@@ -591,6 +591,102 @@ test("a picker answering after the background flush promptly saves the selected 
   expect(bridge.storage.has("attachments/c1")).toBe(true);
 });
 
+for (const step of ["stop", "read", "retry", "handoff", "reply", "save"] as const) {
+  test(`a changed daemon during voice ${step} keeps the recording for explicit Retry`, async () => {
+    const { app, voice, bridge, daemon } = await ready();
+    app.drafts.set("c1", "before");
+    await voice.start("c1");
+    await app.flush();
+    const gate = Promise.withResolvers<void>();
+    let held = false;
+    const block = () => {
+      if (!held) { held = true; return gate.promise; }
+    };
+    if (step === "stop") bridge.handlers["audio.stop"] = block;
+    if (step === "retry") await voice.suspend();
+    if (step === "read" || step === "retry") bridge.handlers["audio.read"] = block;
+    if (step === "save") bridge.handlers["storage.set"] = ({ key }) => key === "drafts/c1" ? block() : undefined;
+    if (step === "handoff") {
+      bridge.handlers["channel.write"] = block;
+      app.client.send({ type: "list_tasks" });
+      await until(() => held);
+    }
+    daemon.on("transcribe_audio", async (cmd, d) => {
+      if (step === "reply") await block();
+      d.reply(cmd, { type: "transcription_result", text: "words" });
+    });
+    const done = voice.finish("c1");
+    try {
+      await until(() => held && (step !== "handoff" || bridge.calls.some(c => c.method === "audio.read")));
+      if (step === "stop" || step === "read" || step === "retry") bridge.dropSSH();
+      // The shell can also report its new target before channel.closed.
+      bridge.setSSH({ state: "connected", hostKeyFingerprint: "SHA256:other" });
+      await until(() => app.client.status.peek() === "ready");
+    } finally {
+      gate.resolve();
+    }
+    await done;
+    const sent = step === "reply" || step === "save" ? 1 : 0;
+    const uploads = () => daemon.types().filter(t => t === "transcribe_audio").length;
+    expect(uploads()).toBe(sent);
+    expect(voice.savedFor("c1")?.segments).toHaveLength(1);
+    expect(bridge.recordings.size).toBe(1);
+    expect(app.drafts.get("c1")).toBe("before");
+    expect(voice.errorFor("c1").peek()).toBeTruthy();
+    await app.flush();
+    expect(JSON.parse(bridge.storage.get("drafts/c1")!).text).toBe("before");
+    bridge.dropSSH();
+    bridge.setSSH({ state: "connected", hostKeyFingerprint: "SHA256:fake" });
+    await until(() => app.client.status.peek() === "ready");
+    expect(uploads()).toBe(sent);
+    await voice.finish("c1");
+    expect(uploads()).toBe(sent + 1);
+    expect(app.drafts.get("c1")).toBe("before words");
+    expect(bridge.recordings.size).toBe(0);
+  });
+}
+
+test("a replacement recording outlives the first recording’s late transcript and delayed draft save", async () => {
+  const { app, voice, bridge, daemon } = await ready();
+  const gate = Promise.withResolvers<void>();
+  let held = false;
+  bridge.handlers["storage.set"] = ({ key }) => {
+    if (key === "drafts/c1" && !held) { held = true; return gate.promise; }
+  };
+  daemon.on("transcribe_audio", (cmd, d) => d.reply(cmd, { type: "transcription_result", text: "stale" }));
+  await voice.start("c1");
+  const done = voice.finish("c1");
+  await until(() => held);
+  const first = daemon.received.find(c => c.type === "transcribe_audio")!;
+  await voice.cancel("c1");
+  voice.discard("c1");
+  await voice.start("c1");
+  await voice.suspend();
+  const newer = voice.savedFor("c1")!.segments[0]!.recordingId;
+  daemon.reply(first, { type: "transcription_result", text: "stale again" });
+  gate.resolve();
+  await done;
+  await app.flush();
+  expect(voice.savedFor("c1")?.segments[0]?.recordingId).toBe(newer);
+  expect([...bridge.recordings.keys()]).toEqual([newer]);
+  expect(JSON.parse(bridge.storage.get("voice/c1")!).segments[0].recordingId).toBe(newer);
+  expect(app.drafts.get("c1")).toBe("");
+});
+
+test("the same daemon can reconnect during audio.read without another tap", async () => {
+  const { app, voice, bridge, daemon } = await ready();
+  daemon.on("transcribe_audio", (cmd, d) => d.reply(cmd, { type: "transcription_result", text: "heard" }));
+  await voice.start("c1");
+  bridge.handlers["audio.read"] = () => {
+    bridge.dropSSH();
+    bridge.setSSH({ state: "connected" });
+  };
+  await voice.finish("c1");
+  expect(daemon.types().filter(t => t === "transcribe_audio")).toHaveLength(1);
+  expect(app.drafts.get("c1")).toBe("heard");
+  expect(bridge.recordings.size).toBe(0);
+});
+
 test("a link drop during audio.read cannot upload discarded audio on reconnect", async () => {
   const { app, bridge, daemon, voice } = await ready();
   daemon.on("transcribe_audio", (cmd, d) => d.reply(cmd, { type: "transcription_result", text: "stale" } as Event));

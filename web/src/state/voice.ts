@@ -552,12 +552,18 @@ export class VoiceStore {
   // ── transcription ────────────────────────────────────────────────
 
   /** ✓ finish (live) or Retry voice (saved): transcribe into `draftId`. */
-  async finish(draftId: string): Promise<void> {
+  finish(draftId: string): Promise<void> {
+    // The same host can reconnect during audio.stop/read. A different
+    // destination always needs a fresh tap, even for a saved recording.
+    return this.finishFor(draftId, this.app.chatRecovery.scope());
+  }
+
+  private async finishFor(draftId: string, scope: string | undefined): Promise<void> {
     const live = this.live.peek();
     if (live?.draftId === draftId && live.phase !== "permission") {
       if (this.starting) {
         await this.starting;
-        if (this.live.peek()?.attempt === live.attempt) return this.finish(draftId);
+        if (this.live.peek()?.attempt === live.attempt) return this.finishFor(draftId, scope);
         return;
       }
       this.stopTicker();
@@ -574,6 +580,10 @@ export class VoiceStore {
     const attempt = new AbortController();
     this.jobs.value = new Map(this.jobs.peek()).set(draftId, attempt);
     const current = () => this.jobs.peek().get(draftId) === attempt;
+    const sameDaemon = () => scope !== undefined && this.app.chatRecovery.scope() === scope;
+    const requireDaemon = () => {
+      if (!sameDaemon()) throw Error("The connection changed.");
+    };
     const fail = (message: string) => {
       if (!current()) return;
       const jobs = new Map(this.jobs.peek());
@@ -587,6 +597,7 @@ export class VoiceStore {
     try {
       const waitForConnection = () => this.app.client.waitForReady(10_000).catch(() => { throw new Error(VOICE_TEXT.offline); });
       if (this.app.client.status.peek() !== "ready") await waitForConnection();
+      requireDaemon();
       const parts: Uint8Array[] = [];
       let mimeType = sv.segments[0]?.mimeType || "audio/wav";
       for (const s of sv.segments) {
@@ -605,11 +616,14 @@ export class VoiceStore {
       // attempt never sends its audio from inside request() on reconnect.
       if (this.app.client.status.peek() !== "ready") await waitForConnection();
       if (!current()) return;
+      requireDaemon();
       const res = await this.app.client.request<TranscriptionResultEvent>(
         { type: "transcribe_audio", audioBase64: bytesToBase64(audio), mimeType: parts.length > 1 ? "audio/wav" : mimeType },
-        { timeoutMs: TRANSCRIBE_TIMEOUT_MS, waitForReady: false, signal: attempt.signal, accept: (e) => e.type === "transcription_result" },
+        { timeoutMs: TRANSCRIBE_TIMEOUT_MS, waitForReady: false, signal: attempt.signal,
+          beforeWrite: requireDaemon, accept: (e) => e.type === "transcription_result" },
       );
       if (!current()) return;
+      requireDaemon();
       const text = res.text.trim();
       if (!text) throw new Error(VOICE_TEXT.noSpeech);
       // The background flush may have run before the transcript arrived.
@@ -650,6 +664,13 @@ export class VoiceStore {
         // Persist the replacement even if backgrounding already flushed.
         await this.app.persist.flushDraft(draftKey);
         return;
+      }
+      if (!sameDaemon()) {
+        // Roll back only our own provisional insertion. A new edit, another
+        // attempt or a recovered reply can already own this composer.
+        this.undoInsert.get(draftId)?.undo();
+        await this.app.persist.flushDraft(draftKey);
+        throw Error("The connection changed.");
       }
       if (!stored) {
         this.undoInsert.get(draftId)?.undo();
