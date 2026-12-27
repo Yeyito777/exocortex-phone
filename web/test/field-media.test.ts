@@ -426,6 +426,43 @@ test("a link drop during audio.read cannot upload discarded audio on reconnect",
   expect(app.drafts.get("c1")).toBe("");
 });
 
+for (const action of ["discard", "retry", "wait", "expire"]) {
+  test(`voice behind a blocked write: ${action}`, async () => {
+    const { app, voice, daemon, bridge } = await ready();
+    daemon.on("transcribe_audio", (cmd, d) => d.reply(cmd, { type: "transcription_result", text: "once" } as Event));
+    await voice.start("c1");
+    let release!: () => void;
+    const blocked = new Promise<void>(resolve => { release = resolve; });
+    bridge.handlers["channel.write"] = () => blocked;
+    app.client.send({ type: "list_tasks" });
+    const done = voice.finish("c1");
+    await until(() => bridge.calls.some(c => c.method === "audio.read"));
+    if (action === "expire") {
+      // The phone wakes up past the deadline before the timeout callback runs.
+      const now = Date.now;
+      try {
+        Date.now = () => now() + 120_000;
+        release();
+        await done;
+      } finally {
+        Date.now = now;
+      }
+      expect(voice.errorFor("c1").peek()).toBe("Voice transcription took too long. Try again.");
+      expect(voice.savedFor("c1")?.segments).toHaveLength(1);
+      expect(bridge.recordings.size).toBe(1);
+    }
+    if (action === "discard" || action === "retry") await voice.cancel("c1");
+    if (action === "discard") voice.discard("c1");
+    const again = (action === "retry" || action === "expire") && voice.finish("c1");
+    release();
+    await Promise.all([done, again]);
+    await app.client.probe();
+    expect(daemon.types().filter(t => t === "transcribe_audio")).toHaveLength(action === "discard" ? 0 : 1);
+    expect(app.drafts.get("c1")).toBe(action === "discard" ? "" : "once");
+    expect(bridge.recordings.size).toBe(0);
+  });
+}
+
 test("double finish then immediately sending a photo preserves both on refusal", async () => {
   const { app, voice, daemon, bridge } = await ready();
   bridge.mediaFiles["media.pickPhotos"] = [image];

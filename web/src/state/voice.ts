@@ -78,8 +78,8 @@ export class VoiceStore {
   /** Recorded time across segments, ms. */
   readonly elapsedMs = signal(0);
   readonly saved = signal<ReadonlyMap<string, SavedVoice>>(new Map());
-  /** Running transcriptions: draftId → attempt id. */
-  readonly jobs = signal<ReadonlyMap<string, number>>(new Map());
+  /** Running transcriptions: draftId → attempt. */
+  readonly jobs = signal<ReadonlyMap<string, AbortController>>(new Map());
   /** Bumped with the draft id after a transcript is inserted (the composer refocuses). */
   readonly inserted = signal<{ draftId: string; seq: number } | null>(null);
   private readonly errors = new Map<string, Signal<string | null>>();
@@ -450,7 +450,9 @@ export class VoiceStore {
       if (live.current) void this.app.bridge.call("audio.delete", { recordingId: live.current }).catch(() => {});
       return;
     }
-    if (this.jobs.peek().has(draftId)) {
+    const job = this.jobs.peek().get(draftId);
+    if (job) {
+      job.abort();
       this.undoInsert.get(draftId)?.();
       const jobs = new Map(this.jobs.peek());
       jobs.delete(draftId);
@@ -491,7 +493,7 @@ export class VoiceStore {
     if (!sv || this.jobs.peek().has(draftId)) return;
     const err = this.errorFor(draftId);
     err.value = null;
-    const attempt = ++this.attemptSeq;
+    const attempt = new AbortController();
     this.jobs.value = new Map(this.jobs.peek()).set(draftId, attempt);
     const current = () => this.jobs.peek().get(draftId) === attempt;
     const fail = (message: string) => {
@@ -525,7 +527,7 @@ export class VoiceStore {
       if (!current()) return;
       const res = await this.app.client.request<TranscriptionResultEvent>(
         { type: "transcribe_audio", audioBase64: bytesToBase64(audio), mimeType: parts.length > 1 ? "audio/wav" : mimeType },
-        { timeoutMs: TRANSCRIBE_TIMEOUT_MS, waitForReady: false, accept: (e) => e.type === "transcription_result" },
+        { timeoutMs: TRANSCRIBE_TIMEOUT_MS, waitForReady: false, signal: attempt.signal, accept: (e) => e.type === "transcription_result" },
       );
       if (!current()) return;
       const text = res.text.trim();

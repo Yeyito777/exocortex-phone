@@ -62,6 +62,8 @@ export class RequestTimeoutError extends Error {
 }
 
 export interface RequestOptions {
+  /** Withdraw queued writes and stop waiting. Cannot recall a write already handed to native. */
+  signal?: AbortSignal;
   /** Only for a single newest page. Held until its reply, timeout or disconnect. */
   historyBase?: HistoryBase;
   timeoutMs?: number;
@@ -270,7 +272,9 @@ export class DaemonClient {
     const remaining = Math.max(1, timeoutMs - (Date.now() - started));
     const reqId = (cmd as { reqId?: string }).reqId ?? this.newReqId(cmd.type.replace(/_/g, "").slice(0, 8));
     const withId = { ...cmd, reqId } as Command;
-    return new Promise<E>((resolve, reject) => {
+    const { signal } = options;
+    let onAbort: (() => void) | undefined;
+    const response = new Promise<E>((resolve, reject) => {
       if (!this.channelId) return reject(new ConnectionLostError("Not connected to the daemon."));
       const expire = () => {
         clearTimeout(pending.timer);
@@ -287,9 +291,22 @@ export class DaemonClient {
         deadline: started + timeoutMs, expire, timer: setTimeout(expire, remaining),
       };
       this.pending.set(reqId, pending);
+      if (signal) {
+        onAbort = () => {
+          if (this.pending.get(reqId) !== pending) return;
+          this.pending.delete(reqId);
+          clearTimeout(pending.timer);
+          reject(signal.reason);
+        };
+        if (signal.aborted) return onAbort();
+        signal.addEventListener("abort", onAbort, { once: true });
+      }
       if (history && withId.type === "load_conversation") this.write({ ...withId, cachedEntryHashes: history.base.hashes }, pending);
       else this.write(withId, pending);
     });
+    return signal ? response.finally(() => {
+      if (onAbort) signal.removeEventListener("abort", onAbort);
+    }) : response;
   }
 
   waitForReady(timeoutMs = this.opts.requestTimeoutMs): Promise<void> {
