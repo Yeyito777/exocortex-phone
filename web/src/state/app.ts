@@ -1227,8 +1227,10 @@ export class App {
    */
   restoreDraft(draftId: string, text: string, attachments: readonly ComposerAttachment[] = []): void {
     const cur = this.drafts.get(draftId);
-    if (!cur) this.drafts.recover(draftId, text);
-    else if (text && cur !== text) this.drafts.recover(draftId, `${text}\n${cur}`);
+    // Even an identical replacement is new work. Drop the old receipt
+    // marker or a later acknowledgement can erase the returned text.
+    if (!cur || cur === text) this.drafts.recover(draftId, text);
+    else if (text) this.drafts.recover(draftId, `${text}\n${cur}`);
     if (attachments.length) this.attachments.restore(draftId, attachments);
   }
 

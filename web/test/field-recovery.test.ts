@@ -704,3 +704,69 @@ for (const queued of [false, true]) {
     expect(cold.app.attachments.get("c1")).toMatchObject([{ mediaType, base64 }, file]);
   });
 }
+
+async function lostReceipt(text: string, opts: { chat?: boolean; quoted?: boolean } = {}) {
+  const { app, daemon, bridge, close } = await phone();
+  if (opts.chat === false) app.setView("messages");
+  if (opts.quoted) app.chatReplies.value = new Map([["c1", quote]]);
+  const pending = app.submit(text);
+  await until(() => transmissions(daemon).length === 1);
+  const command = transmissions(daemon)[0]!;
+  if (command.type !== "send_message" || !command.directSendId) throw Error("expected direct id");
+  bridge.dropSSH();
+  expect(await pending).toBe(false);
+  expect(app.drafts.get("c1")).toBe(text);
+  expect(app.drafts.restoredFrom("c1")).toBeDefined();
+  const echo: Event = { type: "user_message", convId: "c1", text: command.text,
+    directSendId: command.directSendId, startedAt: command.startedAt };
+  return { ...(await phone(await close())), echo };
+}
+
+for (const chat of [true, false]) {
+  test(`an older ${chat ? "Chat" : "Messages"} receipt cannot erase identical text from a different returned queue entry`, async () => {
+    const { app, daemon, close, echo } = await lostReceipt("same", { chat });
+    const q = { id: "other", text: "same", convId: "c1", timing: "message-end" as const, source: "daemon" as const, createdAt: 10 };
+    app.handleEvent({ type: "queue_updated", messages: [q] });
+    daemon.on("unqueue_message", (cmd, d) => d.reply(cmd, { type: "ack", removedQueueId: q.id }));
+    expect(await app.queueOps.pullBack(q)).toBe(true);
+    expect(app.drafts.get("c1")).toBe("same");
+    app.handleEvent(echo);
+    expect(app.drafts.get("c1")).toBe("same");
+    expect(app.drafts.restoredFrom("c1")).toBeUndefined();
+    const cold = await phone(await close());
+    expect(cold.app.drafts.get("c1")).toBe("same");
+    expect(transmissions(cold.daemon)).toEqual([]);
+  });
+}
+
+test("an older receipt cannot erase the edited rewind draft with the same caption", async () => {
+  const { app, daemon, close, echo } = await lostReceipt("same");
+  app.handleEvent({ type: "history_updated", convId: "c1", entries: [{
+    type: "user", text: "first", unwindFingerprint: "one",
+    metadata: { startedAt: 10, endedAt: 10, model: "m", tokens: 0 },
+  }], historyTotalEntries: 1 } as Event);
+  const row = app.transcripts.peek("c1")!.current.messages[0];
+  if (row?.kind !== "user") throw new Error("missing prompt");
+  daemon.on("unwind_conversation", (cmd, d) => d.reply(cmd, {
+    type: "conversation_loaded", convId: "c1", provider: "anthropic", model: "m", effort: "low",
+    fastMode: false, entries: [], contextTokens: 0, toolOutputsIncluded: false,
+  }));
+  await app.turns.rewind("c1", row, "same");
+  const cold = await phone(await close());
+  cold.app.handleEvent(echo);
+  expect(cold.app.drafts.get("c1")).toBe("same");
+  expect(cold.app.drafts.restoredFrom("c1")).toBeUndefined();
+  expect(transmissions(cold.daemon)).toEqual([]);
+});
+
+test("an independent photo-only pullback leaves the older text receipt effective", async () => {
+  const { app, daemon, echo } = await lostReceipt("older");
+  const q = { id: "photo", text: "", convId: "c1", timing: "message-end" as const, source: "daemon" as const,
+    createdAt: 10, images: [{ mediaType: image.mediaType, sizeBytes: image.sizeBytes, base64: image.base64 }] };
+  app.handleEvent({ type: "queue_updated", messages: [q] });
+  daemon.on("unqueue_message", (cmd, d) => d.reply(cmd, { type: "ack", removedQueueId: q.id }));
+  expect(await app.queueOps.pullBack(q)).toBe(true);
+  app.handleEvent(echo);
+  expect(app.drafts.get("c1")).toBe("");
+  expect(app.attachments.get("c1")).toMatchObject([{ base64: image.base64 }]);
+});
