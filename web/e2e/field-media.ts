@@ -156,6 +156,29 @@ try {
   assert.equal(await page.locator(".att-remove").count(), 0);
   console.log("Draft discard respects active imports and changes during confirmation.");
 
+  // At the largest text size the pause label and the saved recording
+  // buttons used to push their last action off the right side of the phone.
+  await page.setViewportSize({ width: 375, height: 667 });
+  await page.evaluate(() => ((window as any).__exoApp as App).settings.update({ textSize: 6 }));
+  await page.waitForFunction(() => document.documentElement.classList.contains("text-large"));
+  const fits = async (selector: string) => {
+    const target = page.locator(selector);
+    await target.waitFor();
+    return target.evaluate(el => {
+      const r = el.getBoundingClientRect();
+      return r.left >= 0 && r.right <= innerWidth && el.contains(document.elementFromPoint(r.x + r.width / 2, r.y + r.height / 2));
+    });
+  };
+  await page.locator(".composer .mic").tap();
+  await page.getByRole("button", { name: "Pause recording" }).tap();
+  const finishFits = await fits(".phase-paused .finish");
+  await page.evaluate(() => ((window as any).__exoApp as App).voice.suspend());
+  const discardFits = await fits(".saved-voice .destructive");
+  assert.deepEqual({ finishFits, discardFits }, { finishFits: true, discardFits: true });
+  await page.locator(".saved-voice .destructive").tap();
+  await page.evaluate(() => ((window as any).__exoApp as App).settings.update({ textSize: 0 }));
+  await page.setViewportSize({ width: 390, height: 844 });
+
   // The recording strip hides the textarea until transcription completes.
   // Focus must land on the visible editor so he can immediately keep typing.
   await page.locator(".composer .mic").tap();

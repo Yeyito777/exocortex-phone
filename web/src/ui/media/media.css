@@ -77,7 +77,8 @@
   animation: notice-in 0.2s var(--ease-out);
 }
 .saved-voice-text { font-size: var(--fs-meta); color: var(--muted); }
-.saved-voice-actions { display: flex; gap: 8px; margin-left: auto; }
+.saved-voice-actions { display: flex; gap: 8px; margin-left: auto; max-width: 100%; }
+.saved-voice-actions .btn { flex-shrink: 1; overflow-wrap: anywhere; }
 
 /* ── recording strip (fixed 40px row inside the 48px island) ── */
 .voice-strip {
@@ -104,7 +105,7 @@
 }
 .rec-dot { width: 6px; height: 6px; border-radius: 50%; background: var(--error); animation: rec-pulse 1.2s ease-in-out infinite; }
 @keyframes rec-pulse { 50% { opacity: 0.35; } }
-.voice-label { font-size: calc(13px * var(--text-scale)); padding: 0 4px; white-space: nowrap; font-variant-numeric: tabular-nums; }
+.voice-label { font-size: calc(13px * var(--text-scale)); padding: 0 4px; overflow-wrap: anywhere; font-variant-numeric: tabular-nums; }
 .voice-label.muted { color: var(--muted); }
 .voice-spin { margin-left: 6px; }
 .voice-spacer { flex: 1; }
