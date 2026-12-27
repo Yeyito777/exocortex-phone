@@ -16,7 +16,9 @@ export interface QueueTargetSource {
   folders: ReadonlyMap<string, FolderSummary>;
 }
 
-interface Candidate { completionName: string; label: string; aliases: string[]; desc: string; waitTarget: QueueWaitTarget }
+const conversationOrder = (a: ConversationSummary, b: ConversationSummary) =>
+  b.updatedAt - a.updatedAt || b.createdAt - a.createdAt || a.id.localeCompare(b.id);
+const folderOrder = (a: FolderSummary, b: FolderSummary) => a.name.localeCompare(b.name) || a.id.localeCompare(b.id);
 
 export function folderPath(folders: ReadonlyMap<string, FolderSummary>, id: string | null | undefined): string {
   const names: string[] = [];
@@ -30,16 +32,21 @@ export function folderPath(folders: ReadonlyMap<string, FolderSummary>, id: stri
   return names.join("/");
 }
 
-function descendantCount(src: QueueTargetSource, folderId: string): number {
-  const ids = new Set([folderId]);
-  let changed = true;
-  while (changed) {
-    changed = false;
-    for (const f of src.folders.values()) if (f.parentId && ids.has(f.parentId) && !ids.has(f.id)) { ids.add(f.id); changed = true; }
+/** Count each conversation once, then roll up the occupied folders. */
+function descendantCounts(src: QueueTargetSource): Map<string, number> {
+  const direct = new Map<string, number>();
+  for (const c of src.conversations.values()) {
+    if (c.folderId) direct.set(c.folderId, (direct.get(c.folderId) ?? 0) + 1);
   }
-  let n = 0;
-  for (const c of src.conversations.values()) if (c.folderId && ids.has(c.folderId)) n++;
-  return n;
+  const counts = new Map<string, number>();
+  for (const [id, count] of direct) {
+    const seen = new Set<string>();
+    for (let f = src.folders.get(id); f && !seen.has(f.id); f = f.parentId ? src.folders.get(f.parentId) : undefined) {
+      seen.add(f.id);
+      counts.set(f.id, (counts.get(f.id) ?? 0) + count);
+    }
+  }
+  return counts;
 }
 
 function unique(values: (string | null | undefined)[]): string[] {
@@ -54,33 +61,21 @@ function unique(values: (string | null | undefined)[]): string[] {
   return out;
 }
 
-function candidates(src: QueueTargetSource): Candidate[] {
-  const convs = [...src.conversations.values()]
-    .sort((a, b) => b.updatedAt - a.updatedAt || b.createdAt - a.createdAt || a.id.localeCompare(b.id))
-    .map((c): Candidate => {
-      const title = c.title?.trim() || "Untitled";
-      return {
-        completionName: title, label: title, aliases: unique([title, c.id]),
-        desc: `in ${folderPath(src.folders, c.folderId) || "top-level"}`,
-        waitTarget: { type: "conversation", convId: c.id, label: title },
-      };
-    });
-  const folders = [...src.folders.values()]
-    .sort((a, b) => a.name.localeCompare(b.name) || a.id.localeCompare(b.id))
-    .map((f): Candidate => {
-      const label = folderPath(src.folders, f.id) || f.name || "Folder";
-      const n = descendantCount(src, f.id);
-      return {
-        completionName: `${FOLDER_ICON} ${label}`, label, aliases: unique([label, f.name, f.id]),
-        desc: `${n} conversation${n === 1 ? "" : "s"}`,
-        waitTarget: { type: "folder", folderId: f.id, label },
-      };
-    });
-  return [...convs, ...folders];
-}
-
 export function queueTargetItems(src: QueueTargetSource): CompletionItem[] {
-  return candidates(src).map((c) => ({ name: c.completionName, desc: c.desc, aliases: c.aliases }));
+  const counts = descendantCounts(src);
+  const convs = [...src.conversations.values()].sort(conversationOrder).map(c => {
+    const name = c.title?.trim() || "Untitled";
+    return { name, aliases: unique([name, c.id]), desc: `in ${folderPath(src.folders, c.folderId) || "top-level"}` };
+  });
+  const folders = [...src.folders.values()].sort(folderOrder).map(f => {
+    const label = folderPath(src.folders, f.id) || f.name || "Folder";
+    const n = counts.get(f.id) ?? 0;
+    return {
+      name: `${FOLDER_ICON} ${label}`, aliases: unique([label, f.name, f.id]),
+      desc: `${n} conversation${n === 1 ? "" : "s"}`,
+    };
+  });
+  return [...convs, ...folders];
 }
 
 function matchDelay(text: string, argStart: number): { target: QueueWaitTarget; end: number } | null {
@@ -111,15 +106,32 @@ export function matchQueueTarget(src: QueueTargetSource, text: string, commandEn
   if (delay) return delay;
   const rest = text.slice(start);
   const lower = rest.toLowerCase();
+  // Highlighting calls this on every key. No picker descriptions, sorting
+  // or folder counts are needed to find the single longest matching name.
+  const match = (name: string) => {
+    const folded = name.trim().toLowerCase();
+    return lower.startsWith(folded) && (folded.length === lower.length || /\s/.test(lower[folded.length]!)) ? folded.length : 0;
+  };
   let length = 0;
   let target: QueueWaitTarget | undefined;
-  for (const c of candidates(src)) {
-    for (const form of unique([c.completionName, c.label, ...c.aliases])) {
-      const folded = form.toLowerCase();
-      if (folded.length <= length || !lower.startsWith(folded)) continue;
-      if (folded.length < lower.length && !/\s/.test(lower[folded.length]!)) continue;
-      target = c.waitTarget;
-      length = folded.length;
+  let chat: ConversationSummary | undefined;
+  for (const c of src.conversations.values()) {
+    const label = c.title?.trim() || "Untitled";
+    const n = Math.max(match(label), match(c.id));
+    if (n > length || (n === length && chat && conversationOrder(c, chat) < 0)) {
+      chat = c;
+      length = n;
+      target = { type: "conversation", convId: c.id, label };
+    }
+  }
+  let folder: FolderSummary | undefined;
+  for (const f of src.folders.values()) {
+    const label = folderPath(src.folders, f.id) || f.name || "Folder";
+    const n = Math.max(match(`${FOLDER_ICON} ${label}`), match(label), match(f.name), match(f.id));
+    if (n > length || (n === length && folder && folderOrder(f, folder) < 0)) {
+      folder = f;
+      length = n;
+      target = { type: "folder", folderId: f.id, label };
     }
   }
   if (!target) return null;
