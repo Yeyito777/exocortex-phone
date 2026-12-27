@@ -8,6 +8,7 @@ import { historyBase, type HistoryBase } from "../daemon/history-cache";
 import type { ChatPreviewEvent, DisplayEntry, Event, ToolOutputsLoadedEvent } from "../daemon/types";
 import { emptyTranscript, entriesToMsgs, type Msg, type TranscriptState } from "./transcript/model";
 import { reduceTranscript, type TranscriptInput } from "./transcript/reducer";
+import { elidedRefs, refKey } from "./transcript/elided";
 import { keySegment, type Persist } from "./persist";
 
 export interface CachedTranscript {
@@ -105,8 +106,20 @@ export class TranscriptStore {
   }
 
   dispatch(input: TranscriptInput): void {
-    const next = reduceTranscript(this.state.value!, input);
-    if (next === this.state.value) return;
+    const before = this.current;
+    const next = reduceTranscript(before, input);
+    if (next === before) return;
+    if ((this.elidedInflight.size || this.elidedUnavailable.size) &&
+      (input.type === "conversation_loaded" || input.type === "history_updated" || input.type === "conversation_unwound" || input.type === "reset")) {
+      // A rewind can put a different turn at the same entry and block.
+      // Reused rows keep their reference objects across a normal refresh.
+      const retained = new Set(elidedRefs(next.messages));
+      for (const ref of elidedRefs(before.messages)) {
+        if (retained.has(ref)) continue;
+        this.elidedUnavailable.delete(refKey(ref));
+        this.elidedInflight.delete(refKey(ref));
+      }
+    }
     this.preview.value = null;
     this.state.value = next;
     if (input.type === "conversation_loaded" || input.type === "history_updated") this.prepareBase(input.entries);

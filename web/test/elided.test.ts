@@ -227,6 +227,28 @@ describe("elided blocks: app", () => {
     expect(elidedRefs(store.current.messages).length).toBe(6);
   });
 
+  for (const delayed of [true, false]) {
+    test(`a replaced turn cannot inherit an earlier ${delayed ? "in-flight reply" : "missing-block marker"} at the same history index`, async () => {
+      const { app, store, daemon, blockRequests, release } = await openFolded(delayed ? { hold: true } : {
+        blocks: (cmd, d) => d.reply(cmd, { type: "display_blocks_loaded", convId: C, ranges: [] }),
+      });
+      await until(() => delayed ? blockRequests.length > 0 : store.elidedUnavailable.size === 6);
+      const replacement: DisplayEntry = {
+        type: "ai", metadata: md(52),
+        blocks: [think("fresh plan"), call("c1", "new command"), result("c1"), text("new reply")],
+      };
+      const current = [...FULL.slice(0, 2), user(51), replacement];
+      app.handleEvent({ ...loadedEvent(current.map(elide)), type: "history_updated", resetHistoryWindow: true });
+      daemon.on("load_display_blocks", (cmd, d) => d.reply(cmd, answer(cmd as LoadDisplayBlocksCommand, current)));
+      release();
+      await until(() => store.elidedInflight.size === 0);
+      await app.elided.fillAll(C);
+      const newest = store.current.messages[3] as AssistantMsg;
+      expect(newest.blocks).toEqual(replacement.blocks);
+      if (!delayed) expect(elidedRefs(store.current.messages.slice(0, 2))).toHaveLength(3);
+    });
+  }
+
   test("a message's work comes in before it is copied", async () => {
     const { app, store, release } = await openFolded({ hold: true });
     const first = store.current.messages[1]!;

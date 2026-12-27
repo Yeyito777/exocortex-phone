@@ -1,9 +1,9 @@
 /**
  * Fetches elided history blocks (state/transcript/elided.ts) with
- * `load_display_blocks`. Replies are applied by the transcript reducer (they
- * are routed like every transcript event, before requests resolve); this keeps
- * what is in flight and what the daemon no longer has, and resolves once what
- * was asked for is in. Nothing here rejects: a failed fetch leaves the blocks
+ * `load_display_blocks`. Route replies through their request so a late reply
+ * cannot fill a replacement turn at the same history indexes. Track what is
+ * in flight and what the daemon no longer has until the requested work is
+ * present. Nothing here rejects: a failed fetch leaves the blocks
  * elided (a tool call shows its label until a later look fetches it).
  */
 import { DaemonError, type DaemonClient } from "../daemon/client";
@@ -90,8 +90,12 @@ export class ElidedLoader {
     const convId = store.convId;
     const p = this.client.request<DisplayBlocksLoadedEvent>(
       { type: "load_display_blocks", convId, ranges, ...(opts.maxBytes !== undefined ? { maxBytes: opts.maxBytes } : {}) },
-      { accept: (e) => e.type === "display_blocks_loaded" },
+      { accept: (e) => e.type === "display_blocks_loaded" && e.convId === convId },
     ).then((e) => {
+      // If the page changed, let fill() select fresh ranges. A range can
+      // include intervening blocks, so don't apply a partially stale reply.
+      if (covered.some(r => store.elidedInflight.get(refKey(r)) !== p)) return true;
+      store.dispatch(e);
       // A block the reply answered but that is still elided no longer exists (the history changed).
       const answered = answeredUpTo(ranges, e);
       const gone = stillElided(store.current.messages, covered.filter((r) => answered(r)));
@@ -100,7 +104,9 @@ export class ElidedLoader {
     }, (err: unknown) => {
       // An older daemon (Unknown command) or a refused selection: never ask again.
       // A lost connection or a timeout: a later look asks again.
-      if (err instanceof DaemonError) for (const r of covered) store.elidedUnavailable.add(refKey(r));
+      if (err instanceof DaemonError) for (const r of covered) {
+        if (store.elidedInflight.get(refKey(r)) === p) store.elidedUnavailable.add(refKey(r));
+      }
       return false;
     });
     for (const r of covered) store.elidedInflight.set(refKey(r), p);

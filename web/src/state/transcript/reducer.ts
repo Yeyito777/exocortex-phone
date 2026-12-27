@@ -58,13 +58,14 @@ export type TranscriptAction =
 
 export type TranscriptInput = Event | TranscriptAction;
 
-/** Events the transcript reducer consumes (all carry convId). */
+/** Unsolicited transcript events (all carry convId). Display block replies
+ * are dispatched by ElidedLoader only while their requested rows survive. */
 export const TRANSCRIPT_EVENTS = new Set<string>([
   "conversation_loaded", "conversation_history_loaded", "history_updated",
   "streaming_started", "streaming_stopped", "block_start", "text_chunk", "thinking_chunk", "streaming_sync",
   "tool_call", "tool_result", "tokens_update", "context_update", "message_complete",
   "user_message", "system_message", "stream_retry", "context_compaction_status", "connection_wait_status",
-  "goal_updated", "conversation_unwound", "system_instructions_updated", "display_blocks_loaded",
+  "goal_updated", "conversation_unwound", "system_instructions_updated",
 ]);
 
 type DirectEcho = Pick<Extract<Event, { type: "user_message" }>, "directSendId" | "queueId" | "automation" | "text" | "images">;
