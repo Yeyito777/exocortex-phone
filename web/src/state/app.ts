@@ -21,11 +21,12 @@ import type {
 } from "../daemon/types";
 import { AttachmentStore, ATTACH_ERRORS, MAX_ATTACHMENTS, MAX_MESSAGE_BYTES, resolveText, submissionBytes, toImageAttachments, type ComposerAttachment } from "./attachments";
 import { DaemonInfoStore, type DaemonInfoSnapshot } from "./daemon-info";
-import { DraftStore, newDraftId } from "./drafts";
+import { DraftStore, newDraftId, type RestoredPrompt } from "./drafts";
 import { ImageStore } from "./images";
 import { FAILED_SENDS_KEY, Persist } from "./persist";
 import { ScratchpadStore } from "./scratchpad";
 import { QueueOps } from "./queue-ops";
+import { hasReceipt, messageKey, someReceipt } from "./receipts";
 import { SettingsStore } from "./settings";
 import { SidebarStore, type FolderActivity } from "./sidebar";
 import { packRows } from "../daemon/sidebar-cache";
@@ -74,16 +75,6 @@ export interface FailedSend {
 
 function uncertainDelivery(err: unknown): boolean {
   return err instanceof ConnectionLostError || err instanceof RequestTimeoutError;
-}
-
-/** A lost reply never warrants repeating a send or matching by clock or text alone. */
-function hasReceipt(e: Event, convId: string, kind: "direct" | "queue", id: string, at: number): boolean {
-  if (e.type === "queue_updated") return kind === "queue" && e.messages.some(m => m.convId === convId && m.id === id);
-  if (e.type === "user_message") return e.convId === convId && (kind === "queue"
-    ? e.queueId === id : e.directSendId === id && e.startedAt === at);
-  if (e.type !== "conversation_loaded" && e.type !== "conversation_history_loaded" && e.type !== "history_updated") return false;
-  return e.convId === convId && e.entries.some(entry => entry.type === "user" && (kind === "queue"
-    ? entry.metadata?.queueEntryId === id : entry.metadata?.directSendId === id && entry.metadata.startedAt === at));
 }
 
 const OLDER_PAGE_TURNS = 15;
@@ -191,6 +182,8 @@ export class App {
   readonly failedSends = signal<readonly FailedSend[]>([]);
   /** The reconnect page can beat the protected draft read at startup. */
   private readonly earlyReceipts = new WeakSet<FailedSend>();
+  private readonly earlyMessageKeys = new Set<string>();
+  private readonly restoredReplies = new WeakMap<RestoredPrompt, MessageQuote>();
   /** Chat sends made while the link is down: held as `sending…` bubbles, sent once it's back (F9). */
   readonly heldSends = signal<readonly HeldSend[]>([]);
   /** Sends from an optimistic new chat wait for its creation receipt. */
@@ -343,6 +336,7 @@ export class App {
       if (store.loadState.peek() === "ok" && this.appState.peek() === "background") await this.persist.flush();
     }));
     this.reconcileFailedSends();
+    this.reconcileMessages();
     if (this.sidebar.loaded.peek() && !this.sidebar.fromCache.peek()) this.reconcileCreations();
     if (this.draftStorageState === "failed") this.ui.toast("Saved drafts could not be read. Retry in Settings when this iPhone is unlocked.", "warning", 6000);
   }
@@ -673,9 +667,10 @@ export class App {
       }
       return;
     }
-    if (this.failedSends.peek().length && (e.type === "user_message" || e.type === "queue_updated"
-      || e.type === "conversation_loaded" || e.type === "conversation_history_loaded" || e.type === "history_updated")) {
-      this.reconcileFailedSends(e);
+    if (e.type === "user_message" || e.type === "queue_updated"
+      || e.type === "conversation_loaded" || e.type === "conversation_history_loaded" || e.type === "history_updated") {
+      if (this.failedSends.peek().length) this.reconcileFailedSends(e);
+      this.reconcileMessages(e);
     }
     if (this.turns.suppresses(e)) return;
     const convId = (e as { convId?: string }).convId;
@@ -1064,10 +1059,7 @@ export class App {
       if (reply && d.convId) this.restoreReply(d.convId, reply);
       return false;
     }
-    const ok = await this.deliverNow({ ...d, origin, body, reply, ...(images.length ? { images } : {}) });
-    // Chat restores a caption, its photos and its reply together in recordFailedSend.
-    if (!ok && !fromChat && attachments.length) this.attachments.restore(draftId, attachments);
-    return ok;
+    return this.deliverNow({ ...d, origin, body, reply, ...(images.length ? { images } : {}) });
   }
 
   private deliverNow({ convId, body, timing, images, origin, idle, reply }: Delivery): Promise<boolean> {
@@ -1162,7 +1154,7 @@ export class App {
       }, {
         accept: (e) => e.type === "ack",
         resolveOn: (e) => {
-          if (directSendId) return hasReceipt(e, convId, "direct", directSendId, startedAt);
+          if (directSendId) return hasReceipt(e, convId, directSendId, startedAt);
           if ((e.type !== "streaming_started" && e.type !== "user_message") || e.convId !== convId || e.startedAt !== startedAt) return false;
           if (e.type === "streaming_started") return !peerEcho;
           if (matchesDirectEcho(e, text, images)) return true;
@@ -1176,12 +1168,13 @@ export class App {
       // Never leave a message looking sent after telling the user it failed.
       store.dispatch({ type: "local_send_failed", startedAt, ...identity });
       const reason = err instanceof Error ? err.message : String(err);
-      if (!chat && reply) this.restoreReply(convId, reply);
       if (chat) this.recordFailedSend({
         id: directSendId ?? `s${startedAt}`, convId, at: startedAt, text, images, reason, ...(reply ? { replyTo: reply } : {}),
         ...(uncertainDelivery(err) ? { unconfirmed: directSendId ? "direct" : "legacy" } : {}),
       }, send);
-      else this.failSend(send.draftId ?? convId, send.restoreText ?? text, `Not sent: ${reason}`);
+      else this.failSend(send.draftId ?? convId, send.restoreText ?? text, `Not sent: ${reason}`, {
+        send, err, reply, proof: directSendId ? { messageKey: messageKey(convId, directSendId, startedAt) } : undefined,
+      });
       return false;
     }
   }
@@ -1199,7 +1192,7 @@ export class App {
         timeoutMs: 20_000,
         accept: (e) => e.type === "ack",
         // Settled by the authoritative snapshot even if the ack is lost.
-        resolveOn: (e) => hasReceipt(e, convId, "queue", queueId, optimistic.createdAt)
+        resolveOn: (e) => hasReceipt(e, convId, queueId)
           || (e.type === "queue_updated" && !!e.settledQueueIds?.includes(queueId)),
       });
       return true;
@@ -1213,8 +1206,7 @@ export class App {
         }, send);
         return false;
       }
-      if (reply) this.restoreReply(convId, reply);
-      this.failSend(send.draftId ?? convId, send.restoreText ?? text, `Not queued: ${reason}`);
+      this.failQueue(convId, queueId, text, send, err, reply);
       return false;
     }
   }
@@ -1284,13 +1276,7 @@ export class App {
         }
       });
       const error = `Could not start the chat: ${err instanceof Error ? err.message : String(err)}`;
-      const automatic = handedOff && uncertainDelivery(err) && !this.drafts.get(draftId);
-      this.failSend(draftId, send.restoreText ?? text, error);
-      if (automatic) {
-        this.drafts.set(draftId, this.drafts.get(draftId), {
-          createdId: convId, files: send.restoreAttachments?.map(a => a.id) ?? [], error,
-        });
-      }
+      this.failSend(draftId, send.restoreText ?? text, error, { send, err, proof: handedOff ? { createdId: convId } : undefined });
       return false;
     } finally {
       this.creating.delete(convId);
@@ -1303,13 +1289,40 @@ export class App {
    * reply. The first edit drops the marker, even if he retypes the same text. */
   private reconcileCreations(update?: ConversationSummary): void {
     if (!this.drafts.isLoaded || this.attachments.loadState.peek() !== "ok") return;
-    for (const [draftId, receipt] of this.drafts.restoredCreations()) {
+    for (const [draftId, receipt] of this.drafts.restoredPrompts()) {
+      if (!("createdId" in receipt)) continue;
       const row = update ?? this.sidebar.authConversations.peek().get(receipt.createdId);
       if (!row || row.id !== receipt.createdId || !row.messageCount || this.sidebar.isOptimistic(row.id)) continue;
-      this.drafts.clear(draftId);
-      for (const id of receipt.files) this.attachments.remove(draftId, id);
-      if (this.composer.error(draftId) === receipt.error) this.composer.setError(draftId, null);
+      this.clearRestore(draftId, receipt);
     }
+  }
+
+  /** Outside Chat, a failed send lives in the composer alone. Hold only ids
+   * from live events that beat the protected draft read, never their payloads. */
+  private reconcileMessages(e?: Event): void {
+    if (!this.drafts.isLoaded || this.attachments.loadState.peek() !== "ok") {
+      if (e && this.draftStorageState === "loading") someReceipt(e, (conv, id, at) => {
+        this.earlyMessageKeys.add(messageKey(conv, id, at));
+        return false;
+      });
+      return;
+    }
+    for (const [draftId, receipt] of this.drafts.restoredPrompts()) {
+      if (!("messageKey" in receipt)) continue;
+      if (this.earlyMessageKeys.has(receipt.messageKey)
+        || (e && someReceipt(e, (conv, id, at) => messageKey(conv, id, at) === receipt.messageKey))) {
+        this.clearRestore(draftId, receipt);
+      }
+    }
+    this.earlyMessageKeys.clear();
+  }
+
+  private clearRestore(draftId: string, receipt: RestoredPrompt): void {
+    this.drafts.clear(draftId);
+    for (const id of receipt.files) this.attachments.remove(draftId, id);
+    const reply = this.restoredReplies.get(receipt);
+    if (reply && this.chatReplies.peek().get(draftId) === reply) this.clearReply(draftId);
+    if (this.composer.error(draftId) === receipt.error) this.composer.setError(draftId, null);
   }
 
   /** Queue ids of his queued chat sends and the quotes they reply to (their bubbles show it before the daemon echoes). */
@@ -1428,7 +1441,7 @@ export class App {
     const failures = this.failedSends.peek();
     const keep = failures.filter(f => {
       if (!f.unconfirmed || f.unconfirmed === "legacy") return true;
-      const confirmed = e ? hasReceipt(e, f.convId, f.unconfirmed, f.id, f.at) : this.earlyReceipts.has(f);
+      const confirmed = e ? hasReceipt(e, f.convId, f.id, f.unconfirmed === "direct" ? f.at : undefined) : this.earlyReceipts.has(f);
       if (!confirmed) return true;
       if (f.restored && (!this.drafts.isLoaded || (f.restoredFiles?.length && this.attachments.loadState.peek() !== "ok"))) {
         this.earlyReceipts.add(f);
@@ -1459,8 +1472,25 @@ export class App {
     void this.persist.setJSON(FAILED_SENDS_KEY, this.failedSends.peek().map(({ images: _i, ...f }) => f));
   }
 
-  failSend(draftId: string, text: string, message: string): void {
-    this.restoreDraft(draftId, text);
+  failQueue(convId: string, queueId: string, text: string, send: SendOrigin, err: unknown, reply?: MessageQuote): void {
+    const message = `Not queued: ${err instanceof Error ? err.message : String(err)}`;
+    this.failSend(send.draftId ?? convId, send.restoreText ?? text, message, {
+      send, err, reply, proof: { messageKey: messageKey(convId, queueId) },
+    });
+  }
+
+  failSend(draftId: string, text: string, message: string, recovery?: {
+    send: SendOrigin; err: unknown; proof?: { createdId: string } | { messageKey: string }; reply?: MessageQuote;
+  }): void {
+    const { send, err, proof, reply } = recovery ?? {};
+    const automatic = proof && uncertainDelivery(err) && !this.drafts.get(draftId);
+    this.restoreDraft(draftId, text, send?.restoreAttachments);
+    if (reply) this.restoreReply(draftId, reply);
+    if (automatic) {
+      const receipt = { ...proof, files: send?.restoreAttachments?.map(a => a.id) ?? [], error: message };
+      this.drafts.set(draftId, this.drafts.get(draftId), receipt);
+      if (reply) this.restoredReplies.set(receipt, reply);
+    }
     this.composer.setError(draftId, message);
     if (draftId !== this.currentDraftId()) this.ui.toast(message, "error");
   }

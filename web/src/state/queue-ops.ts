@@ -16,6 +16,7 @@ import { newConversationId, uuid } from "../util/id";
 import type { App, SendOrigin } from "./app";
 import { fromImageAttachments, splitEnvelopes } from "./attachments";
 import { quoteFor } from "./chat-reply";
+import { hasReceipt } from "./receipts";
 
 export const QUEUE_TIMEOUT_MS = 20_000;
 
@@ -241,12 +242,12 @@ export class QueueOps {
       }, {
         timeoutMs: QUEUE_TIMEOUT_MS,
         accept: (e) => e.type === "ack",
-        // A canonical row proves acceptance even if the link drops before the ack.
-        resolveOn: (e) => e.type === "queue_updated" && e.messages.some((m) => m.id === queueId),
+        // A short wait can deliver the row before we even see it queued.
+        resolveOn: (e) => hasReceipt(e, convId, queueId),
       });
     } catch (err) {
       app.sidebar.removeQueued(queueId);
-      app.failSend(draftId, opts.origin?.restoreText ?? opts.text, `Not queued: ${err instanceof Error ? err.message : String(err)}`);
+      app.failQueue(convId, queueId, opts.text, { ...opts.origin, draftId }, err);
       return false;
     }
     creation?.consume();

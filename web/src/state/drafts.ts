@@ -10,17 +10,16 @@ import { signal, type Signal } from "@preact/signals";
 import type { Bridge } from "../bridge/types";
 import { keySegment, type Persist } from "./persist";
 
-interface RestoredCreation {
-  createdId: string;
+export type RestoredPrompt = ({ createdId: string } | { messageKey: string }) & {
   files: string[];
   error: string;
-}
+};
 
 export interface Draft {
   text: string;
   updatedAt: number;
   /** Reconnect can undo an automatic restore until the first edit. */
-  restoredFrom?: string | RestoredCreation;
+  restoredFrom?: string | RestoredPrompt;
 }
 
 export function newDraftId(folderId: string | null | undefined): string {
@@ -42,7 +41,7 @@ export const MAX_DRAFT_CHARS = 32 * 1024 * 1024;
 export type DraftLoadState = "loading" | "ok" | "failed";
 
 export class DraftStore {
-  private readonly restored = new Map<string, string | RestoredCreation>();
+  private readonly restored = new Map<string, string | RestoredPrompt>();
   private readonly drafts = new Map<string, Signal<string>>();
   /** Ids edited before the saved drafts were readable; written once loading succeeds. */
   private readonly dirtyBeforeLoad = new Set<string>();
@@ -70,8 +69,9 @@ export class DraftStore {
       const s = this.signalFor(id);
       if (!s.value) {
         const receipt = d.restoredFrom;
-        if (!this.dirtyBeforeLoad.has(id) && (typeof receipt === "string" || (id.startsWith("draft:")
-          && typeof receipt?.createdId === "string" && typeof receipt.error === "string"
+        if (!this.dirtyBeforeLoad.has(id) && (typeof receipt === "string" || (receipt && typeof receipt === "object"
+          && ("createdId" in receipt ? id.startsWith("draft:") && typeof receipt.createdId === "string" : typeof receipt.messageKey === "string")
+          && typeof receipt.error === "string"
           && Array.isArray(receipt.files) && receipt.files.every(f => typeof f === "string")))) {
           this.restored.set(id, receipt);
         }
@@ -105,7 +105,7 @@ export class DraftStore {
     return this.drafts.get(id)?.value ?? "";
   }
 
-  *restoredCreations() {
+  *restoredPrompts() {
     for (const [id, receipt] of this.restored) {
       if (typeof receipt !== "string") yield [id, receipt] as const;
     }
