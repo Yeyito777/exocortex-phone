@@ -487,6 +487,12 @@ export class VoiceStore {
     }
   }
 
+  /** A pullback or refusal independently supplied this exact draft while
+   * transcription was saving it. Cancelling voice must now keep the text. */
+  keepInsertion(draftId: string): void {
+    this.undoInsert.delete(draftId);
+  }
+
   /** Bring the failed chat's recording back with its follow-up edits. */
   recover(from: string, to: string): void {
     const live = this.live.peek();

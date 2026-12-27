@@ -1060,3 +1060,61 @@ test("a transcript too large for the remaining draft space keeps the recording a
   expect(app.drafts.get("c1")).toBe("short spoken");
   expect(bridge.recordings.has(id)).toBe(false);
 });
+
+for (const action of ["cancel", "save failed", "saved"] as const) {
+  test(`pullback owns an identical caption even if a dictation is still saving (${action})`, async () => {
+    const { app, voice, daemon, bridge } = await ready();
+    app.drafts.set("c1", "same");
+    const q = { id: "q", text: "same words", convId: "c1", timing: "message-end" as const, source: "daemon" as const, createdAt: 1 };
+    app.handleEvent({ type: "queue_updated", messages: [q] });
+    daemon.on("unqueue_message", (cmd, d) => d.reply(cmd, { type: "ack", removedQueueId: q.id }));
+    daemon.on("transcribe_audio", (cmd, d) => d.reply(cmd, { type: "transcription_result", text: "words" }));
+    await app.flush();
+    await voice.start("c1");
+    let release!: () => void;
+    bridge.handlers["storage.set"] = ({ key }) => {
+      if (key === "drafts/c1") return new Promise<void>((ok, no) => {
+        release = () => action === "save failed" ? no(Error("full")) : ok();
+      });
+    };
+    const saving = voice.finish("c1");
+    await until(() => !!release);
+    expect(await app.queueOps.pullBack(q)).toBe(true);
+    expect(app.queueOps.entry(q.id)).toBeUndefined();
+    if (action === "cancel") await voice.cancel("c1");
+    if (action === "save failed") bridge.handlers["storage.setMany"] = () => { throw Error("full"); };
+    delete bridge.handlers["storage.set"];
+    release();
+    await saving;
+    delete bridge.handlers["storage.setMany"];
+    await app.flush();
+    expect(app.drafts.get("c1")).toBe(q.text);
+    expect(JSON.parse(bridge.storage.get("drafts/c1")!).text).toBe(q.text);
+    expect(!!voice.savedFor("c1")).toBe(action !== "saved");
+    expect(daemon.types().filter(t => t === "transcribe_audio")).toHaveLength(1);
+  });
+}
+
+test("cancelling dictation cannot remove an identical caption restored by a late refusal", async () => {
+  const { app, voice, daemon, bridge } = await ready();
+  const sending = app.sendMessage("c1", "same words", undefined, { fromChat: false });
+  await until(() => daemon.types().includes("send_message"));
+  daemon.on("transcribe_audio", (cmd, d) => d.reply(cmd, { type: "transcription_result", text: "same words" }));
+  await voice.start("c1");
+  let release!: () => void;
+  bridge.handlers["storage.set"] = ({ key }) => {
+    if (key === "drafts/c1") return new Promise<void>(done => { release = done; });
+  };
+  const saving = voice.finish("c1");
+  await until(() => !!release);
+  daemon.reply(daemon.received.find(c => c.type === "send_message")!, { type: "error", message: "refused" });
+  expect(await sending).toBe(false);
+  await voice.cancel("c1");
+  delete bridge.handlers["storage.set"];
+  release();
+  await saving;
+  await app.flush();
+  expect(app.drafts.get("c1")).toBe("same words");
+  expect(JSON.parse(bridge.storage.get("drafts/c1")!).text).toBe("same words");
+  expect(voice.savedFor("c1")).toBeDefined();
+});

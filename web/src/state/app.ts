@@ -1234,6 +1234,7 @@ export class App {
     const cur = this.drafts.get(draftId);
     // Even an identical replacement is new work. Drop the old receipt
     // marker or a later acknowledgement can erase the returned text.
+    if (cur && cur === text) this.voice.keepInsertion(draftId);
     if (!cur || cur === text) this.drafts.recover(draftId, text);
     else if (text) this.drafts.recover(draftId, `${text}\n${cur}`);
     if (attachments.length) this.attachments.restore(draftId, attachments);
