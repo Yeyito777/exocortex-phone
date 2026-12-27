@@ -345,6 +345,7 @@ export class App {
       if (store.loadState.peek() === "ok" && this.appState.peek() === "background") await this.persist.flush();
     }));
     this.reconcileFailedSends();
+    if (this.sidebar.loaded.peek() && !this.sidebar.fromCache.peek()) this.reconcileCreations();
     if (this.draftStorageState === "failed") this.ui.toast("Saved drafts could not be read. Retry in Settings when this iPhone is unlocked.", "warning", 6000);
   }
 
@@ -721,6 +722,7 @@ export class App {
         break;
       }
       case "conversation_updated": {
+        this.reconcileCreations(e.summary);
         // Only an open chat is guaranteed the end of its stream.
         if (!e.summary.streaming && this.ui.openConvId.peek() !== e.summary.id) {
           this.transcripts.peek(e.summary.id)?.dispatch({ type: "detached_turn_ended" });
@@ -764,6 +766,7 @@ export class App {
         break;
       default:
         if (this.sidebar.apply(e)) {
+          if (e.type === "conversations_list") this.reconcileCreations();
           if (e.type === "conversations_list" || e.type === "conversation_moved") {
             this.transcripts.reconcileDetached(this.ui.openConvId.peek(), this.sidebar.authConversations.peek());
           }
@@ -1244,12 +1247,13 @@ export class App {
     this.ui.save();
     this.haptic("light");
     let confirmed = false;
+    let handedOff = false;
     try {
       const created = await this.client.request<ConversationCreatedEvent>({
         type: "new_conversation", convId, title: "pending", folderId,
         ...overrides,
         initialMessage: { text, startedAt, ...(images?.length ? { images } : {}) },
-      }, { accept: (e) => e.type === "conversation_created" });
+      }, { accept: (e) => e.type === "conversation_created", beforeWrite: () => { handedOff = true; } });
       store.dispatch({ type: "local_send_accepted", startedAt });
       this.sidebar.patch(convId, { provider: created.provider, model: created.model, effort: created.effort, fastMode: created.fastMode });
       // The draft's overrides now live on the conversation; the next new chat inherits again.
@@ -1274,7 +1278,14 @@ export class App {
           this.ui.save();
         }
       });
-      this.failSend(draftId, send.restoreText ?? text, `Could not start the chat: ${err instanceof Error ? err.message : String(err)}`);
+      const error = `Could not start the chat: ${err instanceof Error ? err.message : String(err)}`;
+      const automatic = handedOff && uncertainDelivery(err) && !this.drafts.get(draftId);
+      this.failSend(draftId, send.restoreText ?? text, error);
+      if (automatic) {
+        this.drafts.set(draftId, this.drafts.get(draftId), {
+          createdId: convId, files: send.restoreAttachments?.map(a => a.id) ?? [], error,
+        });
+      }
       return false;
     } finally {
       this.creating.delete(convId);
@@ -1282,10 +1293,20 @@ export class App {
     }
   }
 
-  /**
-   * A send failed: restore the text into its originating draft (after the
-   * draft's newer text, if any) and show the error there (PAR-185/189).
-   */
+  /** The daemon saves a new chat and its initial prompt together, before
+   * replying. Only a live summary with our reserved id can settle a lost
+   * reply. The first edit drops the marker, even if he retypes the same text. */
+  private reconcileCreations(update?: ConversationSummary): void {
+    if (!this.drafts.isLoaded || this.attachments.loadState.peek() !== "ok") return;
+    for (const [draftId, receipt] of this.drafts.restoredCreations()) {
+      const row = update ?? this.sidebar.authConversations.peek().get(receipt.createdId);
+      if (!row || row.id !== receipt.createdId || !row.messageCount || this.sidebar.isOptimistic(row.id)) continue;
+      this.drafts.clear(draftId);
+      for (const id of receipt.files) this.attachments.remove(draftId, id);
+      if (this.composer.error(draftId) === receipt.error) this.composer.setError(draftId, null);
+    }
+  }
+
   /** Queue ids of his queued chat sends and the quotes they reply to (their bubbles show it before the daemon echoes). */
   readonly queuedReplies = new Map<string, MessageQuote>();
 

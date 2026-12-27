@@ -10,11 +10,17 @@ import { signal, type Signal } from "@preact/signals";
 import type { Bridge } from "../bridge/types";
 import { keySegment, type Persist } from "./persist";
 
+interface RestoredCreation {
+  createdId: string;
+  files: string[];
+  error: string;
+}
+
 export interface Draft {
   text: string;
   updatedAt: number;
   /** Reconnect can undo an automatic restore until the first edit. */
-  restoredFrom?: string;
+  restoredFrom?: string | RestoredCreation;
 }
 
 export function newDraftId(folderId: string | null | undefined): string {
@@ -36,7 +42,7 @@ const MAX_DRAFT_CHARS = 32 * 1024 * 1024;
 export type DraftLoadState = "loading" | "ok" | "failed";
 
 export class DraftStore {
-  private readonly restored = new Map<string, string>();
+  private readonly restored = new Map<string, string | RestoredCreation>();
   private readonly drafts = new Map<string, Signal<string>>();
   /** Ids edited before the saved drafts were readable; written once loading succeeds. */
   private readonly dirtyBeforeLoad = new Set<string>();
@@ -63,7 +69,12 @@ export class DraftStore {
       const id = idFromStorage(key.slice("drafts/".length));
       const s = this.signalFor(id);
       if (!s.value) {
-        if (typeof d.restoredFrom === "string" && !this.dirtyBeforeLoad.has(id)) this.restored.set(id, d.restoredFrom);
+        const receipt = d.restoredFrom;
+        if (!this.dirtyBeforeLoad.has(id) && (typeof receipt === "string" || (id.startsWith("draft:")
+          && typeof receipt?.createdId === "string" && typeof receipt.error === "string"
+          && Array.isArray(receipt.files) && receipt.files.every(f => typeof f === "string")))) {
+          this.restored.set(id, receipt);
+        }
         s.value = d.text;
       } else if (s.value !== d.text && !s.value.startsWith(d.text)) {
         this.restored.delete(id);
@@ -94,11 +105,17 @@ export class DraftStore {
     return this.drafts.get(id)?.value ?? "";
   }
 
-  restoredFrom(id: string): string | undefined {
+  *restoredCreations() {
+    for (const [id, receipt] of this.restored) {
+      if (typeof receipt !== "string") yield [id, receipt] as const;
+    }
+  }
+
+  restoredFrom(id: string): Draft["restoredFrom"] {
     return this.restored.get(id);
   }
 
-  set(id: string, text: string, restoredFrom?: string): void {
+  set(id: string, text: string, restoredFrom?: Draft["restoredFrom"]): void {
     const s = this.signalFor(id);
     const value = text.length > MAX_DRAFT_CHARS ? text.slice(0, MAX_DRAFT_CHARS) : text;
     if (s.value === value && this.restored.get(id) === restoredFrom) return;

@@ -293,3 +293,91 @@ test("a completed history receipt for an open send retires its optimistic Workin
   expect(store.current.pending).toBeNull();
   expect(app.isStreaming("c1")).toBe(false);
 });
+
+async function loseCreation(followUp = "") {
+  const { app, bridge, daemon } = await phone("active", undefined, true);
+  app.openConversation(null);
+  const root = app.currentDraftId();
+  app.drafts.set(root, "new chat");
+  app.attachments.set(root, [picture]);
+  const started = app.submit("new chat");
+  await until(() => daemon.types().includes("new_conversation"));
+  const id = app.currentDraftId();
+  if (followUp) app.drafts.set(id, followUp);
+  bridge.dropSSH();
+  expect(await started).toBe(false);
+  expect(app.drafts.get(root)).toBe(followUp ? `new chat\n${followUp}` : "new chat");
+  expect(app.attachments.get(root)).toEqual([picture]);
+  expect(app.composer.error(root)).toContain("Could not start");
+  return { app, bridge, daemon, id, root };
+}
+
+test("after a lost creation reply only the real chat receipt retires the restored prompt and photo", async () => {
+  const { app, bridge, daemon, id, root } = await loseCreation();
+  const next = { ...picture, id: "new" };
+  app.attachments.set(root, [picture, next]);
+  daemon.on("ping", (cmd, d) => {
+    d.reply(cmd, { type: "pong" });
+    d.push({ type: "conversations_list", conversations: [summary(id, { messageCount: 0 })], folders: [] });
+  });
+  bridge.setSSH({ state: "connected" });
+  await until(() => app.sidebar.conversations.peek().has(id));
+  expect(app.drafts.get(root)).toBe("new chat");
+  daemon.push({ type: "conversation_updated", summary: summary(id, { messageCount: 1 }) });
+  await until(() => app.sidebar.conversations.peek().get(id)?.messageCount === 1);
+  expect(app.drafts.get(root)).toBe("");
+  expect(app.attachments.get(root)).toEqual([next]);
+  expect(app.composer.error(root)).toBeNull();
+  expect(daemon.types().filter(t => t === "new_conversation")).toHaveLength(1);
+});
+
+for (const early of [true, false]) {
+  test(`after relaunch, a new chat receipt ${early ? "before" : "after"} storage settles only from live data`, async () => {
+    const { app, bridge, id, root } = await loseCreation();
+    await app.flush();
+    app.dispose();
+    const cold = new FakeBridge();
+    for (const [key, value] of bridge.storage) cold.storage.set(key, value);
+    const conversations = [summary(id, { messageCount: 1 })];
+    cold.storage.set("cache/sidebar", JSON.stringify({ v: 1, conversations, folders: [] }));
+    await cold.start();
+    const next = running = new App(cold);
+    await next.hydrate();
+    const receipt = { type: "conversations_list" as const, conversations, folders: [] };
+    if (early) next.handleEvent(receipt);
+    await next.loadDraftStorage();
+    if (!early) {
+      expect(next.drafts.get(root)).toBe("new chat");
+      expect(next.attachments.get(root)).toEqual([picture]);
+      next.handleEvent(receipt);
+    }
+    expect(next.drafts.get(root)).toBe("");
+    expect(next.attachments.get(root)).toEqual([]);
+  });
+}
+
+test("a definite creation error leaves the rejected prompt available even if the id already existed", async () => {
+  const { app, daemon } = await phone();
+  app.openConversation(null);
+  const root = app.currentDraftId();
+  daemon.on("new_conversation", (cmd, d) => d.reply(cmd, { type: "error", message: "id already in use" }));
+  const pending = app.submit("new chat");
+  const id = app.currentDraftId();
+  expect(await pending).toBe(false);
+  app.handleEvent({ type: "conversations_list", conversations: [summary(id)], folders: [] });
+  expect(app.drafts.get(root)).toBe("new chat");
+  expect(app.composer.error(root)).toContain("already in use");
+});
+
+for (const follow of ["", "second message"]) {
+  test(`a late creation receipt leaves ${follow ? "provisional follow-ups" : "retyped matching text"} alone`, async () => {
+    const { app, id, root } = await loseCreation(follow);
+    if (!follow) {
+      app.drafts.clear(root);
+      app.drafts.set(root, "new chat");
+    }
+    app.handleEvent({ type: "conversations_list", conversations: [summary(id, { messageCount: 1 })], folders: [] });
+    expect(app.drafts.get(root)).toBe(follow ? "new chat\nsecond message" : "new chat");
+    expect(app.attachments.get(root)).toEqual([picture]);
+  });
+}
