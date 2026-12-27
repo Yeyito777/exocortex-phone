@@ -172,6 +172,27 @@ try {
     const r = el.getBoundingClientRect();
     return el.contains(document.elementFromPoint(r.left + r.width / 2, r.top + r.height / 2));
   }), "the activity chip must not intercept Cancel reply");
+  await page.evaluate(async () => {
+    const app = (window as any).__exoApp as App;
+    await app.voice.start("c1");
+    await app.voice.suspend();
+  });
+  const discard = page.locator(".saved-voice-actions .destructive");
+  await discard.waitFor();
+  await editor.focus();
+  assert.ok(await discard.evaluate(el => {
+    const r = el.getBoundingClientRect();
+    const cancel = document.querySelector(".reply-bar-close")!.getBoundingClientRect();
+    return r.bottom <= cancel.top || r.right <= cancel.left;
+  }), "Discard recording overlaps Cancel reply");
+  // With very little height left, scroll up from Send to the saved clip.
+  await rotate(true, 253);
+  await checkSend(253);
+  await discard.scrollIntoViewIfNeeded();
+  await discard.tap();
+  await discard.waitFor({ state: "hidden" });
+  await rotate(true, 216);
+  await editor.focus();
   await page.evaluate(() => {
     const app = (window as any).__exoApp as App;
     app.attachments.add("c1", [{ id: "note", kind: "file", name: "notes.txt", text: "hi", sizeBytes: 2, truncated: false }]);

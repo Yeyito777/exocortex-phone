@@ -285,6 +285,23 @@
     overflow-y: auto;
   }
 
+  /* A saved clip can otherwise share its destructive button with the
+     reply's ×. Keep Send at the bottom and let him scroll up to notices. */
+  .composer-wrap:has(.composer-notices, .draft-notices) {
+    flex-direction: column-reverse;
+    justify-content: flex-start;
+    overflow-y: auto;
+    overscroll-behavior-y: contain;
+  }
+  .composer-wrap:has(.composer-notices, .draft-notices) > * { flex: none; }
+  .composer-wrap:has(.composer-notices, .draft-notices) .composer { max-height: var(--island-min); }
+  .composer-notices { order: 1; }
+  .draft-notices { order: 2; }
+  .composer-wrap:has(.composer-notices) .composer-error-close { height: 32px; margin-block: -6px; }
+  .saved-voice { padding: 0 6px; flex-wrap: nowrap; }
+  .saved-voice-text { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .saved-voice-actions { flex: none; max-width: 100%; }
+
   /* Accessibility sizes leave one row. Use the width for the reply and
      the error so their close buttons stay clear of the header. */
   .text-large .composer-anchor:has(.reply-bar, .composer-error) {
