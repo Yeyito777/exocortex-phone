@@ -2,7 +2,7 @@
 import { describe, expect, test } from "bun:test";
 import { parseInline, type InlineEnv } from "../src/commands/inline";
 import { expandMacros, macroCatalog } from "../src/commands/macros";
-import { matchQueueTarget, parseDurationMs } from "../src/commands/queuetargets";
+import { matchQueueTarget, parseDurationMs, queueTargetItems } from "../src/commands/queuetargets";
 import { applyShorthands, findSlashShorthands, searchSlash } from "../src/commands/slashsearch";
 import { completionContext, highlightSpans, invocation, leadingSuggestions, resolveShorthands, suggestionsFor, unescapeLiteral, type SlashEnv } from "../src/commands/syntax";
 import { modelArgs } from "../src/commands/args";
@@ -253,6 +253,32 @@ describe("queue targets & durations", () => {
     expect(parseDurationMs("8h3m1s")).toBe(8 * 3600_000 + 3 * 60_000 + 1000);
     expect(parseDurationMs("5")).toBeNull();
     expect(parseDurationMs("soon")).toBeNull();
+  });
+  for (const [name, typed, prompt] of [["i\u0307i\u0307", "İİ", "x rest"], ["İstanbul", "i\u0307stanbul", "go"]] as const) {
+    test(`matching ${typed} uses the original prompt offset after lowercasing`, () => {
+      const conversations = new Map([["c9", { id: "c9", title: name } as never]]);
+      const text = `/queue ${typed} ${prompt}`;
+      const hit = matchQueueTarget({ conversations, folders: new Map() }, text, 6);
+      expect(hit?.target).toMatchObject({ type: "conversation", convId: "c9" });
+      expect(text.slice(hit!.end)).toBe(" " + prompt);
+    });
+  }
+  test("target selection prefers the longest name then the most recent chat, and folder totals include descendants", () => {
+    const conversations = new Map(["b", "z", "a", "c"].map((id, i) => [id, {
+      id, title: i === 3 ? "Build" : "Build logs", updatedAt: [1, 2, 2, 3][i], createdAt: 1, folderId: i ? "f2" : "f1",
+    } as never]));
+    const folders = new Map([["f1", { id: "f1", name: "Build logs", parentId: null } as never], ["f2", { id: "f2", name: "jobs", parentId: "f1" } as never]]);
+    const src = { conversations, folders };
+    const match = (name: string) => matchQueueTarget(src, "/queue " + name + " go", 6)?.target;
+    expect(match("build logs")).toMatchObject({ type: "conversation", convId: "a" });
+    expect(match("build logs2")).toMatchObject({ type: "conversation", convId: "c" });
+    expect(match("f1")).toMatchObject({ type: "folder", folderId: "f1" });
+    expect(match("z")).toMatchObject({ type: "conversation", convId: "z" });
+    expect(match("📁 Build logs/jobs")).toMatchObject({ type: "folder", folderId: "f2" });
+    expect(queueTargetItems(src).slice(-2)).toMatchObject([
+      { name: "📁 Build logs", desc: "4 conversations" },
+      { name: "📁 Build logs/jobs", desc: "3 conversations" },
+    ]);
   });
   test("folder targets with the folder icon and paths", () => {
     const folders = new Map([["f1", { id: "f1", name: "work", parentId: null } as never], ["f2", { id: "f2", name: "infra", parentId: "f1" } as never]]);

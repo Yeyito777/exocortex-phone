@@ -111,16 +111,29 @@ export function matchQueueTarget(src: QueueTargetSource, text: string, commandEn
   if (delay) return delay;
   const rest = text.slice(start);
   const lower = rest.toLowerCase();
-  let best: { target: QueueWaitTarget; length: number; i: number } | null = null;
-  candidates(src).forEach((c, i) => {
-    const forms = unique([c.completionName, c.label, ...c.aliases]).sort((a, b) => b.length - a.length);
-    for (const form of forms) {
-      if (!lower.startsWith(form.toLowerCase())) continue;
-      if (form.length < rest.length && !/\s/.test(rest[form.length]!)) continue;
-      if (!best || form.length > best.length) best = { target: c.waitTarget, length: form.length, i };
-      break;
+  let length = 0;
+  let target: QueueWaitTarget | undefined;
+  for (const c of candidates(src)) {
+    for (const form of unique([c.completionName, c.label, ...c.aliases])) {
+      const folded = form.toLowerCase();
+      if (folded.length <= length || !lower.startsWith(folded)) continue;
+      if (folded.length < lower.length && !/\s/.test(lower[folded.length]!)) continue;
+      target = c.waitTarget;
+      length = folded.length;
     }
-  });
-  const b = best as { target: QueueWaitTarget; length: number } | null;
-  return b ? { target: b.target, end: start + b.length } : null;
+  }
+  if (!target) return null;
+  // The target's length after lowercasing need not be its length in
+  // the typed message (İ → i + combining dot). Never eat the next word.
+  let end = start + length;
+  if (lower.length !== rest.length) {
+    end = start;
+    let consumed = 0;
+    for (const ch of rest) {
+      end += ch.length;
+      consumed += ch.toLowerCase().length;
+      if (consumed === length) break;
+    }
+  }
+  return { target, end };
 }
