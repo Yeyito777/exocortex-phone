@@ -11,6 +11,7 @@ import { discardDraftAction, generationLabel, modelMenuAction, openGenerationShe
 import { chatMenuActions } from "./menu";
 import { ChatOverlays } from "../ops/chat/ChatOverlays";
 import { Transcript } from "./Transcript";
+import { FailedSendRow } from "./sent";
 import { findInChatAction, transcriptMenuActions } from "./chat-menu";
 import { Snackbar } from "../sidebar/Snackbar";
 import "./chat.css";
@@ -38,14 +39,23 @@ function NewChatEmpty({ folderId }: { folderId: string | null }) {
   const folder = folderId ? app.sidebar.folders.value.get(folderId) : null;
   const draftId = newDraftId(folderId);
   const g = app.generation.forDraft(draftId);
+  const kept = app.chatRecovery.rows.value.filter(row => row.creation?.draftId === draftId);
+  const heading = (
+    <div class="new-chat">
+      <div class="eyebrow new-chat-eyebrow">New chat{folder ? ` · ${folder.name}` : ""}</div>
+      <button class="new-chat-model" onClick={() => openGenerationSheet(app, null, draftId)}>
+        {g.unknown ? "Daemon default model" : generationLabel(app, g)}{g.inherited ? "" : " · custom"}
+      </button>
+    </div>
+  );
   return (
     <div class="transcript-wrap">
-      <div class="new-chat">
-        <div class="eyebrow new-chat-eyebrow">New chat{folder ? ` · ${folder.name}` : ""}</div>
-        <button class="new-chat-model" onClick={() => openGenerationSheet(app, null, draftId)}>
-          {g.unknown ? "Daemon default model" : generationLabel(app, g)}{g.inherited ? "" : " · custom"}
-        </button>
-      </div>
+      {kept.length ? <div class="transcript placed">
+        <div class="transcript-content">
+          {heading}
+          {kept.map(row => <FailedSendRow key={row.id} failed={row} />)}
+        </div>
+      </div> : heading}
     </div>
   );
 }

@@ -500,7 +500,7 @@ function TranscriptBody({ store, state, previewing }: { store: TranscriptStore; 
   const kept = app.chatRecovery.rows.value;
   const failedHere = useMemo(() => (chat ? [
     ...allFailed.filter((f) => f.convId === store.convId),
-    ...kept.filter((f) => f.convId === store.convId),
+    ...kept.filter((f) => !f.creation && f.convId === store.convId),
     ...allHeld.filter((h) => h.convId === store.convId).map((h): FailedSend & { sending: true } => ({ id: h.id, convId: h.convId, at: h.at, text: h.text, ...(h.images ? { images: h.images } : {}), ...(h.replyTo ? { replyTo: h.replyTo } : {}), reason: h.waitingFor, restored: false, sending: true })),
   ] : []), [chat, allFailed, allHeld, kept, store.convId]);
   // His plain queued bubbles at the bottom, as the chat shows them (sent, in order).

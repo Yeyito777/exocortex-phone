@@ -66,6 +66,13 @@ try {
             replyTo: { id: "original", author: "agent", excerpt: "Which one?", at: 1 } }));
           storage.set("chat/heldSends/second", JSON.stringify({ ...row, id: "second", text: "in flight", order: 2,
             attachments: [], attempt: { id: "wire", startedAt: 10 } }));
+          // An unrelated c1 exists. Only New chat can show these until
+          // live history proves the creation was ours.
+          const creation = { draftId: "draft:root", firstId: "creating" };
+          storage.set("chat/heldSends/creating", JSON.stringify({ ...row, creation, id: "creating", text: "new chat idea",
+            attachments: [], attempt: { startedAt: 20 } }));
+          storage.set("chat/heldSends/follow", JSON.stringify({ ...row, creation, id: "follow", text: "next idea",
+            attachments: [{ ...photo, kind: "image", id: "pic", name: "test.png" }] }));
         }
         const key = "chat/failedImages/camera";
         storage.set(key, JSON.stringify({ ...failed, images: [photo] }));
@@ -399,6 +406,31 @@ try {
   }), 0);
   assert.deepEqual(errors, []);
   console.log("Held copies returned or discarded independently without sending or replacing a draft.");
+
+  await page.evaluate(() => ((window as any).__exoApp as App).openConversation(null));
+  const initial = page.locator(".failed-send", { hasText: "new chat idea" });
+  const follow = page.locator(".failed-send", { hasText: "next idea" });
+  await initial.waitFor();
+  assert.equal(await page.locator(".failed-send").count(), 2);
+  assert.ok(await page.locator(".new-chat-model").isVisible());
+  await initial.getByText("Return to draft", { exact: true }).tap();
+  await page.getByText("This message may have arrived.", { exact: true }).waitFor();
+  await page.locator(".action-item.cancel").tap();
+  await closed();
+  await follow.getByText("Return to draft", { exact: true }).tap();
+  await follow.waitFor({ state: "detached" });
+  assert.equal(await editor.inputValue(), "next idea");
+  assert.equal(await page.locator(".att-remove").count(), 1);
+  await initial.getByText("Discard", { exact: true }).tap();
+  await page.locator(".action-item.destructive", { hasText: "Discard" }).tap();
+  await closed();
+  await initial.waitFor({ state: "detached" });
+  assert.ok(await page.locator(".new-chat-model").isVisible());
+  assert.equal(await editor.inputValue(), "next idea");
+  assert.equal(await page.evaluate(() => (((window as any).__exoApp as App).bridge as FakeBridge).calls.filter(c =>
+    c.method === "channel.write" && JSON.parse((c.params as any).data).type === "new_conversation").length), 0);
+  assert.deepEqual(errors, []);
+  console.log("Interrupted creations only appeared on New chat and never resent on recovery.");
 
   await page.goto("https://offline.test/?bridge=fake&safe=47,34");
   await editor.waitFor();

@@ -2,9 +2,10 @@
  * A waiting chat send belongs to this live page only. A subsequent page
  * can show the protected original or resolve its receipt, never drain it.
  */
-import { computed, signal } from "@preact/signals";
+import { computed, effect, signal } from "@preact/signals";
 import type { SSHState } from "../bridge/types";
-import type { Event, MessageQuote } from "../daemon/types";
+import type { DisplayEntry, Event, MessageQuote } from "../daemon/types";
+import { uuid } from "../util/id";
 import type { App, ChatSubmission, FailedSend } from "./app";
 import { toImageAttachments, type ComposerAttachment } from "./attachments";
 import { storageId, type DraftLoadState } from "./drafts";
@@ -18,6 +19,8 @@ export type HeldAttempt = { id: string; startedAt?: undefined } | {
   queueIfBusy?: string;
 };
 
+type FirstUser = Extract<DisplayEntry, { type: "user" }>;
+
 interface StoredSend {
   v: 1;
   scope: string;
@@ -26,6 +29,7 @@ interface StoredSend {
   at: number;
   order: number;
   text: string;
+  creation?: ChatSubmission["creation"];
   original?: string;
   attachments: readonly ComposerAttachment[];
   replyTo?: MessageQuote;
@@ -62,6 +66,7 @@ export class ChatRecovery {
   private readonly skip = new Set<string>();
   private loading?: Promise<void>;
   private readonly early = new Set<string>();
+  private readonly initial = new Map<string, { scope: string; convId: string; first: FirstUser }>();
   private order = 0;
 
   constructor(private readonly app: App) {}
@@ -75,6 +80,68 @@ export class ChatRecovery {
     const scope = this.scope();
     return this.saved.value.filter(row => row.scope === scope);
   });
+
+  /** Keep the provisional composer out of the regular draft namespace.
+   * The reserved id might never become a conversation, or might already
+   * belong to someone else's creation. Never put this draft on that chat. */
+  watchCreation(first: ChatSubmission) {
+    const { scope, convId, creation } = first;
+    const { drafts, attachments, persist } = this.app;
+    let id = uuid().toLowerCase();
+    const release = persist.deferDrafts([`drafts/${storageId(convId)}`, attachments.storageKey(convId)]);
+    let current: StoredSend | undefined;
+    const stop = effect(() => {
+      const text = drafts.signalFor(convId).value;
+      const files = attachments.signalFor(convId).value;
+      if (!current && !text && !files.length) return;
+      current = text || files.length ? {
+        v: 1, scope, id, convId, creation, at: current?.at ?? Date.now(),
+        order: current?.order ?? this.nextOrder(), text, attachments: files,
+      } : undefined;
+      const key = keyFor(id);
+      if (this.loadState.peek() !== "ok") this.skip.add(key);
+      const snapshot = current;
+      persist.schedule(key, 500, () => snapshot);
+    });
+    return {
+      // The immediate protected submit replaces this draft in the very
+      // same file. Later typing can be flushed independently, even on exit.
+      take: () => {
+        const previous = id;
+        id = uuid().toLowerCase();
+        current = undefined;
+        return previous;
+      },
+      stop, release,
+      keep: () => {
+        if (current) {
+          this.copies.set(id, current);
+          this.keep(id);
+        }
+      },
+      remove: () => { if (current) void persist.remove(keyFor(id)); },
+    };
+  }
+
+  /** A sidebar row proves only the id. Check the first prompt from the
+   * wire including its timestamp and every full photo before moving any
+   * unsent follow-ups to the newly established conversation. */
+  private settleCreation(scope: string, convId: string, first: FirstUser): void {
+    const head = this.saved.peek().find(row => row.scope === scope && row.convId === convId && row.creation?.firstId === row.id);
+    if (!head || head.attempt?.startedAt === undefined || head.attempt.startedAt !== first.metadata?.startedAt || head.text !== first.text
+      || first.metadata?.directSendId || first.metadata?.queueEntryId || first.metadata?.automation
+      || (head.images?.length ?? 0) !== (first.images?.length ?? 0)
+      || head.images?.some((photo, i) => !photo.base64 || photo.base64 !== first.images?.[i]?.base64
+        || photo.mediaType !== first.images[i]?.mediaType)) return;
+    this.saved.value = this.saved.peek().map(row => {
+      if (row === head || row.scope !== scope || row.convId !== convId || row.creation?.firstId !== head.id) return row;
+      const record = { ...this.copies.get(row.id)!, creation: undefined };
+      this.copies.set(row.id, record);
+      void this.app.persist.setJSON(keyFor(row.id), record);
+      return bubble(record);
+    });
+    this.retire(head.id, true);
+  }
 
   /** A full device can still delete files. Keep the saved composer until
    * its replacement has been written, restored or archived as a refusal. */
@@ -102,7 +169,7 @@ export class ChatRecovery {
     const { scope, id, convId, at, text, replyTo, origin } = send;
     const attachments = origin.restoreAttachments ?? [];
     const original = origin.restoreText !== text ? origin.restoreText : undefined;
-    const record: StoredSend = { v: 1, id, scope, convId, at, order: send.order, text, original, attachments, replyTo, attempt };
+    const record: StoredSend = { v: 1, id, scope, convId, at, creation: send.creation, order: send.order, text, original, attachments, replyTo, attempt };
     const key = keyFor(id);
     this.copies.set(id, record);
     if (this.loadState.peek() !== "ok") this.skip.add(key);
@@ -210,6 +277,8 @@ export class ChatRecovery {
       });
       if (kept.length) this.saved.value = [...this.saved.peek(), ...kept].sort((a, b) => a.at - b.at || a.order - b.order);
     } catch { failed = true; }
+    for (const { scope, convId, first } of this.initial.values()) this.settleCreation(scope, convId, first);
+    this.initial.clear();
     if (!failed) { this.skip.clear(); this.early.clear(); }
     this.loadState.value = failed ? "failed" : "ok";
   }
@@ -219,6 +288,16 @@ export class ChatRecovery {
     const scope = this.scope();
     if (!scope) return;
     const waiting = this.loadState.peek() !== "ok";
+    if (event.type === "conversation_loaded" || event.type === "conversation_history_loaded" || event.type === "history_updated") {
+      const first = (event.historyStartUserIndex ?? event.historyStartIndex) === 0 && event.entries.find(e => e.type === "user");
+      if (first) {
+        if (this.loadState.peek() === "loading") {
+          this.initial.set(scope + event.convId, { scope, convId: event.convId, first });
+          if (this.initial.size > 8) this.initial.delete(this.initial.keys().next().value!);
+        }
+        this.settleCreation(scope, event.convId, first);
+      }
+    }
     const pending = new Map<string, KeptSend>();
     for (const row of this.rows.peek()) {
       for (const key of proofs(row)) pending.set(key, row);
@@ -257,8 +336,9 @@ export class ChatRecovery {
 
   async returnToDraft(row: KeptSend): Promise<void> {
     const { drafts, attachments, chatReplies, composer, ui, voice, persist } = this.app;
-    const { convId, replyTo, attachments: files } = row;
-    if (!this.rows.peek().includes(row) || ui.openConvId.peek() !== convId) return;
+    const { replyTo, attachments: files } = row;
+    const convId = row.creation?.draftId ?? row.convId;
+    if (!this.rows.peek().includes(row) || this.app.currentDraftId() !== convId) return;
     if (!this.app.canSaveDraft(convId)) throw Error("Saved drafts are unavailable.");
     if (drafts.get(convId) || drafts.restoredFrom(convId) || attachments.get(convId).length
       || attachments.importingFor(convId).peek() || chatReplies.peek().has(convId)

@@ -52,6 +52,141 @@ async function phone(saved?: ReadonlyMap<string, string>, fingerprint = "SHA256:
 
 const transmissions = (d: FakeDaemon) => d.received.filter(c => c.type === "send_message" || c.type === "queue_message");
 
+async function interruptedCreation(handed: boolean) {
+  const first = await phone();
+  const { app, bridge, daemon } = first;
+  app.openConversation(null, { folderId: "work" });
+  const root = app.currentDraftId();
+  app.drafts.set(root, "start");
+  app.attachments.set(root, [image]);
+  await app.flush();
+  const gate = Promise.withResolvers<void>();
+  if (!handed) {
+    let blocked = false;
+    bridge.handlers["channel.write"] = async ({ data }) => {
+      if (!blocked && JSON.parse(data).type === "ping") { blocked = true; await gate.promise; }
+    };
+    void app.client.probe().catch(() => {});
+    await until(() => blocked);
+  }
+  const opening = app.submit("start");
+  const id = app.currentDraftId();
+  expect(id).not.toBe(root);
+  if (handed) await until(() => daemon.types().includes("new_conversation"));
+  app.drafts.set(id, "follow");
+  app.attachments.set(id, [file]);
+  const follow = app.submit("follow");
+  app.drafts.set(id, "still typing");
+  app.attachments.set(id, [{ ...image, id: "latest", base64: "BAUG" }]);
+  app.openConversation(null, { folderId: "work" });
+  app.drafts.set(root, "different draft");
+  const saved = await first.close();
+  gate.resolve();
+  await Promise.all([opening, follow]);
+  expect(daemon.types().includes("new_conversation")).toBe(handed);
+  expect(transmissions(daemon)).toEqual([]);
+  return { saved, id, root };
+}
+
+for (const handed of [false, true]) {
+  test(`interrupted new Chat ${handed ? "after" : "before"} handoff preserves every message and the provisional draft`, async () => {
+    const { saved, id, root } = await interruptedCreation(handed);
+    expect(saved.has("drafts/" + id)).toBe(false);
+    expect(saved.has("attachments/" + id)).toBe(false);
+    const other = await phone(saved, "SHA256:different");
+    expect(other.app.chatRecovery.rows.peek()).toEqual([]);
+    const { app, daemon } = await phone(await other.close());
+    const rows = app.chatRecovery.rows.peek();
+    expect(rows.map(row => row.original ?? row.text)).toEqual(["start", "follow", "still typing"]);
+    expect(rows.map(row => row.creation?.draftId)).toEqual([root, root, root]);
+    expect(rows.map(row => row.attachments[0]?.id)).toEqual(["photo", "doc", "latest"]);
+    expect(rows.map(row => !!row.unconfirmed)).toEqual([true, false, false]);
+    app.openConversation(null);
+    await app.chatRecovery.returnToDraft(rows[1]!);
+    expect(app.drafts.get(app.currentDraftId())).toBe("");
+    app.openConversation(null, { folderId: "work" });
+    await expect(app.chatRecovery.returnToDraft(rows[1]!)).rejects.toThrow("Finish or clear");
+    expect(app.drafts.get(root)).toBe("different draft");
+    app.drafts.clear(root);
+    await app.chatRecovery.returnToDraft(rows[1]!);
+    expect(app.drafts.get(root)).toBe("follow");
+    expect(app.attachments.get(root)).toEqual([file]);
+    expect(app.chatRecovery.rows.peek().map(row => row.text)).toEqual(["start", "still typing"]);
+    expect(daemon.types()).not.toContain("new_conversation");
+    expect(transmissions(daemon)).toEqual([]);
+  });
+}
+
+test("a claimed provisional id alone, a different prompt or incomplete image cannot adopt a new Chat", async () => {
+  const { saved, id } = await interruptedCreation(true);
+  const { app, daemon, close } = await phone(saved);
+  const kept = () => app.chatRecovery.rows.peek();
+  const startedAt = kept()[0]!.at;
+  app.handleEvent({ type: "conversation_updated", summary: summary(id, { ownerChat: true }) });
+  const history = (text: string, base64: string, at = startedAt, offset = 0) => app.handleEvent({
+    type: "history_updated", convId: id, historyStartUserIndex: offset, historyStartIndex: offset, contextTokens: 1, toolOutputsIncluded: false,
+    entries: [{ type: "user", text, images: [{ ...image, base64 }], metadata: { startedAt: at, endedAt: at, tokens: 0, model: "m" } }],
+  });
+  history("independent", image.base64);
+  history("start", "BAUG");
+  history("start", "");
+  history("start", image.base64, startedAt + 1);
+  history("start", image.base64, startedAt, 1);
+  expect(kept()).toHaveLength(3);
+  expect(kept().every(row => row.creation)).toBe(true);
+  expect(app.drafts.get(id)).toBe("");
+  expect(app.attachments.get(id)).toEqual([]);
+  history("start", image.base64);
+  expect(kept().map(row => row.original ?? row.text)).toEqual(["follow", "still typing"]);
+  expect(kept().every(row => row.convId === id && !row.creation)).toBe(true);
+  expect(transmissions(daemon)).toEqual([]);
+  const cold = await phone(await close());
+  expect(cold.app.chatRecovery.rows.peek().map(row => row.convId)).toEqual([id, id]);
+  expect(cold.app.chatRecovery.rows.peek().every(row => !row.creation)).toBe(true);
+});
+
+for (const refusal of [true, false]) {
+  test(`a delayed creation save ${refusal ? "refuses before handoff" : "delivers each accepted prompt once"}`, async () => {
+    const { app, daemon, bridge, close } = await phone();
+    app.openConversation(null);
+    const root = app.currentDraftId();
+    app.drafts.set(root, "start");
+    app.attachments.set(root, [image]);
+    await app.flush();
+    let saving = false;
+    const gate = Promise.withResolvers<void>();
+    bridge.handlers["storage.set"] = async ({ key, value }) => {
+      if (key.startsWith("chat/heldSends/") && JSON.parse(value).text === "start" && !saving) {
+        saving = true;
+        await gate.promise;
+        if (refusal) throw Error("locked");
+      }
+    };
+    daemon.on("new_conversation", (cmd, d) => {
+      if (cmd.type === "new_conversation") d.reply(cmd, { type: "conversation_created", convId: cmd.convId!,
+        provider: "anthropic", model: "m", effort: "low", fastMode: false });
+    });
+    daemon.on("queue_message", (cmd, d) => d.reply(cmd, { type: "ack" }));
+    const first = app.submit("start");
+    const id = app.currentDraftId();
+    await until(() => saving);
+    const next = app.submit("second");
+    app.drafts.set(id, "typing");
+    await app.client.probe();
+    expect(daemon.types()).not.toContain("new_conversation");
+    gate.resolve();
+    expect(await Promise.all([first, next])).toEqual([!refusal, !refusal]);
+    expect(transmissions(daemon).map(c => c.text)).toEqual(refusal ? [] : ["second"]);
+    expect(daemon.types().filter(t => t === "new_conversation")).toHaveLength(refusal ? 0 : 1);
+    await app.flush();
+    const cold = await phone(await close());
+    expect(cold.app.chatRecovery.rows.peek()).toEqual([]);
+    expect(cold.app.drafts.get(refusal ? root : id)).toBe(refusal ? "start\nsecond\ntyping" : "typing");
+    if (refusal) expect(cold.app.attachments.get(root)).toEqual([image]);
+    expect(transmissions(cold.daemon)).toEqual([]);
+  });
+}
+
 const protectedEntries = {
   "drafts/c1": { text: "saved", updatedAt: 1 },
   "draftcfg/draft.first": { schemaVersion: 2, model: "m", effort: "medium" },

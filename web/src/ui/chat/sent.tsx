@@ -212,7 +212,7 @@ export function FailedSendRow({ failed, sending = false }: { failed: FailedSend;
   const app = useApp();
   const agent = useAgentName(failed.convId);
   const kept = !sending && app.chatRecovery.rows.value.find(f => f.id === failed.id && f.convId === failed.convId);
-  const busy = !!kept && app.composer.submitting.value.has(failed.convId);
+  const busy = !!kept && app.composer.submitting.value.has(kept.creation?.draftId ?? failed.convId);
   const restore = () => {
     if (!kept) return;
     const run = async () => {
