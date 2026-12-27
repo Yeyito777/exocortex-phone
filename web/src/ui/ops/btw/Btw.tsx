@@ -47,7 +47,8 @@ function TurnView({ turn, convId, sessionId, last }: { turn: BtwTurn; convId: st
 function BtwView({ convId, close }: { convId: string; close(): void }) {
   const app = useApp();
   const panel = app.ops.btw.panel(convId).value;
-  const [text, setText] = useState("");
+  const draft = app.ops.btw.draft(convId);
+  const text = draft.value;
   const [error, setError] = useState<string | null>(null);
   const scroller = useRef<HTMLDivElement>(null);
   const stick = useRef(true);
@@ -62,12 +63,12 @@ function BtwView({ convId, close }: { convId: string; close(): void }) {
 
   const ask = () => {
     const q = text.trim();
-    if (!q) return;
+    if (!q || busy || !connected) return;
     const err = app.ops.btw.ask(convId, q);
     if (err) { setError(err); return; }
     app.haptic("light");
     stick.current = true;
-    setText("");
+    draft.value = "";
     setError(null);
   };
   const end = () => confirmAction({
@@ -91,12 +92,18 @@ function BtwView({ convId, close }: { convId: string; close(): void }) {
       </div>
       {(error || busy) && <div class={`meta btw-guard${error && error !== BTW_BUSY ? " error-text" : ""}`}>{error ?? BTW_BUSY}</div>}
       <form class="btw-input" onSubmit={(e) => { e.preventDefault(); ask(); }}>
-        <input
+        <textarea
           class="ops-input"
+          rows={Math.min(3, text.split("\n", 3).length)}
           placeholder={panel ? "Follow up…" : "Ask aside…"}
           value={text}
-          enterKeyHint="send"
-          onInput={(e) => { setText((e.target as HTMLInputElement).value); if (error) setError(null); }}
+          enterkeyhint="send"
+          onInput={(e) => { draft.value = e.currentTarget.value; if (error) setError(null); }}
+          onKeyDown={(e) => {
+            if (e.key !== "Enter" || e.shiftKey || e.isComposing || e.keyCode === 229) return;
+            e.preventDefault();
+            ask();
+          }}
           aria-label="Ask aside"
         />
         <button type="submit" class="btw-send" disabled={!text.trim() || busy || !connected} aria-label="Ask"><IconArrowUp /></button>

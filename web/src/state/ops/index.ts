@@ -67,6 +67,9 @@ export class Ops {
     this.btw = new BtwStore({
       send: (cmd) => app.client.send(cmd),
       uuid: () => uuid().toLowerCase(),
+      refused: (convId, message) => {
+        if (app.ui.openConvId.peek() === convId) app.ui.toast(message, "warning");
+      },
       model: (convId) => {
         const s = app.sidebar.conversations.peek().get(convId);
         return { provider: s?.provider ?? "anthropic", model: s?.model ?? "" };

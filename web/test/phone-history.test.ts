@@ -126,6 +126,124 @@ for (const stale of ["absent", "previous"] as const) {
   });
 }
 
+test("aside mutations keep their guard and request across reconnect, and recover a refusal exactly once", async () => {
+  const { app, bridge, daemon } = await setup();
+  app.start();
+  await until(() => app.client.status.peek() === "ready");
+  app.openConversation("a");
+  const btw = app.ops.btw;
+  expect(btw.ask("a", "why?\nsecond line")).toBeNull();
+  await app.client.probe();
+  const starts = () => daemon.received.filter(c => c.type === "btw_query");
+  const start = starts()[0]!;
+  expect(start).toMatchObject({ convId: "a", query: "why?\nsecond line", requireAbsent: true });
+  expect(start.reqId).toStartWith("btw-");
+  bridge.dropSSH();
+  await until(() => app.client.status.peek() !== "ready");
+  bridge.setSSH({ state: "connected" });
+  await until(() => daemon.opens === 2 && app.client.status.peek() === "ready");
+  await app.client.probe();
+  expect(starts()).toEqual([start, start]);
+
+  const refusal = { type: "btw_mutation_settled", mutation: "start", sessionId: start.sessionId, convId: "a", reqId: start.reqId, refusal: "Another aside is open." } as const;
+  const peer = { sessionId: "peer", query: "first", provider: "anthropic", model: "m", startedAt: 1, endedAt: 2, phase: "complete", text: "done", status: "Complete" } as const;
+  daemon.push({ ...refusal, reqId: "wrong" }, { ...refusal, convId: "b" }, { ...refusal, sessionId: "wrong" });
+  await app.client.probe();
+  expect(btw.replay.size).toBe(1);
+  expect(btw.draft("a").peek()).toBe("");
+  btw.draft("a").value = "newer";
+  daemon.push(refusal);
+  await app.client.probe();
+  expect(btw.replay.size).toBe(0);
+  daemon.push({ type: "btw_snapshot", convId: "a", btw: peer }, { type: "error", convId: "a", reqId: start.reqId, message: refusal.refusal }, refusal);
+  await app.client.probe();
+  expect(btw.draft("a").peek()).toBe("why?\nsecond line\nnewer");
+  expect(btw.draft("b").peek()).toBe("");
+  expect(app.drafts.get("a")).toBe("");
+  expect(app.ui.toasts.peek().filter(t => t.text === refusal.refusal)).toHaveLength(1);
+  expect(btw.peek("a")?.sessionId).toBe("peer");
+  const retry: string[] = [];
+  btw.replayUnresolved(cmd => retry.push(cmd.type));
+  expect(retry).toEqual([]);
+});
+
+test("a refused follow-up rolls back only its optimistic question, including a direct error", async () => {
+  const { app, daemon } = await setup();
+  app.start();
+  await until(() => app.client.status.peek() === "ready");
+  const btw = app.ops.btw;
+  const base = { convId: "a", sessionId: "s" };
+  app.handleEvent({ type: "btw_started", ...base, query: "first", provider: "anthropic", model: "m", startedAt: 1 });
+  app.handleEvent({ type: "btw_finished", ...base, endedAt: 2 });
+  expect(btw.ask("a", "second")).toBeNull();
+  await app.client.probe();
+  const next = daemon.received.find(c => c.type === "btw_followup")!;
+  expect(next.reqId).toStartWith("btw-");
+  daemon.push({ type: "error", convId: "b", reqId: next.reqId, message: "unrelated" },
+    { type: "error", convId: "a", message: "retriable" },
+    { type: "btw_mutation_settled", ...base, mutation: "followup", turnId: "peer", reqId: next.reqId, refusal: "other" });
+  await app.client.probe();
+  expect(btw.replay.size).toBe(1);
+  expect(btw.draft("a").peek()).toBe("");
+  daemon.reply(next, { type: "error", convId: "a", message: "Unavailable." });
+  await app.client.probe();
+  expect(btw.peek("a")?.turns.map(t => t.query)).toEqual(["first"]);
+  expect(btw.peek("a")?.phase).toBe("complete");
+  expect(btw.replay.size).toBe(0);
+  expect(btw.draft("a").peek()).toBe("second");
+});
+
+test("a peer snapshot cannot let another action consume a pending aside's refusal", async () => {
+  const { app, daemon } = await setup();
+  app.start();
+  await until(() => app.client.status.peek() === "ready");
+  const btw = app.ops.btw;
+  const snap = { type: "btw_snapshot", convId: "a", btw: { sessionId: "s", query: "first", provider: "anthropic", model: "m", startedAt: 1, endedAt: 2, phase: "complete", status: "Complete", text: "done" } } as const;
+  app.handleEvent(snap);
+  expect(btw.ask("a", "second")).toBeNull();
+  await app.client.probe();
+  const cmd = daemon.received.find(c => c.type === "btw_followup")!;
+  app.handleEvent(snap);
+  expect(btw.ask("a", "third")).toContain("Wait for");
+  expect(btw.close("a")).toBe(false);
+  daemon.reply(cmd, { type: "btw_mutation_settled", convId: "a", sessionId: "s", mutation: "followup", turnId: cmd.turnId, refusal: "Changed." });
+  await app.client.probe();
+  expect(btw.draft("a").peek()).toBe("second");
+  expect(btw.close("a")).toBe(true);
+});
+
+test("end aside is bound to the reviewed turn and late refusals cannot settle a newer attempt", async () => {
+  const { app, daemon } = await setup();
+  app.start();
+  await until(() => app.client.status.peek() === "ready");
+  app.openConversation("a");
+  const btw = app.ops.btw;
+  const base = { convId: "a", sessionId: "s" };
+  const begin = () => app.handleEvent({ type: "btw_started", ...base, query: "first", provider: "anthropic", model: "m", startedAt: 1 });
+  begin();
+  expect(btw.close("a")).toBe(true);
+  await app.client.probe();
+  const closes = () => daemon.received.filter(c => c.type === "btw_close");
+  const first = closes()[0]!;
+  expect(first).toMatchObject({ ...base, expectedTurnId: "s" });
+  expect(first.reqId).toStartWith("btw-");
+  const refused = { type: "btw_mutation_settled", ...base, mutation: "close", reqId: first.reqId, refusal: "Changed." } as const;
+  app.handleEvent(refused);
+  begin();
+  app.handleEvent({ type: "btw_followup_started", ...base, turnId: "two", query: "second", startedAt: 3 });
+  expect(btw.close("a")).toBe(true);
+  await app.client.probe();
+  const second = closes()[1]!;
+  expect(second).toMatchObject({ ...base, expectedTurnId: "two" });
+  expect(second.reqId).not.toBe(first.reqId);
+  app.handleEvent(refused);
+  expect(btw.replay.values()).toEqual([second]);
+  app.handleEvent({ type: "btw_mutation_settled", ...base, mutation: "close" }); // older daemon
+  expect(btw.replay.size).toBe(0);
+  expect(btw.draft("a").peek()).toBe("");
+  expect(app.ui.toasts.peek().filter(t => t.text === refused.refusal)).toHaveLength(1);
+});
+
 test("only the matching live preview paints, never entering history or storage", async () => {
   const { app, daemon, loads } = await setup();
   app.start();

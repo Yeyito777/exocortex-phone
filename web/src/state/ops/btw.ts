@@ -133,6 +133,10 @@ export function turnHasAnswer(t: BtwTurn): boolean {
 
 type BtwMutation = Extract<Command, { type: "btw_query" | "btw_followup" | "btw_close" }>;
 
+function questionId(command: Exclude<BtwMutation, { type: "btw_close" }>): string {
+  return command.type === "btw_query" ? command.sessionId : command.turnId;
+}
+
 /** Tracks ambiguous BTW writes until the daemon confirms durable state (TUI BtwMutationReplay). */
 export class BtwMutationReplay {
   private readonly unresolved = new Map<string, BtwMutation>();
@@ -146,18 +150,28 @@ export class BtwMutationReplay {
 
   values(): BtwMutation[] { return [...this.unresolved.values()]; }
 
-  settle(event: Event): void {
+  pendingQuestion(convId: string) {
+    const pending = this.unresolved.get(convId);
+    return pending?.type === "btw_close" ? undefined : pending;
+  }
+
+  settle(event: Event): BtwMutation | undefined {
     const convId = (event as { convId?: unknown }).convId;
     if (typeof convId !== "string") return;
     const command = this.unresolved.get(convId);
     if (!command) return;
     const mutation = command.type === "btw_query" ? "start" : command.type === "btw_followup" ? "followup" : "close";
-    if (event.type === "btw_mutation_settled"
-      && event.mutation === mutation
-      && (!command.sessionId || event.sessionId === command.sessionId)
-      && (command.type !== "btw_followup" || event.turnId === command.turnId)) {
+    if (event.type === "error" || event.type === "btw_mutation_settled") {
+      // A daemon can report both a settlement and an error. A delayed
+      // receipt from a previous attempt must not consume the next one.
+      if (event.type === "error") {
+        if (!event.reqId || event.reqId !== command.reqId || event.reason === "daemon_shutting_down") return;
+      } else if (event.mutation !== mutation
+        || (event.reqId && event.reqId !== command.reqId)
+        || (command.sessionId && event.sessionId !== command.sessionId)
+        || (command.type === "btw_followup" && event.turnId !== command.turnId)) return;
       this.unresolved.delete(convId);
-      return;
+      return command;
     }
     const e = event as { sessionId?: string; turnId?: string };
     // Terminal/session events also acknowledge starts and closes; snapshots alone never do.
@@ -174,17 +188,32 @@ export class BtwMutationReplay {
 export interface BtwDeps {
   send(cmd: Command): boolean;
   uuid(): string;
+  refused(convId: string, message: string): void;
   model(convId: string): { provider: string; model: string };
 }
 
 /** Per-conversation BTW panels + mutation replay. */
 export class BtwStore {
   private readonly panels = new Map<string, Signal<BtwPanel | null>>();
+  private readonly drafts = new Map<string, Signal<string>>();
   readonly replay = new BtwMutationReplay();
   /** Bumps when any panel changes (cheap global subscription for chips). */
   readonly revision = signal(0);
 
   constructor(private readonly deps: BtwDeps) {}
+
+  /** Only for this page's Ask aside fields. Never enters saved chat drafts. */
+  draft(convId: string): Signal<string> {
+    let s = this.drafts.get(convId);
+    if (!s) this.drafts.set(convId, (s = signal("")));
+    return s;
+  }
+
+  get hasPrivateWork(): boolean {
+    if (this.replay.size) return true;
+    for (const draft of this.drafts.values()) if (draft.peek()) return true;
+    return false;
+  }
 
   panel(convId: string): Signal<BtwPanel | null> {
     let s = this.panels.get(convId);
@@ -203,12 +232,34 @@ export class BtwStore {
     this.revision.value += 1;
   }
 
+  private restore(command: BtwMutation, message: string): void {
+    const { convId } = command;
+    if (command.type !== "btw_close") {
+      const draft = this.draft(convId);
+      draft.value = command.query + (draft.peek() ? "\n" + draft.peek() : "");
+      // An error can also arrive on its own, without a fresh snapshot.
+      const panel = this.peek(convId);
+      if (panel?.phase === "starting" && panel.sessionId === command.sessionId && panel.turns.at(-1)?.id === questionId(command)) {
+        const turns = panel.turns.slice(0, -1);
+        const prior = turns.at(-1);
+        this.set(convId, prior ? { ...panel, turns, phase: prior.phase } : null);
+      }
+    }
+    this.deps.refused(convId, message);
+  }
+
   /** Route a daemon event; true when it is a BTW event. */
   apply(e: Event): boolean {
     if (e.type === "conversation_loaded") {
       // Snapshot only when the load carries the field (older daemons omit it).
       if ("btw" in e) this.set(e.convId, projectBtw(e.convId, e.btw));
       return false;
+    }
+    if (e.type === "error" || e.type === "btw_mutation_settled") {
+      const command = this.replay.settle(e);
+      const refusal = e.type === "error" ? e.message : e.refusal;
+      if (command && refusal) this.restore(command, refusal);
+      return !!command || e.type === "btw_mutation_settled";
     }
     if (!e.type.startsWith("btw_")) return false;
     const ev = e as BtwEvent;
@@ -225,7 +276,8 @@ export class BtwStore {
     const q = query.trim();
     if (!q) return "Usage: /btw <query>";
     const panel = this.peek(convId);
-    if (btwBusy(panel)) return BTW_BUSY;
+    // A snapshot may replace our optimistic panel before the receipt.
+    if (btwBusy(panel) || this.replay.pendingQuestion(convId)) return BTW_BUSY;
     if (panel) {
       const turnId = this.deps.uuid();
       if (!this.mutate({ type: "btw_followup", convId, sessionId: panel.sessionId, turnId, query: q, startedAt: now })) return BTW_OFFLINE;
@@ -234,7 +286,7 @@ export class BtwStore {
     }
     const sessionId = this.deps.uuid();
     const m = this.deps.model(convId);
-    if (!this.mutate({ type: "btw_query", sessionId, convId, query: q, startedAt: now })) return BTW_OFFLINE;
+    if (!this.mutate({ type: "btw_query", sessionId, convId, query: q, startedAt: now, requireAbsent: true })) return BTW_OFFLINE;
     this.set(convId, startingPanel(convId, sessionId, q, now, m.provider, m.model));
     return null;
   }
@@ -245,16 +297,19 @@ export class BtwStore {
     // Another client can start a new aside or add a follow-up under
     // confirmation. More output from the same question is still safe.
     if (!panel || panel.sessionId !== reviewed?.sessionId || panel.turns.at(-1)?.id !== reviewed.turns.at(-1)?.id) return false;
+    const pending = this.replay.pendingQuestion(convId);
+    if (pending && (pending.sessionId !== panel.sessionId || questionId(pending) !== panel.turns.at(-1)?.id)) return false;
     this.set(convId, null);
-    this.mutate({ type: "btw_close", convId, sessionId: panel.sessionId });
+    this.mutate({ type: "btw_close", convId, sessionId: panel.sessionId, expectedTurnId: panel.turns.at(-1)?.id });
     return true;
   }
 
   private mutate(cmd: BtwMutation): boolean {
     // With no channel a question was definitely never handed off. Keep
     // the text where it was typed instead of sending on a later reconnect.
-    if (!this.deps.send(cmd) && cmd.type !== "btw_close") return false;
-    this.replay.record(cmd);
+    const request = { ...cmd, reqId: `btw-${this.deps.uuid()}` };
+    if (!this.deps.send(request) && cmd.type !== "btw_close") return false;
+    this.replay.record(request);
     return true;
   }
 

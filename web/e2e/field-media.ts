@@ -174,6 +174,43 @@ try {
   await endAside.waitFor({ state: "detached" });
   console.log("End aside requires the reviewed session and latest question.");
 
+  // Recover an unaccepted follow-up even after typing the next question
+  // and dismissing the sheet. Never send either on its own.
+  await beginAside("review");
+  const chip = page.getByLabel("Aside: answered. Open.");
+  await chip.tap();
+  const ask = page.getByRole("textbox", { name: "Ask aside", exact: true });
+  await ask.fill("first");
+  await ask.press("Enter");
+  await page.locator(".btw-query", { hasText: "first" }).waitFor();
+  await ask.fill("newer");
+  await page.locator(".overlay-backdrop").tap({ position: { x: 20, y: 20 } });
+  await ask.waitFor({ state: "detached" });
+  await page.evaluate(() => {
+    const app = (window as any).__exoApp as App;
+    const cmd = app.ops.btw.replay.values().find(c => c.type === "btw_followup");
+    if (!cmd) throw new Error("Expected a pending follow-up");
+    const { sessionId, turnId, convId, reqId } = cmd;
+    app.handleEvent({ type: "btw_mutation_settled", mutation: "followup", sessionId, turnId, convId, reqId, refusal: "Changed." });
+    app.handleEvent({ type: "btw_snapshot", convId, btw: { sessionId, query: "Existing", provider: "anthropic", model: "m", startedAt: 1, endedAt: 2, phase: "complete", status: "Complete", text: "answer" } });
+    app.handleEvent({ type: "error", convId, reqId, message: "Changed." });
+  });
+  await chip.tap();
+  assert.equal(await ask.inputValue(), "first\nnewer");
+  await ask.press("End");
+  await ask.press("!");
+  assert.equal(await ask.inputValue(), "first\nnewer!");
+  await ask.fill("");
+  await endAside.tap();
+  await endConfirm.tap();
+  await endAside.waitFor({ state: "detached" });
+  assert.equal(await page.evaluate(() => {
+    const bridge = (window as any).__exoApp.bridge as FakeBridge;
+    return bridge.calls.filter(c => c.method === "channel.write").map(c => JSON.parse((c.params as { data: string }).data))
+      .filter(c => c.type === "btw_followup" || c.type === "btw_query").length;
+  }), 1);
+  console.log("A refused aside returns next to newer typing without resending it.");
+
   // A static action sheet can outlive both the foreground tool and the
   // entire turn. It must not operate on their replacements.
   const replace = (turn: string, tool: string) => page.evaluate(({ turn, tool }) => {

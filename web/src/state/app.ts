@@ -649,7 +649,7 @@ export class App {
 
   private safeToReload(): boolean {
     if (this.ui.touching.value || this.ui.paging.value || this.ui.sheetOpen.value) return false;
-    return !this.reloadBlocker();
+    return !this.ops.btw.hasPrivateWork && !this.reloadBlocker();
   }
 
   isIdle(): boolean {

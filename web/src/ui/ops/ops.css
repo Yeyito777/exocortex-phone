@@ -308,7 +308,7 @@ html.text-large .acct-note { grid-column: 2 / 4; }
 .btw-error { padding: 6px 0; font-size: calc(12.5px * var(--text-scale)); }
 .btw-guard { padding: 6px 16px 0; }
 .btw-input { display: flex; gap: 8px; padding: 8px 12px 4px; border-top: var(--hair) solid color-mix(in srgb, var(--border) 45%, transparent); }
-.btw-input .ops-input { flex: 1; min-width: 0; border-radius: 22px; padding: 10px 16px; }
+.btw-input .ops-input { flex: 1; min-width: 0; resize: none; border-radius: 22px; padding: 10px 16px; }
 .btw-send { width: calc(44px * var(--icon-scale)); height: calc(44px * var(--icon-scale)); border-radius: 50%; display: inline-flex; align-items: center; justify-content: center; background: var(--accent); color: var(--on-accent); flex: none; }
 .btw-send svg { width: calc(20px * var(--icon-scale)); height: calc(20px * var(--icon-scale)); }
 .btw-send:disabled { opacity: 0.3; }

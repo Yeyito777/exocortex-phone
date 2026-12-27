@@ -100,6 +100,29 @@ for (const ack of ["before", "after"] as const) {
   });
 }
 
+test("an unattended update waits for an aside's receipt and for any private draft", async () => {
+  const { bridge, daemon } = await boot();
+  const applied = () => bridge.calls.some(c => c.method === "updates.apply");
+  const btw = app.ops.btw;
+  const query = "private aside";
+  expect(btw.ask("c1", query)).toBeNull();
+  await app.client.probe();
+  app.updates.staged.value = { version: "v2", applyImmediately: true };
+  await app.updates.apply(true);
+  expect(applied()).toBe(false);
+  const cmd = daemon.received.find(c => c.type === "btw_query")!;
+  daemon.reply(cmd, { type: "btw_mutation_settled", convId: "c1", mutation: "start", sessionId: cmd.sessionId, refusal: "Declined" });
+  await app.client.probe();
+  expect(btw.replay.size).toBe(0);
+  expect(btw.draft("c1").peek()).toBe(query);
+  await app.updates.apply(true);
+  expect(applied()).toBe(false);
+  expect([...bridge.storage.values()].some(value => value.includes(query))).toBe(false);
+  btw.draft("c1").value = "";
+  await app.updates.apply(true);
+  expect(applied()).toBe(true);
+});
+
 test("a second background flush cannot be overwritten by a slow first save", async () => {
   const { bridge } = await boot();
   const { release, writing } = holdFirstWrite(bridge);
