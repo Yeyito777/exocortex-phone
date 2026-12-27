@@ -50,6 +50,7 @@ export class ChatRecovery {
   readonly loadState = signal<DraftLoadState>("loading");
   private readonly saved = signal<readonly KeptSend[]>([]);
   private readonly copies = new Map<string, StoredSend>();
+  private readonly transfers = new Map<string, () => void>();
   private readonly skip = new Set<string>();
   private loading?: Promise<void>;
   private readonly early = new Set<string>();
@@ -66,6 +67,26 @@ export class ChatRecovery {
     const scope = this.scope();
     return this.saved.value.filter(row => row.scope === scope);
   });
+
+  /** A full device can still delete files. Keep the saved composer until
+   * its replacement has been written, restored or archived as a refusal. */
+  reserve(id: string, draft: string): void {
+    this.transfers.set(id, this.app.persist.deferDrafts([
+      `drafts/${storageId(draft)}`, this.app.attachments.storageKey(draft),
+    ]));
+  }
+
+  release(id: string): void {
+    this.transfers.get(id)?.();
+    this.transfers.delete(id);
+  }
+
+  /** A later flush can save the withheld copy before the failure index. */
+  releaseSaved(): void {
+    for (const id of this.transfers.keys()) {
+      if (this.copies.has(id) && !this.app.persist.isScheduled(keyFor(id))) this.release(id);
+    }
+  }
 
   /** One atomic file per bubble. Keep images once, among the original
    * attachments, even for a message with no caption. */
@@ -92,6 +113,7 @@ export class ChatRecovery {
   private remove(id: string): void {
     const key = keyFor(id);
     this.copies.delete(id);
+    this.release(id);
     if (this.loadState.peek() !== "ok") this.skip.add(key);
     void this.app.persist.remove(key);
   }

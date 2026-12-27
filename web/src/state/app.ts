@@ -631,6 +631,7 @@ export class App {
     const open = this.ui.openConvId.value;
     if (open) this.transcripts.saveSoon(open);
     await Promise.all([this.persist.flush(mode), this.sidebarRowsTimer ? this.saveSidebarRows() : null]);
+    this.chatRecovery.releaseSaved();
     this.retireArchivedHolds();
   }
 
@@ -1495,15 +1496,34 @@ export class App {
    * leave the outage out.
    */
   private async holdSend(convId: string, text: string, images: ImageAttachment[] | undefined, origin: SendOrigin, waitingFor: HeldSend["waitingFor"], reply?: MessageQuote): Promise<boolean> {
+    const id = uuid().toLowerCase();
+    const draft = origin.draftId ?? convId;
+    this.chatRecovery.reserve(id, draft);
     const scope = this.chatRecovery.scope() ?? await this.bridge.call("ssh.status").then(daemonScope, () => null);
     if (!scope) {
-      this.failSend(convId, origin.restoreText ?? text, "Not sent: waiting for a connection.", { send: origin, reply, err: null });
+      this.failSend(draft, origin.restoreText ?? text, "Not sent: waiting for a connection.", { send: origin, reply, err: null });
+      this.chatRecovery.release(id);
       return false;
     }
     this.clearFailedSends(convId);
-    const held: HeldSend = { id: uuid().toLowerCase(), scope, order: this.chatRecovery.nextOrder(), convId, at: Date.now(),
+    const held: HeldSend = { id, scope, order: this.chatRecovery.nextOrder(), convId, at: Date.now(),
       text, ...(images?.length ? { images } : {}), origin, waitingFor, ...(reply ? { replyTo: reply } : {}) };
-    void this.chatRecovery.protect(held);
+    if (!await this.chatRecovery.protect(held)) {
+      if (this.chatRecovery.scope() !== scope) this.chatRecovery.keep(held.id);
+      else if (this.drafts.get(draft) || this.attachments.get(draft).length || this.attachments.importingFor(draft).peek()
+        || this.chatReplies.peek().has(convId) || this.voice.phaseFor(draft) !== "idle") {
+        // This draft has a new owner. Archive the original separately and
+        // leave the old on-disk draft in place until the archive is safe.
+        this.recordFailedSend({ id: held.id, at: held.at, convId, text, images, replyTo: reply,
+          reason: "Protected storage is unavailable." }, origin, held.id);
+      } else {
+        this.failSend(draft, origin.restoreText ?? text, "Message not sent. Protected storage is unavailable.", { send: origin, reply, err: null });
+        if (reply) this.drafts.setReturnedReply(convId, { scope, quote: reply });
+        this.chatRecovery.retire(held.id);
+      }
+      return false;
+    }
+    this.chatRecovery.release(id);
     this.waitingSends.value = [...this.waitingSends.peek(), held];
     this.haptic("light");
     // Retried when the link, a sign-in or a conversation's model changes.
@@ -1570,7 +1590,7 @@ export class App {
   }
 
   /** Restore the original message only to an empty composer. Keep the bubble until the next send or a receipt. */
-  private recordFailedSend(f: Omit<FailedSend, "restored">, send: SendOrigin): void {
+  private recordFailedSend(f: Omit<FailedSend, "restored">, send: SendOrigin, withheldId?: string): void {
     if (send.fromHeld && this.chatRecovery.scope() !== send.fromHeld.scope) {
       this.chatRecovery.keep(send.fromHeld.id);
       return;
@@ -1578,7 +1598,7 @@ export class App {
     const draftId = send.draftId ?? f.convId;
     // A new reply or dictation owns the composer even before its first
     // character arrives. An old caption must not go to the new target.
-    const restored = !this.drafts.get(draftId) && !this.chatReplies.peek().has(f.convId)
+    const restored = !withheldId && !this.drafts.get(draftId) && !this.chatReplies.peek().has(f.convId)
       && this.voice.phaseFor(draftId) === "idle";
     if (restored) {
       this.drafts.recover(draftId, send.restoreText ?? f.text, f.unconfirmed ? f.id : undefined);
@@ -1589,7 +1609,8 @@ export class App {
       if (f.replyTo) this.restoreReply(f.convId, f.replyTo);
     }
     const { images, ...rest } = f;
-    const failed: FailedSend = { ...rest, restored, ...(send.fromHeld ? { heldId: send.fromHeld.id } : {}) };
+    const heldId = send.fromHeld?.id ?? withheldId;
+    const failed: FailedSend = { ...rest, restored, ...(heldId ? { heldId } : {}) };
     if (images?.length) {
       // Legacy send ids are clock-based, so give each photo record its own key.
       failed.photoId = uuid();

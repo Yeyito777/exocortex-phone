@@ -526,3 +526,150 @@ for (const replace of [true, false]) {
     expect(cold.app.chatReplies.peek().has("c1")).toBe(false);
   });
 }
+
+async function unsavedHold() {
+  const p = await phone();
+  p.app.daemon.authByProvider.value = { anthropic: false };
+  p.app.drafts.set("c1", "first");
+  p.app.attachments.set("c1", [image, file]);
+  p.app.chatReplies.value = new Map([["c1", quote]]);
+  await p.app.flush();
+  const { storage, handlers } = p.bridge;
+  const caption = storage.get("drafts/c1");
+  const attachments = storage.get("attachments/c1");
+  expect(caption).toBeDefined();
+  expect(attachments).toBeDefined();
+  const originals = () => {
+    expect(storage.get("drafts/c1")).toBe(caption);
+    expect(storage.get("attachments/c1")).toBe(attachments);
+  };
+  let resolve!: () => void, deny!: (e: Error) => void;
+  handlers["storage.set"] = ({ key }) => {
+    if (key.startsWith("chat/heldSends/")) return new Promise<void>((ok, no) => { resolve = ok; deny = no; });
+  };
+  const submission = p.app.submit("first");
+  await until(() => !!resolve);
+  return { ...p, submission, originals, release: () => resolve(), refuse: () => deny(Error("disk full")) };
+}
+
+test("a refused initial hold leaves the saved draft and photos intact even if deletes succeed", async () => {
+  const { app, bridge, daemon, close, submission, originals, refuse } = await unsavedHold();
+  bridge.handlers["storage.set"] = bridge.handlers["storage.setMany"] = () => { throw Error("disk full"); };
+  await app.flush("pagehide");
+  originals();
+  refuse();
+  expect(await submission).toBe(false);
+  app.daemon.authByProvider.value = { anthropic: true };
+  await app.client.probe();
+  expect(transmissions(daemon)).toEqual([]);
+  expect(app.heldSends.peek()).toEqual([]);
+  expect(app.drafts.get("c1")).toBe("first");
+  expect(app.chatReplies.peek().get("c1")).toEqual(quote);
+  expect(app.attachments.get("c1")).toEqual([image, file]);
+  const cold = await phone(await close());
+  expect(cold.app.drafts.get("c1")).toBe("first");
+  expect(cold.app.attachments.get("c1")).toEqual([image, file]);
+  expect(cold.app.chatRecovery.rows.peek()).toEqual([]);
+  expect(transmissions(cold.daemon)).toEqual([]);
+});
+
+for (const newer of ["typing", "photo", "quote"] as const) {
+  test(`a refused initial hold keeps newer ${newer} separate from the original caption, files and quote`, async () => {
+    const { app, bridge, daemon, close, submission, refuse } = await unsavedHold();
+    const body = newer === "typing" ? "next" : "";
+    const files = newer === "photo" ? [{ ...image, id: "new", base64: "BAUG" }] : [];
+    const reply = newer === "quote" ? { ...quote, id: "new" } : undefined;
+    app.drafts.set("c1", body);
+    app.attachments.set("c1", files);
+    if (reply) app.restoreReply("c1", reply);
+    refuse();
+    expect(await submission).toBe(false);
+    await app.flush();
+    expect(app.drafts.get("c1")).toBe(body);
+    expect(app.attachments.get("c1")).toEqual(files);
+    expect(app.chatReplies.peek().get("c1")).toEqual(reply);
+    expect(app.heldSends.peek()).toEqual([]);
+    expect(app.failedSends.peek()).toMatchObject([{ convId: "c1", replyTo: quote, images: [{ base64: "AQID" }], restored: false }]);
+    expect(app.failedSends.peek()[0]!.text).toContain("abc");
+    expect(transmissions(daemon)).toEqual([]);
+    expect([...bridge.storage.keys()].some(k => k.startsWith("chat/heldSends/"))).toBe(false);
+    const cold = await phone(await close());
+    expect(cold.app.drafts.get("c1")).toBe(body);
+    expect(cold.app.attachments.get("c1")).toEqual(files);
+    expect(cold.app.failedSends.peek()).toMatchObject([{ convId: "c1", replyTo: quote, images: [{ base64: "AQID" }] }]);
+    expect(cold.app.chatRecovery.rows.peek()).toEqual([]);
+    expect(transmissions(cold.daemon)).toEqual([]);
+  });
+}
+
+test("an initial hold delays only its own handoff and rechecks the live route after reconnect", async () => {
+  const { app, bridge, daemon, close, submission, originals, release } = await unsavedHold();
+  daemon.on("send_message", (cmd, d) => d.reply(cmd, { type: "ack" }));
+  daemon.on("queue_message", (cmd, d) => d.reply(cmd, { type: "ack" }));
+  app.daemon.authByProvider.value = { anthropic: true };
+  app.openConversation("c2");
+  app.setView("chat");
+  expect(await app.submit("other")).toBe(true);
+  expect(transmissions(daemon)).toMatchObject([{ convId: "c2", text: "other" }]);
+  app.sidebar.upsert(summary("c1", { ownerChat: true, streaming: true }));
+  originals();
+  delete bridge.handlers["storage.set"];
+  release();
+  expect(await submission).toBe(true);
+  await until(() => transmissions(daemon).length === 2);
+  await app.client.probe();
+  expect(transmissions(daemon).at(-1)).toMatchObject({ type: "queue_message", convId: "c1", replyTo: quote.id });
+  const cold = await phone(await close());
+  expect(cold.app.chatRecovery.rows.peek()).toEqual([]);
+  expect(cold.app.drafts.get("c1")).toBe("");
+  expect(cold.app.attachments.get("c1")).toEqual([]);
+  expect(transmissions(cold.daemon)).toEqual([]);
+});
+
+test("a blocked refusal archive keeps the earlier durable draft through pagehide until storage recovers", async () => {
+  const { app, bridge, daemon, close, submission, originals, refuse } = await unsavedHold();
+  const newer = { ...quote, id: "newer" };
+  app.restoreReply("c1", newer);
+  bridge.handlers["storage.set"] = bridge.handlers["storage.setMany"] = () => { throw Error("full"); };
+  refuse();
+  expect(await submission).toBe(false);
+  await app.flush("pagehide");
+  originals();
+  expect(app.failedSends.peek()).toMatchObject([{ replyTo: quote }]);
+  expect(app.chatReplies.peek().get("c1")).toBe(newer);
+  expect(transmissions(daemon)).toEqual([]);
+  delete bridge.handlers["storage.set"];
+  delete bridge.handlers["storage.setMany"];
+  await app.flush();
+  const saved = await close();
+  const cold = await phone(saved);
+  expect(cold.app.failedSends.peek()).toMatchObject([{ replyTo: quote, images: [{ base64: "AQID" }] }]);
+  expect(cold.app.chatRecovery.rows.peek()).toEqual([]);
+  expect(cold.app.drafts.get("c1")).toBe("");
+  expect(cold.app.attachments.get("c1")).toEqual([]);
+  expect(transmissions(cold.daemon)).toEqual([]);
+});
+
+test("a cold offline send protects the on-disk composer while the native host is unresolved", async () => {
+  const bridge = new FakeBridge();
+  await bridge.start();
+  const app = running = new App(bridge);
+  await app.loadDraftStorage();
+  app.ui.openConvId.value = "c1";
+  app.sidebar.upsert(rows[0]!);
+  app.setView("chat");
+  app.drafts.set("c1", "sent early");
+  app.attachments.set("c1", [image]);
+  await app.flush();
+  let refuse!: () => void;
+  bridge.handlers["ssh.status"] = () => new Promise((_ok, deny) => { refuse = () => deny(Error("waiting")); });
+  const submitting = app.submit("sent early");
+  await until(() => !!refuse);
+  await app.flush("pagehide");
+  expect(bridge.storage.has("drafts/c1")).toBe(true);
+  expect(bridge.storage.has("attachments/c1")).toBe(true);
+  refuse();
+  expect(await submitting).toBe(false);
+  expect(app.drafts.get("c1")).toBe("sent early");
+  expect(app.attachments.get("c1")).toEqual([image]);
+});

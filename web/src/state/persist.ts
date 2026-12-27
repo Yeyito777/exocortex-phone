@@ -45,6 +45,7 @@ export class Persist {
   private pendingValues = new Map<string, Producer>();
   private readonly draftWrites = new Set<Promise<void>>();
   private backgroundDrafts?: Set<string>;
+  private readonly transfers = new Set<readonly string[]>();
 
   constructor(private readonly bridge: Bridge, private readonly isBackground: () => boolean = () => false) {}
 
@@ -187,6 +188,20 @@ export class Persist {
     return done;
   }
 
+  /** Do not let even pagehide erase the only on-disk copy during a
+   * transfer out of the composer. Keep the latest edits scheduled. */
+  deferDrafts(keys: readonly string[]): () => void {
+    this.transfers.add(keys);
+    return () => {
+      if (this.transfers.delete(keys)) void this.flushDrafts(keys);
+    };
+  }
+
+  private deferred(key: string): boolean {
+    for (const keys of this.transfers) if (keys.includes(key)) return true;
+    return false;
+  }
+
   /** Flush one protected draft or attachment key and report whether it is saved. */
   async flushDraft(key: string): Promise<boolean> {
     const timer = this.timers.get(key);
@@ -200,7 +215,7 @@ export class Persist {
     if (!produce) return;
     if (isDraft(key)) {
       while (this.draftWrites.size) await Promise.all(this.draftWrites);
-      if (this.pendingValues.get(key) !== produce) return;
+      if (this.pendingValues.get(key) !== produce || this.deferred(key)) return;
     }
     this.timers.delete(key);
     const drafts = new Map<string, Producer>();
@@ -229,7 +244,7 @@ export class Persist {
     const drafts = new Map<string, Producer>();
     const jobs: Promise<void>[] = [];
     for (const [key, produce] of this.pendingValues) {
-      if (only && !only.has(key)) continue;
+      if ((only && !only.has(key)) || this.deferred(key)) continue;
       const t = this.timers.get(key);
       if (t) clearTimeout(t);
       this.timers.delete(key);
