@@ -104,8 +104,9 @@ try {
     const app = (window as any).__exoApp as App;
     app.setView("work");
     const store = app.transcripts.get("c1");
+    const startedAt = Date.now();
     const pending = store.current.pending ?? {
-      key: "live", metadata: { startedAt: Date.now(), endedAt: null, model: "claude-haiku-5-5", tokens: 0 },
+      key: `live:${startedAt}`, metadata: { startedAt, endedAt: null, model: "claude-haiku-5-5", tokens: 0 },
       blockOffset: 0, committed: [], hydrated: false,
     };
     store.state.value = { ...store.current, pending: { ...pending, blocks: [{ type: "text", text }] } };
@@ -145,6 +146,22 @@ try {
   console.log("Streaming markdown", result);
   assert.deepEqual(result, { left: 240, wrap: "true", table: [140, 1700] });
 
+  // The same reply becomes a history row on completion. Its horizontal
+  // and vertical readers, Wrap setting and reading anchor should survive.
+  await scroller.evaluate(sc => { sc.scrollTop = sc.querySelector<HTMLElement>(".row-assistant.live")!.offsetTop + 64; });
+  await frame();
+  await page.evaluate(() => {
+    const store = ((window as any).__exoApp as App).transcripts.get("c1");
+    store.dispatch({ type: "message_complete", convId: "c1", endedAt: Date.now(), tokens: 800,
+      blocks: store.current.pending!.blocks });
+  });
+  await page.locator(".row-assistant.live").waitFor({ state: "detached" });
+  await frame();
+  assert.deepEqual(await position(), [140, 1700], "Completion reset the table");
+  assert.equal(await page.locator('[data-code-action="wrap"]').getAttribute("aria-pressed"), "true");
+  await stream("A new turn");
+  await page.getByText("A new turn").waitFor();
+
   // Switch away mid-stream to a history of long tables followed by shorter messages.
   // Each 180-row table takes only 360px in its own scroller, far below its estimate.
   const history: Msg[] = Array.from({ length: 36 }, (_, i) => i < 16
@@ -158,6 +175,14 @@ try {
   }, history);
   await page.locator('[data-key="u135"]').waitFor();
   await frame();
+  const anchor = await page.evaluate(() => {
+    const app = (window as any).__exoApp as App;
+    const saved = app.ui.anchors.get("c1");
+    const done = app.transcripts.get("c1").current.messages.at(-1)!;
+    return { saved, key: done.key };
+  });
+  assert.ok(anchor.saved && !anchor.saved.bottom && anchor.saved.key === anchor.key && Math.abs(anchor.saved.offset + 64) <= 1,
+    "Switch saved an obsolete live anchor");
   const firstQuestion = () => scroller.evaluate((sc) => {
     const item = sc.querySelector('[data-key="u116"]');
     return item && item.getBoundingClientRect().top - sc.getBoundingClientRect().top;

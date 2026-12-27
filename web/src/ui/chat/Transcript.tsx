@@ -23,7 +23,7 @@ import { DEBUG, dlog } from "../../util/debug";
 import { computed, useComputed, type ReadonlySignal } from "@preact/signals";
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "preact/hooks";
 import { ownerRelayedText, type MessageMetadata, type QueuedMessageInfo } from "../../daemon/types";
-import type { Msg, PendingAI, SystemMsg, TranscriptState, UserMsg } from "../../state/transcript/model";
+import { identityBase, nextKey, type Msg, type PendingAI, type SystemMsg, type TranscriptState, type UserMsg } from "../../state/transcript/model";
 import type { FailedSend } from "../../state/app";
 import type { TranscriptStore } from "../../state/transcripts";
 import { useApp } from "../context";
@@ -555,6 +555,15 @@ function TranscriptBody({ store, state, previewing }: { store: TranscriptStore; 
   // A cached chat whose turn started after it was saved: no start to time the footer from.
   // The chat's working row has no metadata line (no tokens/s while a reply is on its way).
   const pendingMeta = useMemo(() => (pending && !chat && (pending !== cachedLive || cachedRun) ? segmentMetadata(messages, messages.length - 1, pending.metadata) : null), [pending?.metadata, messages, chat, cachedLive, cachedRun]);
+  // Use the future history key only for Preact reconciliation, so a
+  // completed fence or table keeps its actual scroll element. Recompute on
+  // every history change (backfill can renumber pieces of the same turn).
+  // The model and data-key keep their distinct live namespace.
+  const pendingRow = useMemo(() => pending && !chat ? {
+    live: pending.key,
+    done: nextKey(messages, identityBase("assistant", pending.metadata.startedAt, undefined)),
+  } : null, [messages, chat, pending?.key, pending?.metadata.startedAt]);
+  const previousPending = useRef(pendingRow);
   const pendingMsg = useMemo(() => pending && pendingAsMsg(pending), [pending]);
   // The chat shows nothing of a quiet live turn; the sidebar's busy marker and the header cover it.
   // His own message queued on it shows the Working row at once, timed from his oldest queued message,
@@ -897,6 +906,11 @@ function TranscriptBody({ store, state, previewing }: { store: TranscriptStore; 
 
   useLayoutEffect(() => {
     const t0 = performance.now();
+    const prior = previousPending.current;
+    previousPending.current = pendingRow;
+    if (prior && prior.live !== pending?.key && anchor.current?.key === prior.live && indexByKey.has(prior.done)) {
+      anchor.current.key = prior.done;
+    }
     // A tapped fold: its toggle keeps the tapped spot, so what opened reads below it.
     const pin = foldPin.current;
     foldPin.current = null;
@@ -1163,7 +1177,7 @@ function TranscriptBody({ store, state, previewing }: { store: TranscriptStore; 
               .concat(atEnd && todayRow ? [<ChatDayRow key="__today" rowKey="__today" label={chatDayLabel(Date.now())} />] : [])
               // The agent's sends made after his queued messages wait below them, by time (chat-order.ts).
               .concat(atEnd && chat ? chatTail.map((item) => ("row" in item ? rowView(item.row) : <QueuedRow key={`q:${item.queued.id}`} q={item.queued} delivered group={groupPlace(groups?.get(`q:${item.queued.id}`))} />)) : [])
-              .concat(atEnd && showPending ? [<MessageRow key={pending!.key} msg={pendingMsg!} store={store} meta={pendingMeta} live fold={liveFold} chat={chat} />] : [])}
+              .concat(atEnd && showPending ? [<MessageRow key={pendingRow?.done ?? pending!.key} msg={pendingMsg!} store={store} meta={pendingMeta} live fold={liveFold} chat={chat} />] : [])}
             {atEnd && !chat && orderQueued(collapse ? queued.filter((q) => ownQueued(q, ownSubagent)) : queued).map((q) => <QueuedRow key={`q:${q.id}`} q={q} />)}
           </div>
           {!atEnd && <div class="vspacer" data-key="__below" style={{ height: `${Math.round(estBelow)}px` }} />}
