@@ -6,7 +6,7 @@
 import type { CompletionItem, MacroCatalog } from "./macros";
 import { INLINE_COMMANDS } from "./inline";
 import { argumentName, getCommand } from "./registry";
-import { findSlashShorthands, searchSlash, type ArgRegistry, type SlashCompletion } from "./slashsearch";
+import { findSlashShorthands, searchSlash, slashWords, wordAfter, type ArgRegistry, type SlashCompletion } from "./slashsearch";
 
 export interface SlashEnv {
   /** Registered commands available here, picker order. */
@@ -154,7 +154,7 @@ export interface Span { start: number; end: number }
 
 export function highlightSpans(env: SlashEnv, text: string): Span[] {
   if (!text.includes("/")) return [];
-  const words = [...text.matchAll(/\S+/g)].map((m) => ({ word: m[0], start: m.index!, end: m.index! + m[0].length }));
+  const start = text.search(/\S/);
   const commandNames = new Set(env.commandRoots.map((c) => c.name));
   const macroNames = new Set(env.macros.items.map((m) => m.name));
   const inlineNames = new Set(INLINE_COMMANDS.map((c) => c.name));
@@ -177,11 +177,9 @@ export function highlightSpans(env: SlashEnv, text: string): Span[] {
     }
     return v;
   };
-  for (let wi = 0; wi < words.length; wi++) {
-    const first = words[wi]!;
-    if (!first.word.startsWith("/")) continue;
+  for (const first of slashWords(text)) {
     const base = first.word;
-    const isPrompt = wi === 0 && commandNames.has(base);
+    const isPrompt = first.start === start && commandNames.has(base);
     if (!isPrompt && !macroNames.has(base) && !inlineNames.has(base)) continue;
     let end = first.end;
     if (base === "/queue") {
@@ -190,10 +188,10 @@ export function highlightSpans(env: SlashEnv, text: string): Span[] {
     }
     let key = base;
     const v = validArgs(base);
-    for (let i = wi + 1; i < words.length; i++) {
-      const arg = base === "/fast" || base === "/ultrafast" ? words[i]!.word.toLowerCase() : words[i]!.word;
-      if (v[key]?.has(arg)) { end = words[i]!.end; key = `${key} ${arg}`; }
-      else if (key.startsWith("/model ") && env.customModelProviders.has(key.slice(7))) { end = words[i]!.end; break; }
+    for (let next = wordAfter(text, end); next; next = wordAfter(text, end)) {
+      const arg = base === "/fast" || base === "/ultrafast" ? next.word.toLowerCase() : next.word;
+      if (v[key]?.has(arg)) { end = next.end; key = `${key} ${arg}`; }
+      else if (key.startsWith("/model ") && env.customModelProviders.has(key.slice(7))) { end = next.end; break; }
       else break;
     }
     spans.push({ start: first.start, end });

@@ -196,6 +196,16 @@ describe("inline modifiers (PAR-209)", () => {
     convId: "c1", streaming: false,
     queueTargets: { conversations: new Map(), folders: new Map() },
   };
+  test("only standalone modifiers in a long paste affect highlighting and delivery", () => {
+    const log = "please see https://offline.test/model and ./effort\n".repeat(4000);
+    const raw = log + "done\u3000/effort\thi after";
+    const env = slashEnv();
+    expect(highlightSpans(env, raw)).toEqual([{ start: log.length + 5, end: raw.length - 6 }]);
+    const resolved = resolveShorthands(env, raw);
+    const parsed = parseInline(resolved, base);
+    expect(parsed.efforts).toEqual(["high"]);
+    expect(parsed.text === log + "done\u3000 after").toBe(true);
+  });
   test("valid modifiers are stripped and applied in order on a simulated selection", () => {
     const r = parseInline("please /model anthropic claude-haiku-5-5 summarise /effort medium", base);
     expect(r.error).toBeUndefined();

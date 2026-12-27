@@ -167,7 +167,25 @@ export function searchSlash(raw: string, roots: readonly CompletionItem[], argsF
 
 interface WordPos { word: string; start: number; end: number }
 
-const wordsIn = (text: string): WordPos[] => [...text.matchAll(/\S+/g)].map((m) => ({ word: m[0], start: m.index!, end: m.index! + m[0].length }));
+/** Find possible roots without allocating every word of a pasted transcript
+ * or log. Callers only need arguments following a recognized root. */
+export function* slashWords(text: string): Generator<WordPos> {
+  if (!text.includes("/")) return;
+  const re = /(?:^|\s)(\/\S*)/g;
+  let match: RegExpExecArray | null;
+  while ((match = re.exec(text))) {
+    const word = match[1]!;
+    yield { word, start: re.lastIndex - word.length, end: re.lastIndex };
+  }
+}
+
+export function wordAfter(text: string, end: number): WordPos | undefined {
+  const re = /\S+/g;
+  re.lastIndex = end;
+  const m = re.exec(text);
+  return m ? { word: m[0], start: m.index, end: re.lastIndex } : undefined;
+}
+
 const normKey = (t: string) => t.toLowerCase().split(/\s+/).filter(Boolean).join(" ");
 
 export interface ShorthandSources {
@@ -178,16 +196,17 @@ export interface ShorthandSources {
   inlineArgs: ArgRegistryFor;
 }
 
-function inlineShorthand(text: string, words: readonly WordPos[], rootIndex: number, registry: ArgRegistry): SlashShorthand | null {
-  const root = words[rootIndex]!;
+function inlineShorthand(text: string, root: WordPos, registry: ArgRegistry): SlashShorthand | null {
   const parentKeys = new Set(Object.keys(registry).filter((k) => registry[k]!.length > 0).map(normKey));
   let shorthand: SlashShorthand | null = null;
-  for (let j = rootIndex + 1; j < words.length; j++) {
-    if (words[j]!.word.startsWith("/") || text.slice(words[j - 1]!.end, words[j]!.start).includes("\n")) break;
-    const ranked = searchAnchoredArgs(text.slice(root.start, words[j]!.end), registry);
+  let end = root.end;
+  for (let arg = wordAfter(text, end); arg; arg = wordAfter(text, end)) {
+    if (arg.word.startsWith("/") || text.slice(end, arg.start).includes("\n")) break;
+    end = arg.end;
+    const ranked = searchAnchoredArgs(text.slice(root.start, end), registry);
     if (!ranked?.length) break;
     const best = ranked.find(({ completion }) => !parentKeys.has(normKey(completionInsertText(completion))));
-    if (best) shorthand = { start: root.start, end: words[j]!.end, replacement: completionInsertText(best.completion) };
+    if (best) shorthand = { start: root.start, end, replacement: completionInsertText(best.completion) };
   }
   return shorthand;
 }
@@ -200,27 +219,23 @@ function inlineShorthand(text: string, words: readonly WordPos[], rootIndex: num
  */
 export function findSlashShorthands(text: string, src: ShorthandSources): SlashShorthand[] {
   if (!text.includes("/")) return [];
-  const words = wordsIn(text);
-  if (!words.length) return [];
-  const first = words[0]!;
-  if (first.word.startsWith("/")) {
-    const line = text.slice(first.start).trimEnd();
+  const start = text.search(/\S/);
+  if (text[start] === "/") {
+    const line = text.slice(start).trimEnd();
     if (!line.includes("\n")) {
       const [best] = src.prompt(line);
       if (best) {
         const replacement = completionInsertText(best);
         if (/^\/queue\s/i.test(replacement)) return [];
-        return [{ start: first.start, end: first.start + line.length, replacement }];
+        return [{ start, end: start + line.length, replacement }];
       }
     }
   }
   const out: SlashShorthand[] = [];
-  for (let i = 0; i < words.length; i++) {
-    if (!src.inlineRoots.has(words[i]!.word)) continue;
-    const s = inlineShorthand(text, words, i, src.inlineArgs(words[i]!.word));
-    if (!s) continue;
-    out.push(s);
-    while (i + 1 < words.length && words[i + 1]!.start < s.end) i++;
+  for (const root of slashWords(text)) {
+    if (!src.inlineRoots.has(root.word)) continue;
+    const s = inlineShorthand(text, root, src.inlineArgs(root.word));
+    if (s) out.push(s);
   }
   return out;
 }

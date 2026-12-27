@@ -17,6 +17,7 @@ import {
   type Providers,
 } from "../state/models";
 import type { CompletionItem } from "./macros";
+import { slashWords, wordAfter } from "./slashsearch";
 import { matchQueueTarget, type QueueTargetSource } from "./queuetargets";
 
 export const INLINE_COMMANDS: CompletionItem[] = [
@@ -78,7 +79,6 @@ function removeSpan(text: string, start: number, end: number): string {
 
 export function parseInline(text: string, env: InlineEnv): InlineResult {
   const sim: Generation = { ...env.generation };
-  const words = [...text.matchAll(/\S+/g)].map((m) => ({ word: m[0], start: m.index!, end: m.index! + m[0].length }));
   const spans: { start: number; end: number }[] = [];
   const efforts: EffortLevel[] = [];
   const fastModes: FastMode[] = [];
@@ -88,12 +88,12 @@ export function parseInline(text: string, env: InlineEnv): InlineResult {
   let changed = false;
   const reject = (error: string): InlineResult => ({ text, modelChanged: false, efforts: [], fastModes: [], error, notices: [] });
 
-  for (let i = 0; i < words.length; i++) {
-    const cmd = words[i]!;
-    const arg = words[i + 1];
+  for (const cmd of slashWords(text)) {
+    if (cmd.start < (spans.at(-1)?.end ?? 0)) continue;
+    const arg = wordAfter(text, cmd.end);
     if (cmd.word === "/model") {
-      const modelArg = words[i + 2];
-      if (i === 0 && words.length <= 2) continue; // standalone /model [provider] views
+      const modelArg = arg && wordAfter(text, arg.end);
+      if (!modelArg && cmd.start === text.search(/\S/)) continue; // standalone /model [provider] views
       if (!arg || !modelArg || arg.word.startsWith("/") || modelArg.word.startsWith("/")) return reject("Usage: /model <provider> <model>");
       const err = modelSelectionError(env.providers, arg.word, modelArg.word);
       if (err) return reject(err);
@@ -107,7 +107,6 @@ export function parseInline(text: string, env: InlineEnv): InlineResult {
       notices.push(`Model set to ${sim.provider}/${sim.model}${sim.effort !== prevEffort ? ` (effort ${sim.effort})` : ""}${prevFast && !sim.fastMode ? " (fast off)" : ""}`);
       modelChanged = changed = true;
       spans.push({ start: cmd.start, end: modelArg.end });
-      i += 2;
       continue;
     }
     if (cmd.word === "/effort" && arg && supportedEfforts(env.providers, sim.provider, sim.model).some((e) => e.effort === arg.word)) {
@@ -116,7 +115,6 @@ export function parseInline(text: string, env: InlineEnv): InlineResult {
       notices.push(`Effort set to ${sim.effort}`);
       changed = true;
       spans.push({ start: cmd.start, end: arg.end });
-      i++;
       continue;
     }
     if ((cmd.word === "/fast" && supportsSpeed(env.providers, sim.provider, sim.model, true)) || cmd.word === "/ultrafast") {
@@ -132,7 +130,6 @@ export function parseInline(text: string, env: InlineEnv): InlineResult {
       notices.push(`${tier === "ultrafast" ? "Ultrafast" : "Fast"} mode ${enabled ? "enabled" : "disabled"}.`);
       changed = true;
       spans.push({ start: cmd.start, end: explicit && arg ? arg.end : cmd.end });
-      if (explicit) i++;
       continue;
     }
     if (cmd.word === "/queue") {
@@ -140,7 +137,6 @@ export function parseInline(text: string, env: InlineEnv): InlineResult {
       queue = target?.target ?? { type: "global" };
       const end = target?.end ?? cmd.end;
       spans.push({ start: cmd.start, end });
-      while (i + 1 < words.length && words[i + 1]!.start < end) i++;
     }
   }
   if (!changed && !queue) return { text, modelChanged: false, efforts, fastModes, notices };
