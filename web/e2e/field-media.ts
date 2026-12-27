@@ -191,6 +191,10 @@ try {
   await bubble.tap();
   await later.tap();
   await closed();
+  await page.waitForFunction(() => {
+    const bridge = (window as any).__exoApp.bridge as FakeBridge;
+    return bridge.calls.some(c => c.method === "channel.write" && JSON.parse((c.params as { data: string }).data).type === "move_queued_message");
+  });
   assert.deepEqual(await moves(), [["A", "down"]]);
   await page.evaluate(() => ((window as any).__exoApp as App).handleEvent({ type: "queue_updated", messages: [] }));
   console.log("Move later keeps the neighbour reviewed in the action sheet.");

@@ -570,6 +570,33 @@ describe("queue", () => {
     });
   }
 
+  for (const direction of ["up", "down"] as const) {
+    test(`move ${direction} names the moving item first and the reviewed neighbour second`, async () => {
+      const { app, daemon } = await ready();
+      const q = entry("q");
+      const photos = { ...entry("photos"), text: "雪\n📎", timing: "next-turn" as const, replyTo: "quote",
+        images: [IMG, { mediaType: "image/jpeg" as const, base64: "AQID", sizeBytes: 3 }] };
+      app.handleEvent({ type: "queue_updated", messages: [q, photos] });
+      const moving = direction === "up" ? photos : q;
+      const other = app.queueOps.moveTargets(moving)[direction]!;
+      daemon.on("move_queued_message", (cmd, d) => {
+        d.reply(cmd, { type: "error", message: "Queue changed in transit." });
+        d.push({ type: "queue_updated", messages: [q, { ...photos, images: photos.images.toReversed() }] });
+      });
+      await app.queueOps.move(moving, direction, other);
+      const pair = [
+        { id: "q", timing: "message-end", content: "064f52175c31d70d05fc67e38af15ab13bad0bf51cbc1fff1bcd361c06e70846" },
+        { id: "photos", timing: "next-turn", content: "744d08b232a38ec0f4b82af5c73169e03db867bf496291314cd78f3d87ad0128" },
+      ];
+      expect(daemon.received.find(c => c.type === "move_queued_message")).toMatchObject({
+        queueId: moving.id, direction, expectedPair: direction === "up" ? pair.toReversed() : pair,
+      });
+      expect(app.queueOps.errors.peek().get(moving.id)).toBe("Queue changed in transit.");
+      await until(() => app.queueOps.entry("photos")?.images?.[0]?.mediaType === "image/jpeg");
+      expect(app.sidebar.queue.peek().map(item => item.id)).toEqual(["q", "photos"]);
+    });
+  }
+
   for (const change of ["message", "neighbour", "delivered", "other chat", "global neighbour"] as const) {
     test(`moving a queued message rechecks its FIFO behind an upload (${change})`, async () => {
       const { app, daemon, bridge } = await ready();

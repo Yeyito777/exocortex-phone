@@ -11,7 +11,7 @@
 import { effect, signal } from "@preact/signals";
 import { digestHex } from "../daemon/sidebar-cache";
 import { inlineLongSleepStartedAt, queuedInputEndsChronoSleep } from "../daemon/protocol/chrono";
-import type { ProviderId, ImageAttachment, MessageQuote, QueuedCommandInvocation, QueuedMessageInfo, QueueTiming, QueueWaitTarget } from "../daemon/types";
+import type { ProviderId, ImageAttachment, MessageQuote, QueuedCommandInvocation, QueuedMessageInfo, QueueTiming, QueueWaitTarget, ReviewedQueueEntry } from "../daemon/types";
 import { showNotice } from "../commands/run";
 import { newConversationId, uuid } from "../util/id";
 import type { App, SendOrigin } from "./app";
@@ -36,11 +36,16 @@ export function sameQueuedContent(a: QueuedMessageInfo, b: QueuedMessageInfo | u
 /** Mirrors shared/history-delta.queueContentHash. A peer can still edit
  * after beforeWrite, while our command is crossing the wire. Hash one image
  * at a time to avoid encoding the entire attachment tray at once. */
-export async function queuePreconditions(q: QueuedMessageInfo) {
+async function queuePreconditions(q: QueuedMessageInfo) {
   const images: [string, string][] = [];
   for (const image of q.images ?? []) images.push([image.mediaType, await digestHex(image.base64)]);
   const expectedContent = await digestHex(JSON.stringify([q.convId, q.text, q.replyTo, images]));
   return { expectedContent, expectedTiming: q.timing };
+}
+
+export async function reviewedQueueEntry(q: QueuedMessageInfo): Promise<ReviewedQueueEntry> {
+  const { expectedContent, expectedTiming } = await queuePreconditions(q);
+  return { id: q.id, content: expectedContent, timing: expectedTiming };
 }
 
 const STANDARD_TIMINGS = ["next-turn", "message-end"] as const;
@@ -219,7 +224,10 @@ export class QueueOps {
     try {
       requirePair();
       this.setError(queueId, null);
-      await this.app.client.request({ type: "move_queued_message", queueId, direction }, {
+      await this.app.client.request({
+        type: "move_queued_message", queueId, direction,
+        expectedPair: [await reviewedQueueEntry(original), await reviewedQueueEntry(neighbour)],
+      }, {
         beforeWrite: requirePair, timeoutMs: QUEUE_TIMEOUT_MS, accept: (e) => e.type === "ack",
       });
       this.app.haptic("selection");

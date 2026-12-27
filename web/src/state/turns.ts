@@ -16,7 +16,7 @@ import type { App } from "./app";
 import { fromImageAttachments, splitEnvelopes, type ComposerAttachment } from "./attachments";
 import { sameAssistantWork } from "./transcript/elided";
 import type { Msg, TranscriptState, UserMsg } from "./transcript/model";
-import { queuePreconditions, sameQueuedContent } from "./queue-ops";
+import { reviewedQueueEntry, sameQueuedContent } from "./queue-ops";
 import { storageId } from "./drafts";
 
 export const STOP_TIMEOUT_MS = 12_000;
@@ -318,10 +318,7 @@ export class TurnOps {
       if (!saved) throw new Error(TURN_TEXT.draftNotSaved);
       // Send even an empty list. A first prompt can arrive in transit.
       const expectedQueue = [];
-      for (const q of reviewed.queue.values()) {
-        const { expectedContent, expectedTiming } = await queuePreconditions(q);
-        expectedQueue.push({ id: q.id, content: expectedContent, timing: expectedTiming });
-      }
+      for (const q of reviewed.queue.values()) expectedQueue.push(await reviewedQueueEntry(q));
       await this.app.client.request({
         type: "unwind_conversation", reqId, operationId, convId, userMessageIndex: check.userMessageIndex,
         targetFingerprint: msg.unwindFingerprint!,
