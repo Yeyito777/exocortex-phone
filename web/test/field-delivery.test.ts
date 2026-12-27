@@ -510,3 +510,52 @@ for (const saving of [true, false]) {
     expect(JSON.parse(bridge.storage.get("drafts/c1")!).text).toBe("second caption");
   });
 }
+
+test("a listed but unreadable Chat refusal survives a later refusal in a different chat", async () => {
+  const bridge = new FakeBridge();
+  const key = "chat/failedSends";
+  const older = ["c1", "c2"].map((convId, i) => ({ id: String(i), convId, at: i + 1, text: "old " + convId, reason: "refused", restored: false }));
+  bridge.storage.set(key, JSON.stringify(older));
+  bridge.handlers["storage.getMany"] = ({ keys }) => {
+    if (keys.includes(key)) return { [key]: null };
+  };
+  await bridge.start();
+  const app = running = new App(bridge);
+  await app.hydrate();
+  await app.loadDraftStorage();
+  app.client.request = async () => { throw Error("declined"); };
+  const pending = app.sendMessage("c2", "new c2", undefined, { fromChat: true });
+  app.drafts.set("c2", "newer draft");
+  expect(await pending).toBe(false);
+  await app.flush();
+  expect(JSON.parse(bridge.storage.get(key)!)).toEqual(older);
+  expect(app.draftStorageState).toBe("failed");
+  await app.updates.apply();
+  expect(bridge.calls.some(c => c.method === "updates.apply")).toBe(false);
+  delete bridge.handlers["storage.getMany"];
+  await app.loadDraftStorage();
+  await app.flush();
+  expect(app.failedSends.peek().map(f => f.text)).toEqual(["old c1", "new c2"]);
+  expect(JSON.parse(bridge.storage.get(key)!)).toMatchObject([{ text: "old c1" }, { text: "new c2" }]);
+});
+
+test("a live receipt clears a restored draft even if its Chat refusal needs a second read", async () => {
+  const { app, bridge, entry } = await loseReply(false);
+  await app.flush();
+  app.dispose();
+  const cold = new FakeBridge();
+  for (const [key, value] of bridge.storage) cold.storage.set(key, value);
+  cold.handlers["storage.getMany"] = ({ keys }) => {
+    if (keys.includes("chat/failedSends")) return { "chat/failedSends": null };
+  };
+  await cold.start();
+  const next = running = new App(cold);
+  await next.hydrate();
+  next.handleEvent({ type: "history_updated", convId: "c1", entries: [entry], historyTotalEntries: 1 } as Event);
+  delete cold.handlers["storage.getMany"];
+  await next.loadDraftStorage();
+  expect(next.drafts.get("c1")).toBe("");
+  expect(next.attachments.get("c1")).toEqual([]);
+  await next.flush();
+  expect(JSON.parse(cold.storage.get("chat/failedSends")!)).toEqual([]);
+});

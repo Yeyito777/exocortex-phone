@@ -21,7 +21,7 @@ import type {
 } from "../daemon/types";
 import { AttachmentStore, ATTACH_ERRORS, MAX_ATTACHMENTS, MAX_MESSAGE_BYTES, resolveText, submissionBytes, toImageAttachments, type ComposerAttachment } from "./attachments";
 import { DaemonInfoStore, type DaemonInfoSnapshot } from "./daemon-info";
-import { DraftStore, newDraftId, type RestoredPrompt } from "./drafts";
+import { DraftStore, newDraftId, type DraftLoadState, type RestoredPrompt } from "./drafts";
 import { ImageStore } from "./images";
 import { FAILED_SENDS_KEY, Persist } from "./persist";
 import { ScratchpadStore } from "./scratchpad";
@@ -180,6 +180,12 @@ export class App {
   lastTypedAt = 0;
   /** Chat-view sends the daemon refused (their bubbles stay, marked), newest last. */
   readonly failedSends = signal<readonly FailedSend[]>([]);
+  private readonly failedStorage = {
+    loadState: signal<DraftLoadState>("loading"),
+    load: () => this.loadFailedSends(),
+  };
+  private readonly deferredClears = new Set<string>();
+  private deferredFailures = false;
   /** The reconnect page can beat the protected draft read at startup. */
   private readonly earlyReceipts = new WeakSet<FailedSend>();
   private readonly earlyMessageKeys = new Set<string>();
@@ -287,8 +293,8 @@ export class App {
     const t1 = performance.now();
     batch(() => {
       this.settings.hydrate(v.settings);
-      const failed = v[FAILED_SENDS_KEY] as FailedSend[] | undefined;
-      if (Array.isArray(failed) && failed.length && !this.failedSends.peek().length) this.failedSends.value = failed.filter((f) => typeof f?.at === "number");
+      const failed = v[FAILED_SENDS_KEY];
+      if (Array.isArray(failed)) this.mergeFailedSends(failed);
       const ui = v.ui as Partial<UiSnapshot> | undefined;
       this.ui.hydrate(ui ?? null);
       if (ui?.expanded) this.sidebar.expanded.value = new Set(ui.expanded);
@@ -325,12 +331,12 @@ export class App {
   /** Settings retries only stores whose initial read failed. Re-reading a
    * successful store could bring back a draft the user already cleared. */
   get draftStorageState() {
-    const states = [this.drafts.loadState.value, this.attachments.loadState.value, this.generation.loadState.value];
+    const states = [this.drafts.loadState.value, this.attachments.loadState.value, this.generation.loadState.value, this.failedStorage.loadState.value];
     return states.includes("loading") ? "loading" : states.includes("failed") ? "failed" : "ok";
   }
 
   async loadDraftStorage(): Promise<void> {
-    await Promise.all([this.drafts, this.attachments, this.generation].map(async (store) => {
+    await Promise.all([this.drafts, this.attachments, this.generation, this.failedStorage].map(async (store) => {
       if (store.loadState.peek() === "ok") return;
       await store.load();
       if (store.loadState.peek() === "ok" && this.appState.peek() === "background") await this.persist.flush();
@@ -620,7 +626,7 @@ export class App {
     if (this.turns.rewinding.peek()) return "Waiting for conversation rewind to finish.";
     if (this.queueOps.pullingBack) return "Waiting for a queued message to return to its draft.";
     if (this.attachments.hasImports) return "Waiting for attachments to finish importing.";
-    if (this.drafts.hasDeferredEdits || this.attachments.hasDeferredEdits || this.generation.hasDeferredEdits) {
+    if (this.drafts.hasDeferredEdits || this.attachments.hasDeferredEdits || this.generation.hasDeferredEdits || this.deferredFailures) {
       return this.draftStorageState === "failed" ? "Retry protected draft storage in Settings before reloading." : "Waiting for saved drafts to load.";
     }
     return null;
@@ -1300,7 +1306,7 @@ export class App {
   /** Outside Chat, a failed send lives in the composer alone. Hold only ids
    * from live events that beat the protected draft read, never their payloads. */
   private reconcileMessages(e?: Event): void {
-    if (!this.drafts.isLoaded || this.attachments.loadState.peek() !== "ok") {
+    if (!this.drafts.isLoaded || this.attachments.loadState.peek() !== "ok" || this.failedStorage.loadState.peek() === "loading") {
       if (e && this.draftStorageState === "loading") someReceipt(e, (conv, id, at) => {
         this.earlyMessageKeys.add(messageKey(conv, id, at));
         return false;
@@ -1314,7 +1320,7 @@ export class App {
         this.clearRestore(draftId, receipt);
       }
     }
-    this.earlyMessageKeys.clear();
+    if (!e && this.failedStorage.loadState.peek() === "ok") this.earlyMessageKeys.clear();
   }
 
   private clearRestore(draftId: string, receipt: RestoredPrompt): void {
@@ -1441,7 +1447,9 @@ export class App {
     const failures = this.failedSends.peek();
     const keep = failures.filter(f => {
       if (!f.unconfirmed || f.unconfirmed === "legacy") return true;
-      const confirmed = e ? hasReceipt(e, f.convId, f.id, f.unconfirmed === "direct" ? f.at : undefined) : this.earlyReceipts.has(f);
+      const at = f.unconfirmed === "direct" ? f.at : undefined;
+      const confirmed = e ? hasReceipt(e, f.convId, f.id, at)
+        : this.earlyReceipts.has(f) || this.earlyMessageKeys.has(messageKey(f.convId, f.id, at));
       if (!confirmed) return true;
       if (f.restored && (!this.drafts.isLoaded || (f.restoredFiles?.length && this.attachments.loadState.peek() !== "ok"))) {
         this.earlyReceipts.add(f);
@@ -1461,7 +1469,32 @@ export class App {
     }
   }
 
+  /** An absent key on the first paint can also be a read failure. Check
+   * the protected list after paint before allowing a new refusal to replace
+   * the only copy of another chat's caption. */
+  private async loadFailedSends(): Promise<void> {
+    this.failedStorage.loadState.value = "loading";
+    try {
+      const rows = (await this.persist.readProtected(FAILED_SENDS_KEY))[FAILED_SENDS_KEY];
+      this.mergeFailedSends(Array.isArray(rows) ? rows : []);
+    } catch {
+      this.failedStorage.loadState.value = "failed";
+    }
+  }
+
+  private mergeFailedSends(rows: FailedSend[]): void {
+    if (this.failedStorage.loadState.peek() === "ok") return;
+    const saved = rows.filter(f => typeof f?.at === "number");
+    const kept = saved.filter(f => !this.deferredClears.has(f.convId));
+    if (kept.length) this.failedSends.value = [...kept, ...this.failedSends.peek()];
+    this.failedStorage.loadState.value = "ok";
+    this.deferredClears.clear();
+    if (this.deferredFailures || kept.length !== saved.length) this.saveFailedSends();
+    this.deferredFailures = false;
+  }
+
   private clearFailedSends(convId: string): void {
+    if (this.failedStorage.loadState.peek() !== "ok") this.deferredClears.add(convId);
     if (!this.failedSends.peek().some((f) => f.convId === convId)) return;
     this.failedSends.value = this.failedSends.peek().filter((f) => f.convId !== convId);
     this.saveFailedSends();
@@ -1469,6 +1502,10 @@ export class App {
 
   /** Saved without their images (a reload shows the text and the mark). */
   private saveFailedSends(): void {
+    if (this.failedStorage.loadState.peek() !== "ok") {
+      this.deferredFailures = true;
+      return;
+    }
     void this.persist.setJSON(FAILED_SENDS_KEY, this.failedSends.peek().map(({ images: _i, ...f }) => f));
   }
 
