@@ -28,16 +28,23 @@ export function parseWav(bytes: Uint8Array): ParsedWav | null {
   const v = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
   let o = 12;
   let format: PcmFormat | null = null;
+  let frameBytes = 0;
   while (o + 8 <= bytes.length) {
     const id = ascii(bytes, o, 4);
     let size = v.getUint32(o + 4, true);
     const body = o + 8;
     if (id === "fmt " && size >= 16 && body + 16 <= bytes.length) {
+      frameBytes = v.getUint16(body + 12, true);
       format = { audioFormat: v.getUint16(body, true), channels: v.getUint16(body + 2, true), sampleRate: v.getUint32(body + 4, true), bitsPerSample: v.getUint16(body + 14, true) };
     } else if (id === "data") {
       // Recorders that were stopped abruptly may leave the size at 0 / 0xFFFFFFFF.
-      if (size === 0 || size === 0xffffffff) size = bytes.length - body;
-      if (body + size > bytes.length) return null;
+      if (size === 0 || size === 0xffffffff) {
+        const riffSize = v.getUint32(4, true);
+        if (riffSize !== 0xffffffff && riffSize + 8 > bytes.length) return null;
+        size = bytes.length - body;
+      }
+      // Joining at half a PCM frame would shift every later sample.
+      if (body + size > bytes.length || !frameBytes || size % frameBytes) return null;
       return format ? { format, data: bytes.subarray(body, body + size) } : null;
     }
     o = body + size + (size & 1);

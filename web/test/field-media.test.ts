@@ -179,6 +179,42 @@ for (const placeholder of [0, 0xffffffff]) {
   });
 }
 
+for (const damage of ["partial frame", "shorter than RIFF"] as const) {
+  test(`Retry keeps both recordings when an interrupted WAV is incomplete (${damage})`, async () => {
+    const { app, voice, bridge, daemon } = await ready();
+    await voice.start("c1");
+    // The recorder couldn't determine the first file's size at stop.
+    bridge.handlers["audio.stop"] = () => ({ ...bridge.stopFakeRecording(), sizeBytes: 0 });
+    await voice.pause();
+    delete bridge.handlers["audio.stop"];
+    await voice.resume();
+    await voice.suspend();
+    const ids = [...bridge.recordings.keys()];
+    const first = ids[0]!;
+    // Its data chunk size was never finalized either.
+    const clip = voice.savedFor("c1")!;
+    expect(clip.segments[0]!.sizeBytes).toBe(0);
+    const damaged = fakeWAV(32000).subarray(0, 44 + (damage === "partial frame" ? 15999 : 16000));
+    const header = new DataView(damaged.buffer);
+    header.setUint32(40, 0, true);
+    if (damage === "partial frame") header.setUint32(4, 0, true);
+    bridge.handlers["audio.read"] = ({ recordingId }) => {
+      if (recordingId === first) return { base64: bytesToBase64(damaged), mimeType: "audio/wav" };
+    };
+    daemon.on("transcribe_audio", (cmd, d) => d.reply(cmd, { type: "transcription_result", text: "only what arrived" }));
+    await voice.finish("c1");
+    expect(daemon.types()).not.toContain("transcribe_audio");
+    expect([...bridge.recordings.keys()]).toEqual(ids);
+    expect(voice.savedFor("c1")).toBe(clip);
+    expect(app.drafts.get("c1")).toBe("");
+    delete bridge.handlers["audio.read"];
+    daemon.on("transcribe_audio", (cmd, d) => d.reply(cmd, { type: "transcription_result", text: "both" }));
+    await voice.finish("c1");
+    expect(app.drafts.get("c1")).toBe("both");
+    expect(bridge.recordings.size).toBe(0);
+  });
+}
+
 test("a shortened second WAV must not silently discard the missing audio on Retry", async () => {
   const { app, voice, bridge, daemon } = await ready();
   await voice.start("c1");
