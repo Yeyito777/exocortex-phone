@@ -280,6 +280,25 @@ describe("queue targets & durations", () => {
       { name: "📁 Build logs/jobs", desc: "3 conversations" },
     ]);
   });
+  test("picking a shadowed queue target waits for that exact chat or folder", () => {
+    const conversations = new Map(["Build", "BUILD", "5m break", "Other", "📁 jobs"].map((title, i) => [
+      `chat-${i}`, { id: `chat-${i}`, title, updatedAt: i, createdAt: i } as never,
+    ]));
+    const folders = new Map([["f1", { id: "f1", name: "jobs", parentId: null } as never]]);
+    const src = { conversations, folders };
+    const rows = searchSlash("/queue ", [], () => ({ "/queue": queueTargetItems(src) }));
+    const picked = rows.map(row => {
+      const text = row.insertText + " check";
+      const hit = matchQueueTarget(src, text, 6);
+      expect(text.slice(hit!.end)).toBe(" check");
+      return hit!.target;
+    });
+    expect(picked).toMatchObject([
+      { convId: "chat-4" }, { convId: "chat-3" }, { convId: "chat-2" },
+      { convId: "chat-1" }, { convId: "chat-0" }, { folderId: "f1" },
+    ]);
+    expect(rows[1]!.insertText).toBe("/queue Other");
+  });
   test("folder targets with the folder icon and paths", () => {
     const folders = new Map([["f1", { id: "f1", name: "work", parentId: null } as never], ["f2", { id: "f2", name: "infra", parentId: "f1" } as never]]);
     const m = matchQueueTarget({ conversations: new Map(), folders }, "/queue 📁 work/infra deploy", 6);

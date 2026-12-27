@@ -63,17 +63,29 @@ function unique(values: (string | null | undefined)[]): string[] {
 
 export function queueTargetItems(src: QueueTargetSource): CompletionItem[] {
   const counts = descendantCounts(src);
+  // A typed title still follows the longest/newest match and duration
+  // rules. A picked row must identify the exact chat or folder, even
+  // for duplicate titles or a title starting with a delay like "5m".
+  const byName = new Map<string, { id: string; item: CompletionItem }>();
+  const target = (id: string, item: CompletionItem) => {
+    const key = item.name.toLowerCase();
+    const previous = byName.get(key);
+    if (previous) previous.item.insertText = previous.id;
+    else byName.set(key, { id, item });
+    if (previous || parseDurationMs(item.name.split(/\s/, 1)[0])) item.insertText = id;
+    return item;
+  };
   const convs = [...src.conversations.values()].sort(conversationOrder).map(c => {
     const name = c.title?.trim() || "Untitled";
-    return { name, aliases: unique([name, c.id]), desc: `in ${folderPath(src.folders, c.folderId) || "top-level"}` };
+    return target(c.id, { name, aliases: unique([name, c.id]), desc: `in ${folderPath(src.folders, c.folderId) || "top-level"}` });
   });
   const folders = [...src.folders.values()].sort(folderOrder).map(f => {
     const label = folderPath(src.folders, f.id) || f.name || "Folder";
     const n = counts.get(f.id) ?? 0;
-    return {
+    return target(f.id, {
       name: `${FOLDER_ICON} ${label}`, aliases: unique([label, f.name, f.id]),
       desc: `${n} conversation${n === 1 ? "" : "s"}`,
-    };
+    });
   });
   return [...convs, ...folders];
 }
