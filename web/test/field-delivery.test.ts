@@ -486,6 +486,67 @@ test("a completed turn still retires a Stop waiting behind an upload", async () 
   expect(daemon.types()).not.toContain("abort");
 });
 
+for (const lane of ["direct", "inline", "global", "new-chat"] as const) {
+  test(`the ${lane} delivery ID belongs to this channel's bootstrap, never its probes or the next channel`, async () => {
+    const { app, daemon, bridge } = await phone("active", undefined, true);
+    const type = lane === "direct" ? "send_message" : "queue_message";
+    daemon.on(type, (cmd, d) => d.reply(cmd, { type: "ack" }));
+    for (const [i, epoch] of ["one", "two", undefined].entries()) {
+      bridge.dropSSH();
+      daemon.on("ping", (cmd, d) => d.reply(cmd, {
+        type: "pong", directSendIds: true,
+        ...(cmd.type === "ping" && !cmd.updateStatusOnly && epoch ? { deliveryEpoch: epoch } : {}),
+      }));
+      bridge.setSSH({ state: "connected" });
+      await until(() => daemon.opens === i + 2 && app.client.status.peek() === "ready");
+      expect(await app.client.probe()).toBe(true);
+      const sent = lane === "direct" ? app.sendMessage("c1", "prompt")
+        : lane === "inline" ? app.queueMessage("c1", "prompt", "next-turn")
+        : app.queueOps.queueIdle({ convId: lane === "new-chat" ? null : "c1", text: "prompt", waitTarget: { type: "global" } });
+      expect(await sent).toBe(true);
+      const cmd = daemon.received.filter(c => c.type === type).at(-1)!;
+      expect(cmd).toHaveProperty(lane === "direct" ? "directSendId" : "queueId");
+      if (epoch) expect(cmd).toHaveProperty("deliveryEpoch", epoch);
+      else expect(cmd).not.toHaveProperty("deliveryEpoch");
+    }
+    expect(daemon.received.filter(c => c.type === type)).toHaveLength(3);
+  });
+}
+
+test("a held send mints its ID on drain but a pre-existing queue ID cannot take the new epoch", async () => {
+  const { app, daemon, bridge } = await phone("active", undefined, true);
+  bridge.dropSSH();
+  await until(() => app.client.status.peek() === "offline");
+  daemon.on("ping", (cmd, d) => d.reply(cmd, { type: "pong", directSendIds: true, deliveryEpoch: "new" }));
+  daemon.on("queue_message", (cmd, d) => d.reply(cmd, { type: "ack" }));
+  daemon.on("send_message", (cmd, d) => d.reply(cmd, { type: "ack" }));
+  expect(await app.deliver({ convId: "c1", body: "held", origin: { fromChat: true } })).toBe(true);
+  const queued = app.queueMessage("c2", "awaiting", "message-end");
+  bridge.setSSH({ state: "connected" });
+  expect(await queued).toBe(true);
+  await until(() => daemon.types().includes("send_message"));
+  expect(daemon.received.find(c => c.type === "send_message")).toHaveProperty("deliveryEpoch", "new");
+  expect(daemon.received.find(c => c.type === "queue_message")).not.toHaveProperty("deliveryEpoch");
+});
+
+test("an existing queue ID cannot acquire a later epoch, even if it started on a legacy channel", async () => {
+  const { app, daemon, bridge } = await phone();
+  bridge.dropSSH();
+  daemon.on("ping", (cmd, d) => d.reply(cmd, { type: "pong", deliveryEpoch: "later" }));
+  daemon.on("queue_message", (cmd, d) => d.reply(cmd, { type: "ack" }));
+  bridge.setSSH({ state: "connected" });
+  await until(() => daemon.opens === 2 && app.client.status.peek() === "ready");
+  for (const epoch of ["earlier", undefined]) {
+    await app.client.request({
+      type: "queue_message", convId: "c1", text: "prompt", timing: "message-end", queueId: epoch ?? "legacy",
+      ...(epoch ? { deliveryEpoch: epoch } : {}),
+    });
+    const req = daemon.received.filter(c => c.type === "queue_message").at(-1)!;
+    if (epoch) expect(req).toHaveProperty("deliveryEpoch", epoch);
+    else expect(req).not.toHaveProperty("deliveryEpoch");
+  }
+});
+
 test("the next legacy channel does not inherit support for direct identifiers", async () => {
   const { app, daemon, bridge } = await phone("active", undefined, true);
   bridge.dropSSH();

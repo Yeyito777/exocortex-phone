@@ -1204,6 +1204,7 @@ export class App {
     const startedAt = Date.now();
     const chat = send.fromChat ?? this.viewOf(convId) === "chat";
     const directSendId = this.client.directSendIds ? uuid().toLowerCase() : undefined;
+    const deliveryEpoch = this.client.deliveryEpoch;
     const identity = directSendId ? { directSendId } : {};
     // Held sends already cleared older failures on submit. Draining the
     // backlog must not hide a refusal that arrived after that tap.
@@ -1216,7 +1217,7 @@ export class App {
       // echo claims this timestamp, its stream start cannot confirm our send.
       let peerEcho = false;
       await this.client.request({
-        type: "send_message", convId, text, startedAt, ...(directSendId ? { directSendId, acceptAck: true } : {}),
+        type: "send_message", convId, text, startedAt, ...(directSendId ? { directSendId, acceptAck: true, deliveryEpoch } : {}),
         ...(images?.length ? { images } : {}), ...(reply ? { replyTo: reply.id } : {}),
       }, {
         accept: (e) => e.type === "ack",
@@ -1248,6 +1249,7 @@ export class App {
 
   async queueMessage(convId: string, text: string, timing: QueueTiming, images?: ImageAttachment[], send: SendOrigin = {}, reply?: MessageQuote): Promise<boolean> {
     const queueId = uuid().toLowerCase();
+    const deliveryEpoch = this.client.deliveryEpoch;
     const optimistic = { id: queueId, convId, text, timing, source: "daemon" as const, createdAt: Date.now(), ...(images?.length ? { images } : {}), ...(reply ? { replyTo: reply.id } : {}) };
     if (reply) this.queuedReplies.set(queueId, reply);
     // A new send from the chat clears the bubbles of earlier refused ones.
@@ -1255,7 +1257,7 @@ export class App {
     this.sidebar.addOptimisticQueue(optimistic);
     this.haptic("light");
     try {
-      await this.client.request({ type: "queue_message", queueId, convId, text, timing, ...(images?.length ? { images } : {}), ...(reply ? { replyTo: reply.id } : {}) }, {
+      await this.client.request({ type: "queue_message", queueId, deliveryEpoch, convId, text, timing, ...(images?.length ? { images } : {}), ...(reply ? { replyTo: reply.id } : {}) }, {
         timeoutMs: 20_000,
         accept: (e) => e.type === "ack",
         // Settled by the authoritative snapshot even if the ack is lost.

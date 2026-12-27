@@ -294,6 +294,7 @@ export class QueueOps {
     const creation = newChat ? app.captureNewChat(draftId) : null;
     const convId = opts.convId ?? newConversationId();
     const queueId = uuid().toLowerCase();
+    const deliveryEpoch = app.client.deliveryEpoch;
     const target = newChat ? "new-conversation" as const : "conversation" as const;
     const images = opts.images?.length ? opts.images : undefined;
     const reply = opts.reply;
@@ -309,7 +310,7 @@ export class QueueOps {
     app.haptic("light");
     try {
       await app.client.request({
-        type: "queue_message", queueId, convId, text: opts.text, timing: "message-end", source: "global-idle", target, waitTarget: opts.waitTarget, ...quoted,
+        type: "queue_message", queueId, deliveryEpoch, convId, text: opts.text, timing: "message-end", source: "global-idle", target, waitTarget: opts.waitTarget, ...quoted,
         ...(creation ? { folderId: app.ui.newChatFolderId.value, ...creation.overrides } : {}),
         ...(images ? { images } : {}), ...(opts.command ? { command: opts.command } : {}),
       }, {
