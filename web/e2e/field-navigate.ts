@@ -61,6 +61,40 @@ try {
   });
   await page.locator(".find-hit").nth(2).waitFor();
   assert.deepEqual(await page.locator(".find-preview").allTextContents(), ["Earlier question", "Question a", "Live question"]);
+  const keyboard = async (height: number) => {
+    await page.evaluate(height => {
+      const app = (window as any).__exoApp as App;
+      (app.bridge as FakeBridge).emit({ type: "keyboard", visible: !!height, height, duration: 0, curve: "linear" });
+    }, height);
+    await page.waitForFunction(h => getComputedStyle(document.querySelector(".sheet")!).bottom === h + "px", height);
+  };
+  await page.setViewportSize({ width: 844, height: 390 });
+  await page.evaluate(() => {
+    const root = document.documentElement.style;
+    root.setProperty("--sat", "0px");
+    root.setProperty("--sab", "21px");
+    root.setProperty("--sal", "59px");
+    root.setProperty("--sar", "59px");
+    const store = ((window as any).__exoApp as App).transcripts.get("a");
+    store.state.value = { ...store.current, window: { ...store.current.window, hasOlder: true, startIndex: 30 } };
+  });
+  await page.locator(".find-note").waitFor();
+  for (const height of [216, 253]) {
+    await keyboard(height);
+    const available = await page.locator(".find-results").evaluate(el => el.clientHeight);
+    assert.ok(available >= 44, `Find results have only ${available}px with a ${height}px keyboard`);
+    assert.ok(await page.locator(".find-hit").first().evaluate(el => {
+      const r = el.getBoundingClientRect();
+      return el.contains(document.elementFromPoint(r.left + r.width / 2, r.top + 22));
+    }));
+    const loadAll = page.locator(".find-note button");
+    await loadAll.scrollIntoViewIfNeeded();
+    assert.ok(await loadAll.evaluate(el => {
+      const r = el.getBoundingClientRect();
+      return el.contains(document.elementFromPoint(r.left + r.width / 2, r.top + r.height / 2));
+    }));
+  }
+  await keyboard(0);
   await page.evaluate(() => {
     const app = (window as any).__exoApp as App;
     (app.bridge as FakeBridge).emit({ type: "notifications.tapped", tap: { id: "b1", data: { convId: "b" } } });
@@ -80,14 +114,6 @@ try {
       images: [{ mediaType: "image/png", sizeBytes: 68, base64: "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=" }],
     }];
     app.queueOps.update = () => new Promise<void>((_, reject) => { w.rejectSave = () => reject(Error("offline")); });
-  });
-  await page.setViewportSize({ width: 844, height: 390 });
-  await page.evaluate(() => {
-    const root = document.documentElement.style;
-    root.setProperty("--sat", "0px");
-    root.setProperty("--sab", "21px");
-    root.setProperty("--sal", "59px");
-    root.setProperty("--sar", "59px");
   });
   await page.getByLabel("Queued message actions").tap();
   const edit = page.locator(".action-item", { hasText: /^Edit…/ });

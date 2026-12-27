@@ -1,5 +1,6 @@
 /* Find in chat sheet (PAR-331). */
 .find { display: flex; flex-direction: column; flex: 1; min-height: 0; }
+.find-controls { flex: none; }
 .find-bar { flex: none; display: flex; align-items: center; gap: 8px; padding: 0 12px 8px; }
 .find-input {
   flex: 1;
@@ -32,3 +33,13 @@
 .find-preview { font-size: calc(12.5px * var(--text-scale)); line-height: 1.45; overflow-wrap: anywhere; color: color-mix(in srgb, var(--text) 85%, transparent); }
 .find-preview mark { background: var(--search-background); color: var(--search-foreground); }
 .find-empty { padding: 24px 14px; text-align: center; }
+
+/* In landscape the keyboard can leave less than one row below the
+   search box and history note. Give results the full remaining height. */
+@container sheet (min-width: 450px) and (max-height: 235px) {
+  .find { flex-direction: row; }
+  .find-controls { width: 50%; overflow-y: auto; overscroll-behavior: contain; }
+  .find-note { flex-wrap: wrap; }
+  .find-note span { flex-basis: 160px; }
+  .find-results { min-width: 0; }
+}

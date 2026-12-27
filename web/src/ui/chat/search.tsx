@@ -185,17 +185,19 @@ function FindSheet({ store, onPick }: { store: TranscriptStore; onPick(key: stri
   };
   return (
     <div class="find">
-      <div class="find-bar">
-        <input class="find-input" type="search" placeholder="Search this conversation" aria-label="Search this conversation" value={query} autoFocus enterKeyHint="search"
-          onInput={(e) => setQuery((e.target as HTMLInputElement).value)} />
-        <span class="meta find-count" aria-live="polite">{debounced.trim() ? `${hits.length >= SEARCH_MAX_RESULTS ? "500+" : hits.length} result${hits.length === 1 ? "" : "s"}` : ""}</span>
-      </div>
-      {hasOlder && (
-        <div class="find-note meta">
-          <span>Search covers loaded history. Load earlier messages to search further.</span>
-          <button class="btn secondary" disabled={loadingAll} onClick={() => void loadAll()}>{loadingAll ? "Loading…" : "Load all & search"}</button>
+      <div class="find-controls">
+        <div class="find-bar">
+          <input class="find-input" type="search" placeholder="Search this conversation" aria-label="Search this conversation" value={query} autoFocus enterKeyHint="search"
+            onInput={(e) => setQuery((e.target as HTMLInputElement).value)} />
+          <span class="meta find-count" aria-live="polite">{debounced.trim() ? `${hits.length >= SEARCH_MAX_RESULTS ? "500+" : hits.length} result${hits.length === 1 ? "" : "s"}` : ""}</span>
         </div>
-      )}
+        {hasOlder && (
+          <div class="find-note meta">
+            <span>Search covers loaded history. Load earlier messages to search further.</span>
+            <button class="btn secondary" disabled={loadingAll} onClick={() => void loadAll()}>{loadingAll ? "Loading…" : "Load all & search"}</button>
+          </div>
+        )}
+      </div>
       <div class="find-results">
         {hits.map((h) => (
           <button class="find-hit" key={`${h.key}:${h.start}:${h.preview.length}`} onClick={() => { app.haptic("selection"); onPick(h.key, debounced); }}>

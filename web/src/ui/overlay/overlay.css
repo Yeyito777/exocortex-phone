@@ -27,7 +27,7 @@
   box-shadow: 0 -12px 40px rgb(0 0 0 / 0.45);
 }
 .overlay.shown .sheet { transform: translateY(0); }
-.sheet.tall { height: min(82%, calc(100% - var(--kb) - var(--sat) - 8px)); }
+.sheet.tall { container: sheet / size; height: min(82%, calc(100% - var(--kb) - var(--sat) - 8px)); }
 .sheet.tall .sheet-body { flex: 1; min-height: 0; overflow: hidden; display: flex; flex-direction: column; }
 .sheet-grabber { padding: 8px 16px 6px; touch-action: none; }
 .sheet-grabber > span {
