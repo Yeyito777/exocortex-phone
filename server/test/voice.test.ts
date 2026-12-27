@@ -263,6 +263,40 @@ describe("delivery", () => {
     expect(daemon.queued).toHaveLength(1);
   });
 
+  test("a queue error naming no speech cannot erase the paid transcript", async () => {
+    daemon.queueErrors.push(new Error("No speech service available"));
+    await boot(undefined, 0);
+    await inbox.receive("spoken", wav(9000), META);
+    await settled("spoken", "delivered");
+    expect(daemon.transcribed).toBe(1);
+    expect(daemon.queued.map(m => m.text)).toEqual([`${VOICE_MARKER}\nhello there`]);
+  });
+
+  test("manual retry after queue timeout and restart keeps the original paid transcript", async () => {
+    let now = META.createdAt;
+    daemon.transcripts = ["first answer", "different answer"];
+    const queue = daemon.queue.bind(daemon);
+    daemon.queue = async message => {
+      now += 8 * 24 * 60 * 60_000;
+      throw new Error("queue unavailable");
+    };
+    await boot(() => now);
+    await inbox.receive("paid", wav(9000), META);
+    await inbox.idle();
+    expect(inbox.status("paid")?.state).toBe("failed");
+    inbox.stop();
+    daemon.queue = queue;
+    await boot(() => now);
+    const retry = { ...META, createdAt: now, retry: true };
+    await inbox.receive("paid", wav(9000), retry);
+    await inbox.idle();
+    expect(inbox.status("paid")?.state).toBe("delivered");
+    expect(daemon.transcribed).toBe(1);
+    expect(daemon.queued).toHaveLength(1);
+    expect(daemon.queued[0]!.text).toMatch(/^\[Action Button voice message, recorded .+\]\nfirst answer$/);
+    expect(await readFile(join(dir, "voice", "paid.json"), "utf8")).not.toContain("first answer");
+  });
+
   test("transcription errors retry; a queue failure does not transcribe again", async () => {
     await boot(Date.now);
     daemon.transcripts = [new Error("provider 500")];

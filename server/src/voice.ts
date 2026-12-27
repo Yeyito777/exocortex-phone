@@ -158,16 +158,20 @@ export class VoiceInbox {
       if (this.discarded.has(id)) return null;
       const existing = this.records.get(id);
       if (existing && (!meta.retry || existing.state === "pending" || existing.state === "delivered")) return this.status(id);
-      await this.writeDurably(this.audioPath(id), audio);
+      // A manual retry can follow a week of queue failures. Keep the words
+      // and timestamp from the successful transcription, even across restart.
+      const original = existing?.transcript ? existing : undefined;
+      if (!original) await this.writeDurably(this.audioPath(id), audio);
       const now = this.now();
       const record: VoiceRecord = {
         id,
         state: "pending",
-        createdAt: meta.createdAt,
+        createdAt: original?.createdAt ?? meta.createdAt,
         receivedAt: now,
-        durationMs: meta.durationMs,
+        durationMs: original?.durationMs ?? meta.durationMs,
         attempts: 0,
         nextAttemptAt: now,
+        ...(original && { transcript: original.transcript, noticeSent: original.noticeSent }),
       };
       await this.writeDurably(this.recordPath(id), JSON.stringify(record));
       if (this.discarded.has(id)) return null;
@@ -326,7 +330,7 @@ export class VoiceInbox {
     } catch (err) {
       if (signal.aborted || this.records.get(record.id) !== record) return;
       const message = messageOf(err);
-      if (isNoSpeech(message)) return await this.settle(record, "no_speech");
+      if (record.transcript === undefined && isNoSpeech(message)) return await this.settle(record, "no_speech");
       await this.retryLater(record, message, signal);
     }
   }
