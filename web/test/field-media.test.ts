@@ -67,6 +67,77 @@ test("temporary failure to list interrupted audio does not lose the last segment
   expect(voice.savedFor("c1")?.segments.map(s => s.recordingId)).toEqual([...bridge.recordings.keys()]);
 });
 
+test("an empty native listing after interruption cannot turn a two-part upload into just the first part", async () => {
+  const { voice, bridge, daemon } = await ready();
+  await voice.start("c1");
+  await voice.pause();
+  await voice.resume();
+  bridge.stopFakeRecording();
+  // The shell also returns an empty array if directory enumeration fails.
+  bridge.handlers["audio.list"] = () => ({ recordings: [] });
+  daemon.on("transcribe_audio", (cmd, d) => d.reply(cmd, { type: "transcription_result", text: "both" }));
+  await voice.finish("c1");
+  expect(bridge.calls.filter(c => c.method === "audio.read")).toHaveLength(2);
+  expect(daemon.types().filter(t => t === "transcribe_audio")).toHaveLength(1);
+  expect(bridge.recordings.size).toBe(0);
+});
+
+for (const end of ["saved", "interrupted"] as const) {
+  test(`an empty native listing on cold start preserves the ${end} clip`, async () => {
+    const { voice, bridge } = await ready();
+    await voice.start("c1");
+    const id = bridge.recordingId!;
+    if (end === "saved") await voice.suspend();
+    else bridge.stopFakeRecording();
+    await until(() => !!bridge.storage.get("voice/c1")?.includes(id));
+    bridge.handlers["audio.list"] = () => ({ recordings: [] });
+    const restored = new App(bridge);
+    try {
+      await restored.voice.load();
+      expect(restored.voice.savedFor("c1")?.segments.map(s => s.recordingId)).toEqual([id]);
+      await restored.voice.start("c1");
+      expect(bridge.recordingId).toBeNull();
+      expect(bridge.calls.some(c => c.method === "audio.read" || c.method === "audio.delete")).toBe(false);
+      expect(bridge.storage.get("voice/c1")).toContain(id);
+      restored.voice.discard("c1");
+      expect(bridge.recordings.size).toBe(0);
+    } finally {
+      restored.dispose();
+    }
+  });
+}
+
+test("Retry with an unreadable second segment never uploads or deletes the first", async () => {
+  const { app, voice, bridge, daemon } = await ready();
+  await voice.start("c1");
+  await voice.pause();
+  await voice.resume();
+  await voice.suspend();
+  const ids = [...bridge.recordings.keys()];
+  const [first, second] = ids;
+  await until(() => !!bridge.storage.get("voice/c1")?.includes(second!));
+  app.dispose();
+  bridge.handlers["audio.list"] = () => ({ recordings: [bridge.recordings.get(first!)!.recording] });
+  bridge.handlers["audio.read"] = ({ recordingId }) => {
+    if (recordingId === second) throw new Error("locked");
+  };
+  daemon.on("transcribe_audio", (cmd, d) => d.reply(cmd, { type: "transcription_result", text: "both" }));
+  const restored = running = new App(bridge);
+  await restored.hydrate();
+  restored.start();
+  await until(() => restored.client.status.peek() === "ready" && restored.drafts.isLoaded && !!restored.voice.savedFor("c1"));
+  await restored.voice.finish("c1");
+  expect(daemon.types()).not.toContain("transcribe_audio");
+  expect(restored.drafts.get("c1")).toBe("");
+  expect(bridge.calls.filter(c => c.method === "audio.read")).toHaveLength(2);
+  expect([...bridge.recordings.keys()]).toEqual(ids);
+  expect(restored.voice.savedFor("c1")?.segments.map(s => s.recordingId)).toEqual(ids);
+  delete bridge.handlers["audio.read"];
+  await restored.voice.finish("c1");
+  expect(restored.drafts.get("c1")).toBe("both");
+  expect(bridge.recordings.size).toBe(0);
+});
+
 test("a late transcript cannot reset another chat's paused meter", async () => {
   const { app, voice, daemon, bridge } = await ready();
   let reply: (() => void) | undefined;

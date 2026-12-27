@@ -128,7 +128,7 @@ export class VoiceStore {
 
   // ── lifecycle ─────────────────────────────────────────────────────
 
-  /** Restore saved recordings, dropping references the shell no longer has. */
+  /** Restore saved recordings, filling in native metadata when available. */
   async load(): Promise<void> {
     const persist = this.app.persist;
     this.restoreState = "loading";
@@ -139,10 +139,10 @@ export class VoiceStore {
       this.restoreState = "failed";
       return;
     }
-    let present: Map<string, Recording> | null = null;
+    const present = new Map<string, Recording>();
     try {
       const res = await this.app.bridge.call("audio.list");
-      present = new Map(res.recordings.map((r) => [r.recordingId, r]));
+      for (const r of res.recordings) present.set(r.recordingId, r);
     } catch { /* keep everything we know about */ }
     const out = new Map(this.saved.peek());
     for (const value of Object.values(values)) {
@@ -151,7 +151,9 @@ export class VoiceStore {
       if (out.has(sv.draftId) || this.live.peek()?.storage.draftId === sv.draftId) continue;
       let segments = sv.segments;
       if (sv.current) segments = [...segments, { recordingId: sv.current, mimeType: "audio/wav", durationMs: 0, sizeBytes: 0, createdAt: sv.updatedAt ?? Date.now() }];
-      if (present) segments = segments.filter((s) => present!.has(s.recordingId)).map((s) => present!.get(s.recordingId)!);
+      // The shell omits an active recording and can return [] on a directory
+      // error. Only Retry reads the files. It needs every segment in order.
+      segments = segments.map(s => present.get(s.recordingId) ?? s);
       if (!segments.length) {
         void persist.remove(this.key(sv.draftId));
         continue;
@@ -159,7 +161,7 @@ export class VoiceStore {
       const restored: SavedVoice = { v: 1, draftId: sv.draftId, segments, updatedAt: sv.updatedAt ?? Date.now() };
       if (typeof sv.recoveredFor === "string") restored.recoveredFor = sv.recoveredFor;
       out.set(sv.draftId, restored);
-      if (restored.segments !== sv.segments || sv.current) void persist.setJSON(this.key(sv.draftId), restored);
+      if (sv.current) void persist.setJSON(this.key(sv.draftId), restored);
     }
     this.saved.value = out;
     this.restoreState = "ready";
@@ -344,13 +346,10 @@ export class VoiceStore {
     const live = this.live.peek();
     if (!live || live.current !== e.recordingId) return;
     this.stopTicker();
-    let rec: Recording | undefined;
-    try {
-      rec = (await this.app.bridge.call("audio.list")).recordings.find((r) => r.recordingId === e.recordingId);
-    } catch { /* fall back below */ }
+    const rec = await this.interruptedSegment(e.recordingId, live.currentStartedAt);
     const cur = this.live.peek();
     if (!cur || cur.current !== e.recordingId) return;
-    this.toSaved(cur, rec ?? { recordingId: e.recordingId, mimeType: "audio/wav", durationMs: Date.now() - cur.currentStartedAt, sizeBytes: 0, createdAt: cur.currentStartedAt });
+    this.toSaved(cur, rec);
     this.errorFor(cur.draftId).value = e.reason === "limit" ? VOICE_TEXT.limit : VOICE_TEXT.interrupted;
     this.app.notifyHaptic("warning");
   }
@@ -379,14 +378,17 @@ export class VoiceStore {
     try {
       return await this.app.bridge.call("audio.stop");
     } catch {
-      // Already stopped by the system: find it among the preserved recordings.
-      try {
-        return (await this.app.bridge.call("audio.list")).recordings.find((r) => r.recordingId === live.current) ?? null;
-      } catch {
-        // A temporary storage error must not erase our only reference.
-        return { recordingId: live.current, mimeType: "audio/wav", durationMs: Date.now() - live.currentStartedAt, sizeBytes: 0, createdAt: live.currentStartedAt };
-      }
+      return this.interruptedSegment(live.current, live.currentStartedAt);
     }
+  }
+
+  private async interruptedSegment(recordingId: string, createdAt: number): Promise<Recording> {
+    try {
+      const { recordings } = await this.app.bridge.call("audio.list");
+      const rec = recordings.find(r => r.recordingId === recordingId);
+      if (rec) return rec;
+    } catch { /* keep the ID even if native metadata is unavailable */ }
+    return { recordingId, mimeType: "audio/wav", durationMs: Date.now() - createdAt, sizeBytes: 0, createdAt };
   }
 
   async pause(): Promise<void> {
