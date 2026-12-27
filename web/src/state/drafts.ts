@@ -8,7 +8,7 @@
  */
 import type { MessageQuote } from "../daemon/types";
 import { signal, type Signal } from "@preact/signals";
-import { keySegment, type Persist } from "./persist";
+import { keySegment, ProtectedFiles, type Persist } from "./persist";
 
 export type RestoredPrompt = ({ createdId: string } | { messageKey: string }) & {
   files: string[];
@@ -48,21 +48,16 @@ export class DraftStore {
   private readonly drafts = new Map<string, Signal<string>>();
   /** Ids edited before the saved drafts were readable; written once loading succeeds. */
   private readonly dirtyBeforeLoad = new Set<string>();
-  readonly loadState = signal<DraftLoadState>("loading");
+  private readonly files = new ProtectedFiles("drafts/");
+  readonly loadState = this.files.state;
 
   constructor(private readonly persist: Persist) {}
 
   /** Load every stored draft. Text typed before the load finished is kept after the saved text. */
   async load(): Promise<void> {
-    this.loadState.value = "loading";
-    let values: Record<string, unknown>;
-    try {
-      values = await this.persist.readProtected("drafts/");
-    } catch {
-      this.loadState.value = "failed";
-      return;
-    }
-    for (const [key, value] of Object.entries(values)) {
+    const read = await this.files.read(this.persist);
+    if (!read) return;
+    for (const [key, value] of Object.entries(read.values)) {
       const d = value as Partial<Draft>;
       if (typeof d?.text !== "string") continue;
       const id = idFromStorage(key.slice("drafts/".length));
@@ -84,9 +79,16 @@ export class DraftStore {
         s.value = `${d.text}\n${s.value}`;
       }
     }
-    this.loadState.value = "ok";
-    for (const id of this.dirtyBeforeLoad) this.save(id);
-    this.dirtyBeforeLoad.clear();
+    read.finish();
+    for (const id of this.dirtyBeforeLoad) {
+      if (!this.canSave(id)) continue;
+      this.save(id);
+      this.dirtyBeforeLoad.delete(id);
+    }
+  }
+
+  canSave(id: string): boolean {
+    return this.files.canSave(`drafts/${storageId(id)}`);
   }
 
   get hasDeferredEdits(): boolean {
@@ -142,7 +144,7 @@ export class DraftStore {
     if (restoredFrom) this.restored.set(id, restoredFrom);
     else this.restored.delete(id);
     s.value = value;
-    if (this.loadState.peek() !== "ok") {
+    if (!this.canSave(id)) {
       this.dirtyBeforeLoad.add(id);
       return;
     }
@@ -159,7 +161,7 @@ export class DraftStore {
   setReturnedReply(id: string, reply?: Draft["returnedReply"]): void {
     if (reply) this.replies.set(id, reply);
     else if (!this.replies.delete(id)) return;
-    if (this.isLoaded) this.save(id);
+    if (this.canSave(id)) this.save(id);
     else this.dirtyBeforeLoad.add(id);
   }
 

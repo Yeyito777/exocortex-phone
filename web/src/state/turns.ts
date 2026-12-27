@@ -300,7 +300,7 @@ export class TurnOps {
     const images = msg.images ?? [];
     if (images.some((img) => !img.base64)) throw new Error(TURN_TEXT.imagesMissing);
     const { drafts, attachments, persist } = this.app;
-    if (!drafts.isLoaded || attachments.loadState.peek() !== "ok") throw new Error(TURN_TEXT.draftNotSaved);
+    if (!this.app.canSaveDraft(convId)) throw new Error(TURN_TEXT.draftNotSaved);
     const requireReviewed = () => {
       const current = this.app.transcripts.peek(convId)?.current.messages;
       if (!current || !sameSuffix(msg, reviewed.messages, current)) throw new Error(TURN_TEXT.historyChanged);

@@ -26,7 +26,7 @@ import { base64ToBytes, bytesToBase64, concatWav, wavDataBytes } from "../util/w
 import type { App } from "./app";
 import { MAX_DRAFT_CHARS, storageId, type Draft } from "./drafts";
 import { uuid } from "../util/id";
-import { keySegment } from "./persist";
+import { keySegment, ProtectedFiles } from "./persist";
 
 interface ProvisionalInsertion {
   restoredFrom: Draft["restoredFrom"];
@@ -98,7 +98,7 @@ export class VoiceStore {
   private attemptSeq = 0;
   private ticker: ReturnType<typeof setInterval> | null = null;
   private lastLevelAt = 0;
-  private restoreState: "loading" | "failed" | "ready" = "loading";
+  private readonly manifests = new ProtectedFiles("voice/");
   private readonly stops = new WeakMap<LiveSession, Promise<Recording | null>>();
   private starting: Promise<void> | null = null;
 
@@ -138,21 +138,15 @@ export class VoiceStore {
   /** Restore saved recordings, filling in native metadata when available. */
   async load(): Promise<void> {
     const persist = this.app.persist;
-    this.restoreState = "loading";
-    let values: Record<string, unknown>;
-    try {
-      values = await persist.readProtected("voice/");
-    } catch {
-      this.restoreState = "failed";
-      return;
-    }
+    const read = await this.manifests.read(persist);
+    if (!read) return;
     const present = new Map<string, Recording>();
     try {
       const res = await this.app.bridge.call("audio.list");
       for (const r of res.recordings) present.set(r.recordingId, r);
     } catch { /* keep everything we know about */ }
     const out = new Map(this.saved.peek());
-    for (const value of Object.values(values)) {
+    for (const value of Object.values(read.values)) {
       const sv = value as Partial<SavedVoice>;
       if (sv?.v !== 1 || typeof sv.draftId !== "string" || !Array.isArray(sv.segments)) continue;
       if (out.has(sv.draftId) || this.live.peek()?.storage.draftId === sv.draftId) continue;
@@ -176,7 +170,7 @@ export class VoiceStore {
       if (sv.current) void persist.setJSON(this.key(sv.draftId), restored);
     }
     this.saved.value = out;
-    this.restoreState = "ready";
+    read.finish();
   }
 
   /**
@@ -185,7 +179,7 @@ export class VoiceStore {
    * draft already holds another one or is recording.
    */
   adopt(draftId: string, recording: Recording): boolean {
-    if (this.restoreState !== "ready") return false;
+    if (!this.manifests.canSave(this.key(draftId))) return false;
     const cur = this.savedFor(draftId);
     if (cur) return cur.segments.some((s) => s.recordingId === recording.recordingId);
     if (this.live.peek()?.draftId === draftId) return false;
@@ -241,10 +235,10 @@ export class VoiceStore {
     if (this.jobs.peek().has(draftId)) return;
     // Starting now would replace the only durable reference to a previous
     // recording. Never start the mic later on behalf of a stale tap.
-    if (this.restoreState !== "ready") {
-      if (this.restoreState === "failed") {
+    if (!this.manifests.canSave(this.key(draftId))) {
+      if (this.manifests.state.peek() === "failed") {
         await this.load();
-        if (this.restoreState === "failed") {
+        if (!this.manifests.canSave(this.key(draftId))) {
           this.app.ui.toast("Saved recordings could not be read. Try again when this iPhone is unlocked.", "warning");
           return;
         }
@@ -629,7 +623,7 @@ export class VoiceStore {
       // The background flush may have run before the transcript arrived.
       // Keep the recording until this draft's own write is acknowledged.
       const drafts = this.app.drafts;
-      if (!drafts.isLoaded) throw new Error(VOICE_TEXT.storage);
+      if (!drafts.canSave(draftId)) throw new Error(VOICE_TEXT.storage);
       const previous = drafts.get(draftId);
       const restoredFrom = drafts.restoredFrom(draftId);
       this.insert(draftId, text);

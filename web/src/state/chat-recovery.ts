@@ -240,8 +240,9 @@ export class ChatRecovery {
   restoreQuotes(): void {
     const { drafts, chatReplies } = this.app;
     const scope = this.scope();
-    if (!scope || drafts.loadState.value !== "ok") return;
+    if (!scope || drafts.loadState.value === "loading") return;
     for (const [id, reply] of drafts.returnedReplies()) {
+      if (!drafts.canSave(id)) continue;
       if (reply.scope === scope) {
         const selected = chatReplies.peek().get(id);
         if (selected && selected !== reply.quote) drafts.setReturnedReply(id);
@@ -258,7 +259,7 @@ export class ChatRecovery {
     const { drafts, attachments, chatReplies, composer, ui, voice, persist } = this.app;
     const { convId, replyTo, attachments: files } = row;
     if (!this.rows.peek().includes(row) || ui.openConvId.peek() !== convId) return;
-    if (!drafts.isLoaded || attachments.loadState.peek() !== "ok") throw Error("Saved drafts are unavailable.");
+    if (!this.app.canSaveDraft(convId)) throw Error("Saved drafts are unavailable.");
     if (drafts.get(convId) || drafts.restoredFrom(convId) || attachments.get(convId).length
       || attachments.importingFor(convId).peek() || chatReplies.peek().has(convId)
       || ui.composerComposing.peek() || voice.phaseFor(convId) !== "idle"

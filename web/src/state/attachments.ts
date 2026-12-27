@@ -21,8 +21,7 @@ import type { ImageMediaType } from "../daemon/protocol/messages";
 import { uuid } from "../util/id";
 import { clipText } from "../util/text";
 import { inlineDocuments, trailingDocuments } from "../util/file-envelopes";
-import type { DraftLoadState } from "./drafts";
-import { keySegment, type Persist } from "./persist";
+import { keySegment, ProtectedFiles, type Persist } from "./persist";
 
 export const MAX_ATTACHMENTS = 6;
 export const MAX_DOCUMENT_TEXT = 120_000;
@@ -219,7 +218,8 @@ export type ImportSource = "photos" | "camera" | "files" | "paste";
 interface Saved { v: 1; draftId?: string; items: ComposerAttachment[] }
 
 export class AttachmentStore {
-  readonly loadState = signal<DraftLoadState>("loading");
+  private readonly files = new ProtectedFiles("attachments/");
+  readonly loadState = this.files.state;
   private readonly dirtyBeforeLoad = new Set<string>();
 
   get hasDeferredEdits(): boolean {
@@ -243,26 +243,27 @@ export class AttachmentStore {
 
   /** Restore saved attachments (cold start). Items added before the load keep their place after the saved ones. */
   async load(): Promise<void> {
-    this.loadState.value = "loading";
-    let values: Record<string, unknown>;
-    try {
-      values = await this.persist.readProtected("attachments/");
-    } catch {
-      this.loadState.value = "failed";
-      return;
-    }
+    const read = await this.files.read(this.persist);
+    if (!read) return;
     batch(() => {
-      for (const [key, value] of Object.entries(values)) {
+      for (const [key, value] of Object.entries(read.values)) {
         const saved = value as Partial<Saved>;
         if (saved?.v !== 1 || !Array.isArray(saved.items)) continue;
         const s = this.signalFor(saved.draftId ?? key.slice("attachments/".length));
         const ids = new Set(s.value.map((a) => a.id));
         s.value = [...saved.items.filter((a) => !ids.has(a.id)), ...s.value];
       }
-      this.loadState.value = "ok";
-      for (const id of this.dirtyBeforeLoad) this.schedule(id);
-      this.dirtyBeforeLoad.clear();
+      read.finish();
+      for (const id of this.dirtyBeforeLoad) {
+        if (!this.canSave(id)) continue;
+        this.schedule(id);
+        this.dirtyBeforeLoad.delete(id);
+      }
     });
+  }
+
+  canSave(draftId: string): boolean {
+    return this.files.canSave(this.storageKey(draftId));
   }
 
   signalFor(draftId: string): Signal<readonly ComposerAttachment[]> {
@@ -293,7 +294,7 @@ export class AttachmentStore {
     const s = this.signalFor(draftId);
     if (s.value === items) return;
     s.value = items;
-    if (this.loadState.peek() === "ok") this.schedule(draftId);
+    if (this.canSave(draftId)) this.schedule(draftId);
     else this.dirtyBeforeLoad.add(draftId);
   }
 

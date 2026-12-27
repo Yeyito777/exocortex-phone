@@ -22,7 +22,9 @@
  *   diag/log              LogEntry[] recent shell.log warn/error (ops/diagnostics.ts)
  *   diag/boots            BootRecord[] bundle boot history (ops/diagnostics.ts)
  */
+import { signal } from "@preact/signals";
 import type { Bridge } from "../bridge/types";
+import type { DraftLoadState } from "./drafts";
 
 export const KEY_SEGMENT = /[^A-Za-z0-9._-]/g;
 /** Make an arbitrary id safe as one storage key segment. */
@@ -39,6 +41,35 @@ export const FAILED_IMAGES_PREFIX = "chat/failedImages/";
 export const HELD_SENDS_PREFIX = "chat/heldSends/";
 const isDraft = (key: string) => key.startsWith(HELD_SENDS_PREFIX) || key === FAILED_SENDS_KEY || key.startsWith(FAILED_IMAGES_PREFIX)
   || /^(drafts|attachments|draftcfg|voice)\//.test(key);
+
+/** A rejected list or batch read gives us no safe keys. Malformed JSON
+ * identifies one file, so keep its edits in memory and retry only that file.
+ * Rereading other files could resurrect a draft cleared since startup. */
+export class ProtectedFiles {
+  readonly state = signal<DraftLoadState>("loading");
+  private damaged = new Set<string>();
+
+  constructor(private readonly prefix: string) {}
+
+  canSave(key: string): boolean {
+    return this.state.peek() === "ok" || (this.damaged.size > 0 && !this.damaged.has(key));
+  }
+
+  async read(persist: Persist) {
+    this.state.value = "loading";
+    const damaged = new Set<string>();
+    try {
+      const values = await persist.readProtected(this.prefix, { damaged, retry: this.damaged });
+      return { values, finish: () => {
+        this.damaged = damaged;
+        this.state.value = damaged.size ? "failed" : "ok";
+      } };
+    } catch {
+      this.state.value = "failed";
+      return null;
+    }
+  }
+}
 
 export class Persist {
   private timers = new Map<string, ReturnType<typeof setTimeout>>();
@@ -76,12 +107,13 @@ export class Persist {
   }
 
   /** For user work, a failed read must not look like an empty store. */
-  async readProtected(prefix: string): Promise<Record<string, unknown>> {
+  async readProtected(prefix: string, files?: { damaged: Set<string>; retry: ReadonlySet<string> }): Promise<Record<string, unknown>> {
     const { keys } = await this.bridge.call("storage.list", { prefix });
-    return this.readManyJSON(keys, undefined, true);
+    const selected = files?.retry.size ? keys.filter(key => files.retry.has(key)) : keys;
+    return this.readManyJSON(selected, undefined, { damaged: files?.damaged });
   }
 
-  private async readManyJSON(keys: string[], timing?: ReadTiming, listed = false): Promise<Record<string, unknown>> {
+  private async readManyJSON(keys: string[], timing?: ReadTiming, listed?: { damaged?: Set<string> }): Promise<Record<string, unknown>> {
     if (!keys.length) return {};
     const t0 = performance.now();
     const raw = await this.bridge.call("storage.getMany", { keys });
@@ -95,7 +127,11 @@ export class Persist {
     for (const [k, v] of Object.entries(raw)) {
       if (v == null) continue;
       kb[k] = Math.round(v.length / 1024);
-      try { out[k] = JSON.parse(v); } catch { /* corrupt entry */ }
+      try { out[k] = JSON.parse(v); } catch {
+        if (!listed) continue; // Optional caches can be omitted.
+        if (!listed.damaged) throw Error("Saved entry could not be read.");
+        listed.damaged.add(k);
+      }
     }
     timing?.({ storageMs: Math.round(t1 - t0), parseMs: Math.round(performance.now() - t1), kb });
     return out;

@@ -17,8 +17,7 @@ import type { DaemonClient } from "../daemon/client";
 import type { ConversationDefaults } from "../daemon/protocol/config";
 import type { ConversationDefaultsEvent, ConversationSummary } from "../daemon/types";
 import type { DaemonInfoStore } from "./daemon-info";
-import type { DraftLoadState } from "./drafts";
-import { keySegment, type Persist } from "./persist";
+import { keySegment, ProtectedFiles, type Persist } from "./persist";
 import {
   defaultEffort,
   modelInfo,
@@ -85,7 +84,8 @@ export function parseDraftConfig(raw: unknown): DraftConfig {
 }
 
 export class GenerationStore {
-  readonly loadState = signal<DraftLoadState>("loading");
+  private readonly files = new ProtectedFiles("draftcfg/");
+  readonly loadState = this.files.state;
   // A patch inherits unedited fields from disk. A replacement (including a
   // reset to defaults) supersedes every stored field, even if it is empty.
   private readonly beforeLoad = new Map<string, DraftConfig | null>();
@@ -109,16 +109,10 @@ export class GenerationStore {
   ) {}
 
   async load(): Promise<void> {
-    this.loadState.value = "loading";
-    let values: Record<string, unknown>;
-    try {
-      values = await this.persist.readProtected("draftcfg/");
-    } catch {
-      this.loadState.value = "failed";
-      return;
-    }
+    const read = await this.files.read(this.persist);
+    if (!read) return;
     const next = new Map(this.configs.value);
-    for (const [key, value] of Object.entries(values)) {
+    for (const [key, value] of Object.entries(read.values)) {
       const id = idFromStorage(key.slice("draftcfg/".length));
       const patch = this.beforeLoad.get(id);
       if (patch === null) continue;
@@ -127,9 +121,12 @@ export class GenerationStore {
       if (!isEmptyConfig(cfg)) next.set(id, cfg);
     }
     this.configs.value = next;
-    this.loadState.value = "ok";
-    for (const id of this.beforeLoad.keys()) this.save(id);
-    this.beforeLoad.clear();
+    read.finish();
+    for (const id of this.beforeLoad.keys()) {
+      if (!this.files.canSave(`draftcfg/${storageId(id)}`)) continue;
+      this.save(id);
+      this.beforeLoad.delete(id);
+    }
   }
 
   // ── drafts ──────────────────────────────────────────────────────
@@ -162,7 +159,7 @@ export class GenerationStore {
     if (isEmptyConfig(clean)) next.delete(draftId); else next.set(draftId, clean);
     this.configs.value = next;
     this.revisions.set(draftId, this.revision(draftId) + 1);
-    if (this.loadState.peek() !== "ok") {
+    if (!this.files.canSave(`draftcfg/${storageId(draftId)}`)) {
       const previous = this.beforeLoad.get(draftId);
       this.beforeLoad.set(draftId, patch && previous !== null ? { ...previous, ...cfg } : null);
       return;

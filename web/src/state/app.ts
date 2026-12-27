@@ -377,6 +377,10 @@ export class App {
     return states.includes("loading") ? "loading" : states.includes("failed") ? "failed" : "ok";
   }
 
+  canSaveDraft(id: string): boolean {
+    return this.drafts.canSave(id) && this.attachments.canSave(id);
+  }
+
   async loadDraftStorage(): Promise<void> {
     this.retryHeldWrite();
     this.readingFailedPhotos.value = true;
@@ -1217,7 +1221,7 @@ export class App {
       const prepared = current() && (!prepare || await prepare());
       if (!prepared || !current()) {
         if (this.chatRecovery.scope() !== scope || this.draftOccupied(draft, convId)
-          || !this.drafts.isLoaded || this.attachments.loadState.peek() !== "ok") {
+          || !this.canSaveDraft(draft)) {
           this.chatRecovery.keep(id, "unsent");
           return false;
         }
@@ -1499,9 +1503,8 @@ export class App {
    * replying. Only a live summary with our reserved id can settle a lost
    * reply. The first edit drops the marker, even if he retypes the same text. */
   private reconcileCreations(update?: ConversationSummary): void {
-    if (!this.drafts.isLoaded || this.attachments.loadState.peek() !== "ok") return;
     for (const [draftId, receipt] of this.restoredPrompts()) {
-      if (!("createdId" in receipt)) continue;
+      if (!("createdId" in receipt) || !this.canSaveDraft(draftId)) continue;
       const row = update ?? this.sidebar.authConversations.peek().get(receipt.createdId);
       if (!row || row.id !== receipt.createdId || !row.messageCount || this.sidebar.isOptimistic(row.id)) continue;
       this.clearRestore(draftId, receipt);
@@ -1522,15 +1525,15 @@ export class App {
         return false;
       });
     }
-    if (waiting || failures === "loading") return;
+    if (failures === "loading") return;
     for (const [draftId, receipt] of this.restoredPrompts()) {
-      if (!("messageKey" in receipt)) continue;
+      if (!("messageKey" in receipt) || !this.canSaveDraft(draftId)) continue;
       if (this.earlyMessageKeys.has(receipt.messageKey)
         || (e && someReceipt(e, (conv, id, at) => messageKey(conv, id, at) === receipt.messageKey))) {
         this.clearRestore(draftId, receipt, e);
       }
     }
-    if (!e && this.failedStorage.loadState.peek() === "ok") this.earlyMessageKeys.clear();
+    if (!e && !waiting && this.failedStorage.loadState.peek() === "ok") this.earlyMessageKeys.clear();
   }
 
   private clearRestore(draftId: string, receipt: RestoredPrompt, event?: Event): void {
@@ -1808,7 +1811,7 @@ export class App {
       const confirmed = e ? hasReceipt(e, f.convId, f.id, at)
         : this.earlyReceipts.has(f) || this.earlyMessageKeys.has(messageKey(f.convId, f.id, at));
       if (!confirmed) return true;
-      if (f.restored && (!this.drafts.isLoaded || (f.restoredFiles?.length && this.attachments.loadState.peek() !== "ok"))) {
+      if (f.restored && (!this.drafts.canSave(f.convId) || (f.restoredFiles?.length && !this.attachments.canSave(f.convId)))) {
         this.earlyReceipts.add(f);
         return true;
       }

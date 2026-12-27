@@ -151,7 +151,7 @@ export class QueueOps {
           if (pullBackText !== undefined) {
             // An edit while protected storage is unreadable would be kept
             // only in memory, with no queued copy left after a relaunch.
-            if (!this.app.drafts.isLoaded || this.app.attachments.loadState.peek() !== "ok") {
+            if (!this.app.canSaveDraft(original.convId)) {
               throw new Error("Saved drafts must be available before editing in the composer.");
             }
             this.app.drafts.requireRestoreRoom(original.convId, pullBackText);

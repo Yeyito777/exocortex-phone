@@ -52,6 +52,100 @@ async function phone(saved?: ReadonlyMap<string, string>, fingerprint = "SHA256:
 
 const transmissions = (d: FakeDaemon) => d.received.filter(c => c.type === "send_message" || c.type === "queue_message");
 
+const protectedEntries = {
+  "drafts/c1": { text: "saved", updatedAt: 1 },
+  "attachments/c1": { v: 1, draftId: "c1", items: [image] },
+  "voice/c1": { v: 1, draftId: "c1", segments: [{ recordingId: "old", sizeBytes: 3, mimeType: "audio/wav", durationMs: 20, createdAt: 1 }] },
+  "chat/failedSends": [{ convId: "c2", text: "earlier", id: "a", at: 1, reason: "old", restored: false }],
+};
+for (const [key, saved] of Object.entries(protectedEntries)) {
+  test(`a truncated read of ${key} cannot authorize overwriting it`, async () => {
+    const raw = JSON.stringify(saved);
+    const { app, daemon, bridge } = await phone(new Map([[key, raw]]), "SHA256:fake", b => {
+      b.handlers["storage.getMany"] = ({ keys }) => {
+        if (keys.includes(key)) return Object.fromEntries(keys.map((name: string) =>
+          [name, name === key ? raw.slice(0, -1) : b.storage.get(name) ?? null]));
+      };
+    });
+    if (key === "drafts/c1") app.drafts.set("c1", "new");
+    if (key === "attachments/c1") app.attachments.set("c1", [file]);
+    if (key === "voice/c1") await app.voice.start("c1");
+    if (key === "chat/failedSends") {
+      daemon.on("send_message", (cmd, d) => d.reply(cmd, { type: "error", message: "refused" }));
+      await app.submit("new");
+    }
+    await app.flush();
+    expect(bridge.storage.get(key)).toBe(raw);
+    delete bridge.handlers["storage.getMany"];
+    if (key === "voice/c1") {
+      await app.voice.load();
+      expect(app.voice.savedFor("c1")?.segments[0]?.recordingId).toBe("old");
+    } else {
+      expect(app.draftStorageState).toBe("failed");
+      await app.loadDraftStorage();
+      expect(app.draftStorageState).toBe("ok");
+      if (key === "drafts/c1") expect(app.drafts.get("c1")).toBe("saved\nnew");
+      if (key === "attachments/c1") expect(app.attachments.get("c1")).toEqual([image, file]);
+      if (key === "chat/failedSends") expect(app.failedSends.peek().map(f => f.text)).toEqual(["earlier", "new"]);
+    }
+  });
+}
+
+for (const prefix of ["drafts/", "attachments/"]) {
+  test(`a broken ${prefix} file blocks only its own pullback, with a narrow retry`, async () => {
+    const saved = new Map([
+      [prefix + "c1", "{"],
+      ["drafts/c2", JSON.stringify({ text: "ordinary", updatedAt: 1 })],
+      ["attachments/c2", JSON.stringify({ v: 1, draftId: "c2", items: [image] })],
+    ]);
+    const { app, daemon, bridge } = await phone(saved);
+    expect(app.drafts.get("c2")).toBe("ordinary");
+    expect(app.attachments.get("c2")).toEqual([image]);
+    app.drafts.clear("c2");
+    app.attachments.clear("c2");
+    await app.loadDraftStorage();
+    expect(app.drafts.get("c2")).toBe("");
+    expect(app.attachments.get("c2")).toEqual([]);
+    const items = ["c1", "c2"].map(convId => ({
+      id: "queue-" + convId, convId, text: "queued", createdAt: 1, timing: "next-turn" as const, source: "daemon" as const,
+    }));
+    app.handleEvent({ type: "queue_updated", messages: items });
+    daemon.on("unqueue_message", (cmd, d) => d.reply(cmd, { type: "ack" }));
+    expect(await app.queueOps.pullBack(items[1]!)).toBe(true);
+    expect(await app.queueOps.pullBack(items[0]!)).toBe(false);
+    expect(daemon.types().filter(t => t === "unqueue_message")).toHaveLength(1);
+    await app.flush();
+    expect(JSON.parse(bridge.storage.get("drafts/c2")!).text).toBe("queued");
+    expect(bridge.storage.get(prefix + "c1")).toBe("{");
+    expect(bridge.storage.has("attachments/c2")).toBe(false);
+    bridge.storage.delete(prefix + "c1");
+    await app.loadDraftStorage();
+    expect(app.draftStorageState).toBe("ok");
+    expect(await app.queueOps.pullBack(items[0]!)).toBe(true);
+  });
+}
+
+test("an unreadable voice manifest and draft settings leave another chat usable", async () => {
+  const { app, bridge, daemon } = await phone(new Map([["voice/c1", "{"], ["draftcfg/draft.first", "{"]]));
+  app.generation.patchDraftConfig("draft:first", { effort: "low" });
+  app.generation.patchDraftConfig("draft:second", { effort: "medium" });
+  await app.voice.start("c1");
+  expect(app.voice.busy).toBe(false);
+  daemon.on("transcribe_audio", (cmd, d) => d.reply(cmd, { type: "transcription_result", text: "spoken" }));
+  app.openConversation("c2");
+  await until(() => !!app.transcripts.peek("c2")?.current.loaded);
+  await app.voice.start("c2");
+  await app.voice.finish("c2");
+  await app.flush();
+  expect(bridge.storage.get("voice/c1")).toBe("{");
+  expect(JSON.parse(bridge.storage.get("drafts/c2")!).text).toBe("spoken");
+  expect(bridge.storage.get("draftcfg/draft.first")).toBe("{");
+  expect(JSON.parse(bridge.storage.get("draftcfg/draft.second")!).effort).toBe("medium");
+  bridge.storage.set("draftcfg/draft.first", JSON.stringify({ schemaVersion: 2, model: "m", effort: "medium" }));
+  await app.loadDraftStorage();
+  expect(app.generation.draftConfig("draft:first")).toMatchObject({ model: "m", effort: "low" });
+});
+
 const copies = (b: FakeBridge) => [...b.storage.keys()].filter(k => k.startsWith("chat/heldSends/"));
 
 async function readyChat(queued: boolean) {
