@@ -162,6 +162,60 @@ test("Messages view: late confirmation leaves a retyped draft and its new reply 
   expect(app.chatReplies.peek().get("c1")?.id).toBe("new");
 });
 
+for (const outcome of ["ack", "snapshot", "refusal", "new quote", "cancel", "typed", "photo"] as const) {
+  test(`/queue saves the selected reply with the entry (${outcome})`, async () => {
+    const { app, daemon } = await phone();
+    app.openConversation("c1");
+    await until(() => !!app.transcripts.peek("c1")?.current.loaded);
+    const other = { ...quote, id: "another" };
+    app.chatReplies.value = new Map([["c1", quote], ["c2", other]]);
+    const text = "bus /queue 5m";
+    app.drafts.set("c1", text);
+    const saving = app.submit(text);
+    await until(() => daemon.types().includes("queue_message"));
+    const cmd = daemon.received.find(c => c.type === "queue_message")!;
+    if (!cmd.queueId) throw Error("No queue id");
+    const row = app.queueOps.entry(cmd.queueId)!;
+    expect(app.chatReplies.peek().get("c1")).toBe(quote);
+    const preview = app.queueOps.replyFor(row);
+    if (outcome === "new quote") app.chatReplies.value = new Map([["c1", other], ["c2", other]]);
+    if (outcome === "cancel") app.clearReply("c1");
+    if (outcome === "typed") app.drafts.set("c1", "newer");
+    if (outcome === "photo") app.attachments.add("c1", [picture]);
+    if (outcome === "snapshot") daemon.push({ type: "queue_updated", messages: [{ ...row }] });
+    else if (outcome === "refusal") daemon.reply(cmd, { type: "error", message: "Full." });
+    else daemon.reply(cmd, { type: "ack" });
+    expect(await saving).toBe(outcome !== "refusal");
+    expect(cmd).toMatchObject({ source: "global-idle", text: "bus", replyTo: quote.id });
+    expect(row.replyTo).toBe(quote.id);
+    expect(preview).toEqual(quote);
+    expect(app.chatReplies.peek().get("c1")).toBe(outcome === "new quote" ? other
+      : outcome === "refusal" || outcome === "typed" || outcome === "photo" ? quote : undefined);
+    expect(app.chatReplies.peek().get("c2")).toBe(other);
+    if (outcome === "refusal") {
+      expect(app.drafts.get("c1")).toBe(text);
+      expect(app.queuedReplies.has(cmd.queueId)).toBe(false);
+    } else expect(app.queueOps.replyFor(app.queueOps.entry(cmd.queueId)!)).toEqual(quote);
+  });
+}
+
+test("bare /queue, deferred commands and new chats leave an existing reply alone", async () => {
+  const { app, daemon } = await phone();
+  daemon.on("queue_message", (cmd, d) => d.reply(cmd, { type: "ack" }));
+  app.openConversation("c1");
+  await until(() => !!app.transcripts.peek("c1")?.current.loaded);
+  app.chatReplies.value = new Map([["c1", quote]]);
+  expect(await app.submit("/queue")).toBe(true);
+  expect(await app.submit("/replay /queue 5m")).toBe(true);
+  expect(await app.submit("/compact /queue 5m")).toBe(true);
+  app.openConversation(null);
+  expect(await app.submit("first /queue 5m")).toBe(true);
+  const commands = daemon.received.filter(c => c.type === "queue_message");
+  expect(commands.map(c => c.command?.name ?? c.target)).toEqual(["/replay", "/compact", "new-conversation"]);
+  expect(commands.some(c => c.replyTo)).toBe(false);
+  expect(app.chatReplies.peek().get("c1")).toBe(quote);
+});
+
 for (const newChat of [false, true]) {
   test(`/queue: the live idle queue settles a lost reply from ${newChat ? "a new chat" : "an existing chat"}`, async () => {
     const { app, daemon, bridge } = await phone();
@@ -169,6 +223,7 @@ for (const newChat of [false, true]) {
     const draft = app.currentDraftId();
     const text = "bus /queue 5m";
     app.drafts.set(draft, text);
+    app.chatReplies.value = new Map([["c1", quote]]);
     app.attachments.set(draft, [picture]);
     const sending = app.submit(text);
     await until(() => daemon.types().includes("queue_message"));
@@ -178,16 +233,37 @@ for (const newChat of [false, true]) {
     expect(await sending).toBe(false);
     expect(app.drafts.get(draft)).toBe(text);
     expect(app.attachments.get(draft)).toEqual([picture]);
+    expect(app.chatReplies.peek().get("c1")).toBe(quote);
     const item = { id: cmd.queueId, convId: cmd.convId, createdAt: 1, text: "bus", source: "global-idle" as const, timing: "message-end" as const };
     app.handleEvent({ type: "queue_updated", messages: [{ ...item, id: "other" }] });
     expect(app.drafts.get(draft)).toBe(text);
     app.handleEvent({ type: "queue_updated", messages: [item] });
     expect(app.drafts.get(draft)).toBe("");
     expect(app.attachments.get(draft)).toEqual([]);
+    expect(app.chatReplies.peek().get("c1")).toBe(newChat ? quote : undefined);
     expect(app.composer.error(draft)).toBeNull();
     expect(daemon.types().filter(t => t === "queue_message")).toHaveLength(1);
   });
 }
+
+test("/queue: an acknowledgment after reconnect keeps the next photo's reply", async () => {
+  const { app, daemon, bridge } = await phone();
+  app.openConversation("c1");
+  await until(() => !!app.transcripts.peek("c1")?.current.loaded);
+  app.chatReplies.value = new Map([["c1", quote]]);
+  const saving = app.submit("bus /queue 5m");
+  await until(() => daemon.types().includes("queue_message"));
+  const cmd = daemon.received.find(c => c.type === "queue_message")!;
+  const entry = app.queueOps.entry(cmd.queueId!)!;
+  bridge.dropSSH();
+  expect(await saving).toBe(false);
+  app.attachments.add("c1", [picture]);
+  app.handleEvent({ type: "queue_updated", messages: [entry] });
+  expect(app.attachments.get("c1")).toEqual([picture]);
+  expect(app.drafts.get("c1")).toBe("");
+  expect(app.chatReplies.peek().get("c1")).toBe(quote);
+  expect(app.queueOps.replyFor(entry)).toEqual(quote);
+});
 
 test("/queue: delivery before the acknowledgement survives a dropped link", async () => {
   const { app, daemon, bridge } = await phone();

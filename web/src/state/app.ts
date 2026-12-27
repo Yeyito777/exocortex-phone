@@ -200,7 +200,7 @@ export class App {
   /** The reconnect page can beat the protected draft read at startup. */
   private readonly earlyReceipts = new WeakSet<FailedSend>();
   private readonly earlyMessageKeys = new Set<string>();
-  private readonly restoredReplies = new WeakMap<RestoredPrompt, MessageQuote>();
+  private readonly restoredReplies = new WeakMap<RestoredPrompt, { quote: MessageQuote; selected: boolean }>();
   /** Chat sends made while the link is down: held as `sending…` bubbles, sent once it's back (F9). */
   readonly heldSends = signal<readonly HeldSend[]>([]);
   /** Sends from an optimistic new chat wait for its creation receipt. */
@@ -1093,7 +1093,10 @@ export class App {
     // Anything typed, attached or quoted after this point belongs to the next one.
     if (attachments.length) this.attachments.clear(draftId);
     if (d.convId) this.drafts.clear(draftId);
-    const reply = d.idle || !d.convId ? undefined : d.reply ?? this.takeReply(d.convId);
+    // Capture a scheduled reply before any settings request. Its quote
+    // stays selected until the daemon accepts this queue entry.
+    const reply = !d.convId || d.idle?.command ? undefined
+      : d.reply ?? (d.idle ? this.chatReplies.peek().get(d.convId) : this.takeReply(d.convId));
     const fromChat = !!d.convId && !d.idle && (d.origin.fromChat ?? this.viewOf(d.convId) === "chat");
     const origin = { ...d.origin, draftId, fromChat, restoreAttachments: attachments };
     const waiting = d.convId && this.creating.get(d.convId);
@@ -1105,7 +1108,7 @@ export class App {
     }
     if (prepare && !await prepare()) {
       this.restoreDraft(draftId, origin.restoreText ?? d.body, attachments);
-      if (reply && d.convId) this.restoreReply(d.convId, reply);
+      if (reply && d.convId && !d.idle) this.restoreReply(d.convId, reply);
       return false;
     }
     return this.deliverNow({ ...d, origin, body, reply, ...(images.length ? { images } : {}) });
@@ -1129,7 +1132,7 @@ export class App {
         return Promise.resolve(this.holdSend(convId, body, images, origin, "link", reply));
       }
     }
-    if (idle) return this.queueOps.queueIdle({ convId, text: body, waitTarget: idle.waitTarget, origin, ...(images ? { images } : {}), ...(idle.command ? { command: idle.command } : {}) });
+    if (idle) return this.queueOps.queueIdle({ convId, text: body, waitTarget: idle.waitTarget, origin, reply, ...(images ? { images } : {}), ...(idle.command ? { command: idle.command } : {}) });
     if (!convId) return this.newConversation(body, this.ui.newChatFolderId.value, images, origin);
     if (this.isStreaming(convId)) {
       // The chat sends like a messaging app: no choice, the bubble shows as delivered.
@@ -1365,17 +1368,28 @@ export class App {
       if (!("messageKey" in receipt)) continue;
       if (this.earlyMessageKeys.has(receipt.messageKey)
         || (e && someReceipt(e, (conv, id, at) => messageKey(conv, id, at) === receipt.messageKey))) {
-        this.clearRestore(draftId, receipt);
+        this.clearRestore(draftId, receipt, e);
       }
     }
     if (!e && this.failedStorage.loadState.peek() === "ok") this.earlyMessageKeys.clear();
   }
 
-  private clearRestore(draftId: string, receipt: RestoredPrompt): void {
+  private clearRestore(draftId: string, receipt: RestoredPrompt, event?: Event): void {
     this.drafts.clear(draftId);
     for (const id of receipt.files) this.attachments.remove(draftId, id);
     const reply = this.restoredReplies.get(receipt);
-    if (reply && this.chatReplies.peek().get(draftId) === reply) this.clearReply(draftId);
+    if (reply) {
+      // A snapshot after a disconnect recreates the queued row. Preserve
+      // its original excerpt even when the target is on an older page.
+      if (event?.type === "queue_updated" && "messageKey" in receipt) {
+        const row = event.messages.find(q => q.replyTo === reply.quote.id && messageKey(q.convId, q.id) === receipt.messageKey);
+        if (row) this.queuedReplies.set(row.id, reply.quote);
+      }
+      // A scheduled quote was left selected during save. New photos can
+      // still be using it even when no new text invalidated the receipt.
+      const inUse = reply.selected && (this.attachments.get(draftId).length || this.attachments.importingFor(draftId).peek());
+      if (!inUse && this.chatReplies.peek().get(draftId) === reply.quote) this.clearReply(draftId);
+    }
     if (this.composer.error(draftId) === receipt.error) this.composer.setError(draftId, null);
   }
 
@@ -1607,12 +1621,13 @@ export class App {
   }): void {
     const { send, err, proof, reply } = recovery ?? {};
     const automatic = proof && uncertainDelivery(err) && !this.drafts.get(draftId);
+    const selected = !!reply && this.chatReplies.peek().get(draftId) === reply;
     this.restoreDraft(draftId, text, send?.restoreAttachments);
     if (reply) this.restoreReply(draftId, reply);
     if (automatic) {
       const receipt = { ...proof, files: send?.restoreAttachments?.map(a => a.id) ?? [], error: message };
       this.drafts.set(draftId, this.drafts.get(draftId), receipt);
-      if (reply) this.restoredReplies.set(receipt, reply);
+      if (reply) this.restoredReplies.set(receipt, { quote: reply, selected });
     }
     this.composer.setError(draftId, message);
     if (draftId !== this.currentDraftId()) this.ui.toast(message, "error");

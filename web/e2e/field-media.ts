@@ -40,6 +40,11 @@ try {
         bridge.handlers["channel.write"] = ({ data, channelId }) => {
           const cmd = JSON.parse(data);
           if (cmd.type === "ping") bridge.channels.get(channelId)?.push(JSON.stringify({ type: "pong", reqId: cmd.reqId }));
+          if (cmd.type === "queue_message") (window as any).saveQueue = () => {
+            const { convId, queueId: id, source, text, timing, replyTo, waitTarget } = cmd;
+            const row = { id, convId, text, source, timing, replyTo, waitTarget, createdAt: Date.now() };
+            bridge.channels.get(channelId)?.push(JSON.stringify({ type: "queue_updated", messages: [row] }));
+          };
           if (cmd.type === "abort" || cmd.type === "background_tool") bridge.channels.get(channelId)?.push(JSON.stringify({ type: "ack", reqId: cmd.reqId }));
         };
         storage.set("ui", JSON.stringify({ page: "chat", openConvId: "c1" }));
@@ -129,6 +134,35 @@ try {
   assert.equal(await editor.inputValue(), "");
   assert.equal(await page.locator(".att-remove").count(), 0);
   console.log("Draft discard respects active imports and changes during confirmation.");
+
+  // A delayed message carries its quote on the optimistic bubble and
+  // after the queue snapshot, even outside Chat. Never clear it early.
+  await page.evaluate(() => ((window as any).__exoApp as App).restoreReply("c1", { id: "k3f9a", author: "agent", at: 1, excerpt: "Which bus?" }));
+  await editor.fill("the next one /queue 5m");
+  await page.getByLabel("Send message", { exact: true }).tap();
+  await page.waitForFunction(() => !!(window as any).saveQueue);
+  const queued = page.locator(".row-user", { hasText: "the next one" });
+  const reply = page.locator(".reply-bar");
+  await queued.waitFor();
+  assert.ok(await reply.isVisible());
+  const visibleQuote = async () => {
+    const excerpt = queued.locator(".sent-quote-excerpt");
+    assert.ok(await excerpt.isVisible());
+    assert.equal(await excerpt.innerText(), "Which bus?");
+  };
+  await visibleQuote();
+  await page.evaluate(() => (window as any).saveQueue());
+  await reply.waitFor({ state: "detached" });
+  await visibleQuote();
+  await page.evaluate(() => ((window as any).__exoApp as App).setView("messages"));
+  await page.locator(".row-user.queued").waitFor();
+  await visibleQuote();
+  await page.evaluate(() => {
+    const app = (window as any).__exoApp as App;
+    app.handleEvent({ type: "queue_updated", messages: [] });
+    app.setView("chat");
+  });
+  console.log("A scheduled reply shows the picked quote, releasing it only after save.");
 
   // An aside can be replaced or receive another question while the
   // confirmation is open. Do not target the new work with the old tap.

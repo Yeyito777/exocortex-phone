@@ -195,6 +195,26 @@ describe("messages: escapes, macros, inline modifiers (PAR-203, 207, 209)", () =
     expect(sent(daemon, "send_message")).toEqual([]);
   });
 
+  test("/queue captures the selected quote before waiting on a model setting", async () => {
+    const { daemon, app } = await ready();
+    await inChat(app);
+    const original = { id: "k3f9a", author: "agent" as const, excerpt: "Which?", at: 1 };
+    const newer = { ...original, id: "s7k2q", excerpt: "When?" };
+    app.chatReplies.value = new Map([["c1", original]]);
+    daemon.on("set_effort", () => {});
+    daemon.on("queue_message", (cmd, d) => d.reply(cmd, { type: "ack" }));
+    const saving = app.submit("next /effort medium /queue");
+    await until(() => daemon.types().includes("set_effort"));
+    app.chatReplies.value = new Map([["c1", newer]]);
+    daemon.reply(daemon.received.find(c => c.type === "set_effort")!, { type: "ack" });
+    expect(await saving).toBe(true);
+    expect(sent(daemon, "queue_message")[0]).toMatchObject({ text: "next", replyTo: original.id });
+    expect(app.chatReplies.peek().get("c1")).toBe(newer);
+    expect(await app.submit("/queue list")).toBe(true);
+    expect(sent(daemon, "queue_message")[1]).toMatchObject({ text: "list", replyTo: newer.id });
+    expect(app.chatReplies.peek().has("c1")).toBe(false);
+  });
+
   test("/queue modifiers go to the daemon's global-idle queue; /compact /queue queues the command", async () => {
     const { daemon, app } = await ready();
     daemon.on("queue_message", (cmd, d) => d.reply(cmd, { type: "ack", convId: "c1" } as Event));

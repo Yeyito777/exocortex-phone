@@ -11,7 +11,7 @@
 import { effect, signal } from "@preact/signals";
 import { digestHex } from "../daemon/sidebar-cache";
 import { inlineLongSleepStartedAt, queuedInputEndsChronoSleep } from "../daemon/protocol/chrono";
-import type { ProviderId, ImageAttachment, QueuedCommandInvocation, QueuedMessageInfo, QueueTiming, QueueWaitTarget } from "../daemon/types";
+import type { ProviderId, ImageAttachment, MessageQuote, QueuedCommandInvocation, QueuedMessageInfo, QueueTiming, QueueWaitTarget } from "../daemon/types";
 import { showNotice } from "../commands/run";
 import { newConversationId, uuid } from "../util/id";
 import type { App, SendOrigin } from "./app";
@@ -253,7 +253,7 @@ export class QueueOps {
    * draft's explicit overrides). Reached through the submit pipeline
    * (`App.deliver`), which already expanded macros and resolved attachments.
    */
-  async queueIdle(opts: { convId: string | null; text: string; waitTarget: QueueWaitTarget; images?: ImageAttachment[]; command?: QueuedCommandInvocation; origin?: SendOrigin }): Promise<boolean> {
+  async queueIdle(opts: { convId: string | null; text: string; waitTarget: QueueWaitTarget; images?: ImageAttachment[]; command?: QueuedCommandInvocation; origin?: SendOrigin; reply?: MessageQuote }): Promise<boolean> {
     const { app } = this;
     const newChat = !opts.convId;
     const draftId = opts.origin?.draftId ?? app.currentDraftId();
@@ -262,15 +262,20 @@ export class QueueOps {
     const queueId = uuid().toLowerCase();
     const target = newChat ? "new-conversation" as const : "conversation" as const;
     const images = opts.images?.length ? opts.images : undefined;
+    const reply = opts.reply;
+    const quoted = reply ? { replyTo: reply.id } : {};
+    const unchanged = () => reply && app.chatReplies.peek().get(convId) === reply
+      && !app.drafts.get(draftId) && !app.attachments.get(draftId).length && !app.attachments.importingFor(draftId).peek();
+    if (reply) app.queuedReplies.set(queueId, reply);
     app.sidebar.addOptimisticQueue({
-      id: queueId, convId, text: opts.text, timing: "message-end", source: "global-idle", target, waitTarget: opts.waitTarget, createdAt: Date.now(),
+      id: queueId, convId, text: opts.text, timing: "message-end", source: "global-idle", target, waitTarget: opts.waitTarget, createdAt: Date.now(), ...quoted,
       ...(images ? { images } : {}), ...(opts.command ? { command: opts.command } : {}),
     });
     if (newChat) app.drafts.clear(draftId);
     app.haptic("light");
     try {
       await app.client.request({
-        type: "queue_message", queueId, convId, text: opts.text, timing: "message-end", source: "global-idle", target, waitTarget: opts.waitTarget,
+        type: "queue_message", queueId, convId, text: opts.text, timing: "message-end", source: "global-idle", target, waitTarget: opts.waitTarget, ...quoted,
         ...(creation ? { folderId: app.ui.newChatFolderId.value, ...creation.overrides } : {}),
         ...(images ? { images } : {}), ...(opts.command ? { command: opts.command } : {}),
       }, {
@@ -281,9 +286,10 @@ export class QueueOps {
       });
     } catch (err) {
       app.sidebar.removeQueued(queueId);
-      app.failQueue(convId, queueId, opts.text, { ...opts.origin, draftId }, err);
+      app.failQueue(convId, queueId, opts.text, { ...opts.origin, draftId }, err, unchanged() ? reply : undefined);
       return false;
     }
+    if (unchanged()) app.clearReply(convId);
     creation?.consume();
     const t = opts.waitTarget;
     showNotice(app, { convId: opts.convId, draftId }, `Queued: ${t.type === "global" ? "after all conversations are idle" : t.type === "delay" ? `in ${t.label}` : `after ${t.type === "folder" ? "📁 " : ""}${t.label}`}`);

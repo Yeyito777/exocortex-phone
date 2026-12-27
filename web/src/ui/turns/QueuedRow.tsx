@@ -73,10 +73,10 @@ export function QueuedRow({ q, delivered = false, group = null }: { q: QueuedMes
     ? notificationBubble(q.text, q.automation, AUTOMATION_LABELS[q.automation!.kind] ?? q.automation!.kind, (id) => app.sidebar.conversations.value.get(id)?.title?.split("\n")[0]).label
     : null;
   const waking = app.queueOps.delivering.value.has(q.id);
+  // Keep a scheduled message's quote visible when switching views.
+  const quote = app.queueOps.replyFor(q);
+  const agent = (quote && app.sidebar.conversations.value.get(q.convId)?.title?.split("\n")[0]) || "agent";
   if (delivered) {
-    // His reply (queue_message.replyTo): the quote he picked, else the message its id names.
-    const quote = app.queueOps.replyFor(q);
-    const agent = app.sidebar.conversations.value.get(q.convId)?.title?.split("\n")[0] || "agent";
     return (
       <div class={`row-user delivered${removing ? " removing" : ""}${groupClass(group)}`} data-key={`q:${q.id}`}>
         {quote && <QuoteRow quote={quote} agent={agent} mine />}
@@ -94,6 +94,7 @@ export function QueuedRow({ q, delivered = false, group = null }: { q: QueuedMes
   const label = [why, waking ? null : tuiQueueLabel(q), q.command?.name].filter(Boolean).join(" · ");
   return (
     <div class={`row-user ${waking ? "delivered" : "queued"}${automated ? " automated" : ""}${removing ? " removing" : ""}`} data-key={`q:${q.id}`}>
+      {quote && <QuoteRow quote={quote} agent={agent} mine />}
       <button class="queued-hit" aria-label={automated ? `Queued automated message, ${why!.replace(/^⚙ /, "")}: actions` : "Queued message actions"} onClick={() => openQueuedActions(app, q)} onContextMenu={onLong}>
         <div class="bubble">
           {text && <div class="bubble-text">{text}</div>}
