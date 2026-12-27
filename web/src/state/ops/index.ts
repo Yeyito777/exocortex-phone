@@ -65,6 +65,7 @@ export class Ops {
     this.notify = new CompletionNotifier(app);
     this.diagnostics = new DiagnosticsStore(app.bridge, app.persist, app.client.ssh);
     this.btw = new BtwStore({
+      scope: () => app.chatRecovery.scope(),
       send: (cmd, canWrite) => app.client.send(cmd, canWrite),
       uuid: () => uuid().toLowerCase(),
       refused: (convId, message) => {

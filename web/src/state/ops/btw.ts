@@ -192,6 +192,7 @@ export class BtwMutationReplay {
 }
 
 export interface BtwDeps {
+  scope(): string | undefined;
   send(cmd: Command, canWrite?: () => boolean): boolean;
   uuid(): string;
   refused(convId: string, message: string): void;
@@ -202,6 +203,7 @@ export interface BtwDeps {
 export class BtwStore {
   private readonly panels = new Map<string, Signal<BtwPanel | null>>();
   private readonly drafts = new Map<string, Signal<string>>();
+  private readonly scopes = new WeakMap<BtwMutation, string | undefined>();
   private readonly unwritten = new WeakSet<BtwMutation>();
   private readonly closing = new Map<string, { command: BtwMutation; panel: BtwPanel }>();
   readonly replay = new BtwMutationReplay();
@@ -339,6 +341,7 @@ export class BtwStore {
     const command: BtwMutation = {
       type: "btw_close", reqId: `btw-${this.deps.uuid()}`, convId, sessionId: panel.sessionId, expectedTurnId: beforeClose.turns.at(-1)?.id,
     };
+    this.scopes.set(command, this.deps.scope());
     this.replay.record(command);
     const sent = this.deps.send(command, () => this.closing.get(convId)?.command === command && this.closing.delete(convId));
     if (sent) this.closing.set(convId, { command, panel: beforeClose });
@@ -368,6 +371,7 @@ export class BtwStore {
     const request = { ...cmd, reqId: `btw-${this.deps.uuid()}` };
     if (!this.deps.send(request, () => this.canAsk(request))) return false;
     this.unwritten.add(request);
+    this.scopes.set(request, this.deps.scope());
     this.replay.record(request);
     return true;
   }
@@ -380,8 +384,11 @@ export class BtwStore {
     }
   }
 
-  /** After every reconnect handshake: re-send what the daemon has not confirmed. */
+  /** Keep an ambiguous question or close for its original daemon. A
+   * matching conversation id on another host cannot authorize replay. */
   replayUnresolved(send: (cmd: Command) => void): void {
-    for (const cmd of this.replay.values()) send(cmd);
+    const scope = this.deps.scope();
+    if (!scope) return;
+    for (const cmd of this.replay.values()) if (this.scopes.get(cmd) === scope) send(cmd);
   }
 }

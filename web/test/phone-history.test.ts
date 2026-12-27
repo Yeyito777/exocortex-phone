@@ -722,3 +722,31 @@ for (const mismatch of ["user", "different run", "short head", "missing head"] a
     expect(loads()).toHaveLength(2);
   });
 }
+
+for (const kind of ["start", "followup", "close"] as const) {
+  test(`reconnect replays an ambiguous aside ${kind} only on the original daemon`, async () => {
+    const { app, bridge, daemon } = await setup();
+    app.start();
+    await until(() => app.client.status.peek() === "ready");
+    const btw = app.ops.btw;
+    const fingerprint = bridge.ssh.hostKeyFingerprint;
+    if (kind !== "start") app.handleEvent({ type: "btw_snapshot", convId: "a", btw: {
+      sessionId: "s", query: "first", provider: "anthropic", model: "m", startedAt: 1, endedAt: 2,
+      phase: "complete", text: "answer", status: "Complete",
+    } });
+    if (kind === "close") expect(btw.close("a")).toBe(true);
+    else expect(btw.ask("a", "private question")).toBeNull();
+    await app.client.probe();
+    const commands = () => daemon.received.filter(c => c.type.startsWith("btw_"));
+    const original = commands()[0]!;
+    expect(original).toBeDefined();
+    for (const hostKeyFingerprint of ["SHA256:other", fingerprint]) {
+      bridge.dropSSH();
+      await until(() => app.client.status.peek() === "offline");
+      bridge.setSSH({ state: "connected", hostKeyFingerprint });
+      await until(() => app.client.status.peek() === "ready");
+      await app.client.probe();
+      expect(commands()).toEqual(hostKeyFingerprint === fingerprint ? [original, original] : [original]);
+    }
+  });
+}
