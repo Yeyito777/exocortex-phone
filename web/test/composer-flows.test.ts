@@ -195,6 +195,23 @@ describe("messages: escapes, macros, inline modifiers (PAR-203, 207, 209)", () =
     expect(sent(daemon, "send_message")).toEqual([]);
   });
 
+  for (const leading of [true, false]) {
+    test(`a slash in a ${leading ? "leading" : "trailing"} /queue target cannot change the model or the wait`, async () => {
+      const label = "Review /model opus";
+      const { daemon, app } = await ready({ conversations: [summary("c1"), summary("c2", { title: label })] });
+      daemon.on("queue_message", (cmd, d) => d.reply(cmd, { type: "ack" }));
+      await inChat(app);
+      const queue = "/queue " + label;
+      expect(await app.submit(leading ? queue + " check" : "check " + queue)).toBe(true);
+      expect(sent(daemon, "set_model")).toEqual([]);
+      expect(sent(daemon, "queue_message")[0]).toMatchObject({ text: "check", waitTarget: { type: "conversation", convId: "c2", label } });
+      // A real modifier after the target still expands.
+      expect(await app.submit("again " + queue + " /effort med")).toBe(true);
+      expect(sent(daemon, "set_effort")[0]?.effort).toBe("medium");
+      expect(sent(daemon, "queue_message")[1]).toMatchObject({ text: "again", waitTarget: { type: "conversation", convId: "c2" } });
+    });
+  }
+
   test("/queue captures the selected quote before waiting on a model setting", async () => {
     const { daemon, app } = await ready();
     await inChat(app);

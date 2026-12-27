@@ -142,6 +142,7 @@ export function resolveShorthands(env: SlashEnv, text: string): string {
     prompt: (raw) => leadingSuggestions(env, raw),
     inlineRoots: new Set(INLINE_COMMANDS.map((c) => c.name).filter((n) => n !== "/queue")),
     inlineArgs: (root) => ({ ...env.macros.args, ...env.inlineArgs(root) }),
+    queueTargetEnd: env.queueTargetEnd,
   });
   let out = text;
   for (const { start, end, replacement } of [...shorthands].reverse()) out = out.slice(0, start) + replacement + out.slice(end);
@@ -177,13 +178,18 @@ export function highlightSpans(env: SlashEnv, text: string): Span[] {
     }
     return v;
   };
+  const targets = new Map<number, number>();
+  let targetEnd = 0;
   for (const first of slashWords(text)) {
+    if (first.start < targetEnd) continue;
     const base = first.word;
     const isPrompt = first.start === start && commandNames.has(base);
     if (!isPrompt && !macroNames.has(base) && !inlineNames.has(base)) continue;
     let end = first.end;
     if (base === "/queue") {
-      spans.push({ start: first.start, end: env.queueTargetEnd(text, first.end) ?? end });
+      targetEnd = env.queueTargetEnd(text, first.end) ?? end;
+      targets.set(first.end, targetEnd);
+      spans.push({ start: first.start, end: targetEnd });
       continue;
     }
     let key = base;
@@ -201,6 +207,7 @@ export function highlightSpans(env: SlashEnv, text: string): Span[] {
     prompt: (raw) => leadingSuggestions(env, raw),
     inlineRoots: new Set(INLINE_COMMANDS.map((c) => c.name).filter((n) => n !== "/queue")),
     inlineArgs: (root) => ({ ...env.macros.args, ...env.inlineArgs(root) }),
+    queueTargetEnd: (_, end) => targets.get(end) ?? null,
   });
   for (const s of shorthands) spans.push({ start: s.start, end: s.end });
   // A queue title can itself contain a macro. The mirror appends every

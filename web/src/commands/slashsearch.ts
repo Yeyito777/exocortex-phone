@@ -194,6 +194,8 @@ export interface ShorthandSources {
   /** Inline modifier roots (no /queue). */
   inlineRoots: ReadonlySet<string>;
   inlineArgs: ArgRegistryFor;
+  /** Exact queue targets are names, even when they contain a command. */
+  queueTargetEnd?(text: string, commandEnd: number): number | null;
 }
 
 function inlineShorthand(text: string, root: WordPos, registry: ArgRegistry): SlashShorthand | null {
@@ -232,7 +234,13 @@ export function findSlashShorthands(text: string, src: ShorthandSources): SlashS
     }
   }
   const out: SlashShorthand[] = [];
+  let targetEnd = 0;
   for (const root of slashWords(text)) {
+    if (root.start < targetEnd) continue;
+    if (root.word === "/queue" && src.queueTargetEnd && text.includes("/", root.end)) {
+      targetEnd = src.queueTargetEnd(text, root.end) ?? root.end;
+      continue;
+    }
     if (!src.inlineRoots.has(root.word)) continue;
     const s = inlineShorthand(text, root, src.inlineArgs(root.word));
     if (s) out.push(s);
