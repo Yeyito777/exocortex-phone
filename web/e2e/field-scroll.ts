@@ -67,27 +67,34 @@ try {
   assert.ok(await scroller.evaluate((sc) => sc.scrollHeight - sc.clientHeight - sc.scrollTop <= 1));
   console.log(`Jump cue at ${gap}px, returned to tail`);
 
-  // Turn the phone while halfway through a single very tall paragraph.
-  const lineTop = () => page.evaluate(() => {
-    const text = document.querySelector('[data-key="answer"] .md p')!.firstChild!;
-    const range = document.createRange();
-    range.setStart(text, 2700);
-    range.setEnd(text, 2701);
-    return range.getBoundingClientRect().top - document.querySelector(".transcript")!.getBoundingClientRect().top;
-  });
-  await scroller.evaluate((sc, dy) => { sc.scrollTop += dy; }, await lineTop() - 10);
-  await page.waitForFunction(() => {
-    const a = ((window as any).__exoApp as App).ui.anchors.get("c1");
-    return a && !a.bottom && a.key === "answer";
-  });
-  const y = await lineTop();
-  assert.ok(Math.abs(y - 10) <= 1, String(y));
-  for (const viewport of [{ width: 844, height: 390 }, portrait]) {
-    await page.setViewportSize(viewport);
-    await frame();
-    const top = await lineTop();
-    console.log(`Character 2700 at y=${top} after rotation to ${viewport.width}`);
-    assert.ok(Math.abs(top - y) <= 23, `Lost the line while rotating: ${y} → ${top}`);
+  // Near the end of a tall paragraph, becoming wider can clamp scrollTop
+  // and emit a scroll before the resize observer has handled the rotation.
+  for (const index of [2700, 4300]) {
+    const lineTop = () => page.evaluate(index => {
+      const text = document.querySelector('[data-key="answer"] .md p')!.firstChild!;
+      const range = document.createRange();
+      range.setStart(text, index);
+      range.setEnd(text, index + 1);
+      return range.getBoundingClientRect().top - document.querySelector(".transcript")!.getBoundingClientRect().top;
+    }, index);
+    const previous = await page.evaluate(() => {
+      const saved = ((window as any).__exoApp as App).ui.anchors.get("c1");
+      return saved && !saved.bottom ? saved.offset : null;
+    });
+    await scroller.evaluate((sc, dy) => { sc.scrollTop += dy; }, await lineTop() - 10);
+    await page.waitForFunction(previous => {
+      const a = ((window as any).__exoApp as App).ui.anchors.get("c1");
+      return a && !a.bottom && a.key === "answer" && a.offset !== previous;
+    }, previous);
+    const y = await lineTop();
+    assert.ok(Math.abs(y - 10) <= 1, String(y));
+    for (const viewport of [{ width: 844, height: 390 }, portrait]) {
+      await page.setViewportSize(viewport);
+      await frame();
+      const top = await lineTop();
+      console.log(`Character ${index} at y=${top} after rotation to ${viewport.width}`);
+      assert.ok(Math.abs(top - y) <= 23, `Lost the line while rotating: ${y} → ${top}`);
+    }
   }
 
   // Work view shows streaming markdown. Keep reading the same columns through token updates.

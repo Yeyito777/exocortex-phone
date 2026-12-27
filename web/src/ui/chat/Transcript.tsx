@@ -974,6 +974,17 @@ function TranscriptBody({ store, state, previewing }: { store: TranscriptStore; 
   const onScroll = () => {
     const sc = scroller.current;
     if (!sc) return;
+    // Reflow can clamp scrollTop before ResizeObserver runs. That scroll
+    // belongs to the rotation, not a drag to the tail. Keep the old line
+    // until correct() can measure it at the new width.
+    const line = anchor.current?.line;
+    if (line && !follow.current && line.width !== sc.clientWidth && !app.ui.touching.peek()) {
+      layout.current.correct();
+      if (line.width === sc.clientWidth) {
+        lastTop.current = sc.scrollTop;
+        return;
+      }
+    }
     const top = sc.scrollTop;
     const dist = sc.scrollHeight - sc.clientHeight - top;
     // Our own scrollTop writes (incl. clamped ones) never change follow/anchor state. A scroll event
