@@ -478,3 +478,97 @@ test("double finish then immediately sending a photo preserves both on refusal",
   expect(app.attachments.get("c1")).toHaveLength(1);
   expect(bridge.recordings.size).toBe(0);
 });
+
+for (const phase of ["recording", "paused", "saved", "transcribing", "starting"] as const) {
+  test(`a ${phase} voice follow-up survives failed chat creation`, async () => {
+    const { app, voice, bridge, daemon } = await ready();
+    app.openConversation(null, { folderId: "f" });
+    const draft = app.currentDraftId();
+    const send = app.submit("first");
+    await until(() => daemon.types().includes("new_conversation"));
+    const provisional = app.currentDraftId();
+    const release = phase === "starting" ? delayStart(bridge) : null;
+    const starting = voice.start(provisional);
+    await until(() => !!bridge.recordingId);
+    if (!release) await starting;
+    const id = bridge.recordingId!;
+    expect(id).toBeTruthy();
+    if (phase === "paused") await voice.pause();
+    if (phase === "saved") await voice.suspend();
+    const transcription = phase === "transcribing" ? voice.finish(provisional) : undefined;
+    if (transcription) await until(() => daemon.types().includes("transcribe_audio"));
+    daemon.reply(daemon.received.find(c => c.type === "new_conversation")!, { type: "error", message: "refused" });
+    expect(await send).toBe(false);
+    release?.();
+    await starting;
+    if (transcription) {
+      daemon.reply(daemon.received.find(c => c.type === "transcribe_audio")!, { type: "transcription_result", text: "follow-up" } as Event);
+      await transcription;
+    }
+    await until(() => !voice.busy);
+    expect(app.currentDraftId()).toBe(draft);
+    expect(voice.savedFor(provisional)).toBeUndefined();
+    expect(app.drafts.get(provisional)).toBe("");
+    expect(voice.savedFor(draft)?.segments.map(s => s.recordingId)).toEqual([id]);
+    daemon.on("transcribe_audio", (cmd, d) => d.reply(cmd, { type: "transcription_result", text: "follow-up" } as Event));
+    await voice.finish(draft);
+    expect(bridge.storage.has(`voice/${provisional}`)).toBe(false);
+    expect(app.drafts.get(draft)).toBe("first follow-up");
+    expect(bridge.recordings.size).toBe(0);
+  });
+}
+
+test("a recovered clip and an older saved draft recording stay separate after reload", async () => {
+  const { app, voice, bridge, daemon } = await ready();
+  app.openConversation(null);
+  const draft = app.currentDraftId();
+  await voice.start(draft);
+  const first = bridge.recordingId;
+  await voice.suspend();
+  const send = app.submit("typed");
+  await until(() => daemon.types().includes("new_conversation"));
+  const provisional = app.currentDraftId();
+  await voice.start(provisional);
+  const second = bridge.recordingId;
+  await voice.suspend();
+  daemon.reply(daemon.received.find(c => c.type === "new_conversation")!, { type: "error", message: "refused" });
+  expect(await send).toBe(false);
+  const restored = new App(bridge);
+  try {
+    await restored.voice.load();
+    expect(restored.voice.savedFor(draft)?.segments.map(s => s.recordingId)).toEqual([first!]);
+    restored.voice.discard(draft);
+    expect(restored.voice.savedFor(draft)?.segments.map(s => s.recordingId)).toEqual([second!]);
+    expect(restored.voice.savedFor(provisional)).toBeUndefined();
+    restored.voice.discard(draft);
+    expect(bridge.recordings.size).toBe(0);
+  } finally {
+    restored.dispose();
+  }
+});
+
+test("recovery is durable while the provisional microphone is still stopping", async () => {
+  const { app, voice, bridge, daemon } = await ready();
+  app.openConversation(null);
+  const draft = app.currentDraftId();
+  const send = app.submit("typed");
+  await until(() => daemon.types().includes("new_conversation"));
+  const provisional = app.currentDraftId();
+  await voice.start(provisional);
+  const id = bridge.recordingId;
+  let release!: () => void;
+  bridge.handlers["audio.stop"] = () => {
+    const recording = bridge.stopFakeRecording();
+    return new Promise(resolve => { release = () => resolve(recording); });
+  };
+  daemon.reply(daemon.received.find(c => c.type === "new_conversation")!, { type: "error", message: "refused" });
+  expect(await send).toBe(false);
+  const restored = new App(bridge);
+  try {
+    await restored.voice.load();
+    expect(restored.voice.savedFor(draft)?.segments.map(s => s.recordingId)).toEqual([id!]);
+  } finally {
+    release();
+    restored.dispose();
+  }
+});

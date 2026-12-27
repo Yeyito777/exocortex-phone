@@ -52,6 +52,7 @@ export const VOICE_TEXT = {
 
 interface LiveSession {
   draftId: string;
+  recoveredFor?: string;
   phase: "permission" | "recording" | "paused";
   /** Finished native segments, in order. */
   segments: Recording[];
@@ -65,6 +66,8 @@ interface LiveSession {
 export interface SavedVoice {
   v: 1;
   draftId: string;
+  /** A failed provisional chat keeps its storage key but reopens on this draft. */
+  recoveredFor?: string;
   segments: Recording[];
   /** A native recording that was in progress when this was written (crash safety). */
   current?: string;
@@ -103,7 +106,13 @@ export class VoiceStore {
   }
 
   savedFor(draftId: string): SavedVoice | undefined {
-    return this.saved.value.get(draftId);
+    const saved = this.saved.value;
+    const own = saved.get(draftId);
+    if (own && !own.recoveredFor) return own;
+    // Keep independently recorded clips separate. Resolving the original
+    // reveals the next one, even if both survived a reload.
+    for (const sv of saved.values()) if (sv.recoveredFor === draftId) return sv;
+    return undefined;
   }
 
   errorFor(draftId: string): Signal<string | null> {
@@ -148,6 +157,7 @@ export class VoiceStore {
         continue;
       }
       const restored: SavedVoice = { v: 1, draftId: sv.draftId, segments, updatedAt: sv.updatedAt ?? Date.now() };
+      if (typeof sv.recoveredFor === "string") restored.recoveredFor = sv.recoveredFor;
       out.set(sv.draftId, restored);
       if (restored.segments !== sv.segments || sv.current) void persist.setJSON(this.key(sv.draftId), restored);
     }
@@ -162,7 +172,7 @@ export class VoiceStore {
    */
   adopt(draftId: string, recording: Recording): boolean {
     if (this.restoreState !== "ready") return false;
-    const cur = this.saved.peek().get(draftId);
+    const cur = this.savedFor(draftId);
     if (cur) return cur.segments.some((s) => s.recordingId === recording.recordingId);
     if (this.live.peek()?.draftId === draftId) return false;
     this.writeSaved(draftId, { v: 1, draftId, segments: [recording], updatedAt: recording.createdAt });
@@ -187,7 +197,7 @@ export class VoiceStore {
     const live = this.live.peek();
     if (!live) return;
     if (!live.segments.length && !live.current) return;
-    const sv: SavedVoice = { v: 1, draftId: live.draftId, segments: live.segments, ...(live.current ? { current: live.current } : {}), updatedAt: Date.now() };
+    const sv: SavedVoice = { v: 1, draftId: live.draftId, recoveredFor: live.recoveredFor, segments: live.segments, ...(live.current ? { current: live.current } : {}), updatedAt: Date.now() };
     // Kept out of `saved` while live (the strip shows instead of the retry banner).
     void this.app.persist.setJSON(this.key(live.draftId), sv);
   }
@@ -211,10 +221,10 @@ export class VoiceStore {
           return;
         }
       }
-      if (!this.saved.peek().has(draftId)) this.app.ui.toast("Checking saved recordings. Tap the mic again in a moment.");
+      if (!this.savedFor(draftId)) this.app.ui.toast("Checking saved recordings. Tap the mic again in a moment.");
       return;
     }
-    if (this.saved.peek().has(draftId)) {
+    if (this.savedFor(draftId)) {
       err.value = VOICE_TEXT.blocked;
       this.app.notifyHaptic("warning");
       return;
@@ -344,7 +354,7 @@ export class VoiceStore {
     const segments = last && live.current === last.recordingId ? [...live.segments, last] : live.segments;
     batch(() => {
       this.live.value = null;
-      this.writeSaved(live.draftId, segments.length ? { v: 1, draftId: live.draftId, segments, updatedAt: Date.now() } : null);
+      this.writeSaved(live.draftId, segments.length ? { v: 1, draftId: live.draftId, recoveredFor: live.recoveredFor, segments, updatedAt: Date.now() } : null);
     });
   }
 
@@ -457,16 +467,34 @@ export class VoiceStore {
       const jobs = new Map(this.jobs.peek());
       jobs.delete(draftId);
       this.jobs.value = jobs;
-      if (this.saved.peek().has(draftId)) this.errorFor(draftId).value = VOICE_TEXT.saved;
+      if (this.savedFor(draftId)) this.errorFor(draftId).value = VOICE_TEXT.saved;
     }
+  }
+
+  /** Bring the failed chat's recording back with its follow-up edits. */
+  recover(from: string, to: string): void {
+    const live = this.live.peek();
+    if (live?.draftId === from) {
+      // Persist before waiting for native stop. Keep the session's identity
+      // so pause/finish/suspend still join a single in-flight stop.
+      live.recoveredFor = to;
+      this.persistLive();
+      void this.suspend();
+      return;
+    }
+    // Cancel before moving draft text: an insertion still awaiting storage
+    // must be undone, and no late transcript can land on the vanished chat.
+    if (this.jobs.peek().has(from)) void this.cancel(from);
+    const clip = this.saved.peek().get(from);
+    if (clip) this.writeSaved(from, { ...clip, recoveredFor: to });
   }
 
   /** Discard the draft's saved recording (explicit user action). */
   discard(draftId: string): void {
-    const sv = this.saved.peek().get(draftId);
+    const sv = this.savedFor(draftId);
     if (!sv || this.jobs.peek().has(draftId)) return;
     for (const s of sv.segments) void this.app.bridge.call("audio.delete", { recordingId: s.recordingId }).catch(() => {});
-    this.writeSaved(draftId, null);
+    this.writeSaved(sv.draftId, null);
     this.errorFor(draftId).value = null;
     this.app.haptic("light");
   }
@@ -489,7 +517,7 @@ export class VoiceStore {
       this.toSaved(cur, rec);
       this.app.haptic("light");
     }
-    const sv = this.saved.peek().get(draftId);
+    const sv = this.savedFor(draftId);
     if (!sv || this.jobs.peek().has(draftId)) return;
     const err = this.errorFor(draftId);
     err.value = null;
@@ -554,7 +582,7 @@ export class VoiceStore {
       jobs.delete(draftId);
       batch(() => {
         this.jobs.value = jobs;
-        this.writeSaved(draftId, null);
+        this.writeSaved(sv.draftId, null);
         if (!this.live.peek()) {
           this.elapsedMs.value = 0;
           this.samples.value = new Array(WAVEFORM_SAMPLES).fill(0);

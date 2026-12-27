@@ -1220,6 +1220,7 @@ export class App {
       batch(() => {
         // The optimistic chat already had its own composer. Bring any follow-up
         // edits back before removing the only way to reach that draft.
+        this.voice.recover(convId, draftId);
         this.restoreDraft(draftId, this.drafts.get(convId));
         this.drafts.clear(convId);
         this.attachments.move(convId, draftId);
