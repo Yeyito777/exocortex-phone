@@ -284,4 +284,22 @@
     max-height: max(1.35em, calc(100cqh - var(--topbar-h) - var(--island-min) - 22px));
     overflow-y: auto;
   }
+
+  /* Accessibility sizes leave one row. Use the width for the reply and
+     the error so their close buttons stay clear of the header. */
+  .text-large .composer-anchor:has(.reply-bar, .composer-error) {
+    display: grid;
+    align-content: end;
+    grid-template-columns: minmax(0, 30%) minmax(0, 1fr);
+    grid-template-rows: minmax(0, auto) minmax(0, auto);
+    min-height: var(--island-min);
+  }
+  .text-large .composer-anchor:has(.reply-bar, .composer-error) .composer { grid-area: 1 / 2 / 3 / 3; min-width: 0; }
+  .text-large .reply-bar { grid-area: 1 / 1; min-width: 0; }
+  .text-large .composer-error { grid-area: 2 / 1; min-width: 0; padding-bottom: 0; }
+  .text-large .composer-error-text { max-height: 1.35em; }
+  .text-large .composer-error-close { height: 32px; margin-block: -4px; }
+  .text-large .att-tray { max-width: 32%; }
+  .text-large .att-chip { max-width: 100%; }
+  .text-large .att-remove { margin-right: 7px; }
 }

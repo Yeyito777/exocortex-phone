@@ -156,9 +156,9 @@ try {
   await chip.waitFor();
   await rotate(true, 216);
   const send = page.locator(".composer .send");
-  const checkSend = async () => {
+  const checkSend = async (keyboard = 216) => {
     const bottom = await send.evaluate(el => el.getBoundingClientRect().bottom);
-    assert.ok(bottom <= 390 - 216 - 8, `Send ends at ${bottom}, keyboard begins at 174`);
+    assert.ok(bottom <= 390 - keyboard - 8, `Send ends at ${bottom}, keyboard begins at ${390 - keyboard}`);
     await page.waitForFunction(() => {
       const el = document.querySelector<HTMLTextAreaElement>(".composer-grow textarea")!;
       return Math.abs(el.scrollHeight - el.clientHeight - el.scrollTop) <= 1;
@@ -184,17 +184,24 @@ try {
   await page.evaluate(() => ((window as any).__exoApp as App).composer.setError("c1",
     "Message exceeds the 12 MB attachment budget. Remove an item before sending."));
   await page.locator(".composer-error").waitFor();
-  await checkSend();
-  for (const selector of [".att-remove", ".reply-bar-close", ".composer-error-close", ".composer .send"]) {
-    assert.ok(await page.locator(selector).evaluate(el => {
-      const r = el.getBoundingClientRect();
-      return el.contains(document.elementFromPoint(r.left + r.width / 2, r.top + r.height / 2));
-    }), `${selector} is clipped behind another row`);
+  for (const size of [0, 6]) {
+    const height = size ? 253 : 216;
+    await page.evaluate(textSize => ((window as any).__exoApp as App).settings.update({ textSize }), size);
+    await page.waitForFunction(large => document.documentElement.classList.contains("text-large") === large, !!size);
+    await rotate(true, height);
+    await checkSend(height);
+    for (const selector of [".att-remove", ".reply-bar-close", ".composer-error-close", ".composer .send"]) {
+      assert.ok(await page.locator(selector).evaluate(el => {
+        const r = el.getBoundingClientRect();
+        return el.contains(document.elementFromPoint(r.left + r.width / 2, r.top + r.height / 2));
+      }), `${selector} is clipped behind another row at text size ${size}`);
+    }
   }
   await page.locator(".att-remove").tap();
   await page.locator(".att-tray").waitFor({ state: "hidden" });
   await send.tap();
   assert.deepEqual((await held()).at(-1), ["c1", draft, "m1"]);
+  await page.evaluate(() => ((window as any).__exoApp as App).settings.update({ textSize: 0 }));
   await rotate(false, 0);
   await chip.waitFor();
   await page.evaluate(() => ((window as any).__exoApp as App).sidebar.patch("c1", { tasks: [] }));
