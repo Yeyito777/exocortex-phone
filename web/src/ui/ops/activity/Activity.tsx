@@ -80,7 +80,10 @@ function onRow(app: App, convId: string, row: ActivityRow, close?: () => void, m
       message: `Exocortex subagent · ${formatTaskElapsed(task.startedAt)}`,
       actions: [
         { label: "Open conversation", run: () => { close?.(); app.openConversation(task.id); } },
-        { label: "Stop subagent", destructive: true, run: () => confirmAction({ title: "Stop this subagent?", message: row.title, confirm: "Stop subagent", run: () => app.abort(task.id) }) },
+        { label: "Stop subagent", destructive: true, run: () => confirmAction({
+          title: "Stop this subagent?", message: row.title, confirm: "Stop subagent",
+          run: () => app.turns.stop(task.id, { parentId: convId, startedAt: task.startedAt }),
+        }) },
       ],
     });
     return;

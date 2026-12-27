@@ -1074,6 +1074,28 @@ describe("turns", () => {
     expect(held).toMatchObject({ expectedStartedAt: 77 });
   });
 
+  for (const change of ["finished", "restarted", "renamed"] as const) {
+    test(`a subagent Stop confirmation stays bound to its Tasks entry when the child is ${change}`, async () => {
+      const { app, bridge, daemon } = await ready();
+      const child = { kind: "subagent" as const, id: "child", title: "Task", startedAt: 101 };
+      app.sidebar.patch("c1", { tasks: [child] });
+      let release!: () => void;
+      bridge.handlers["channel.write"] = p => {
+        if (p.data.includes("list_tasks")) return new Promise<void>(resolve => { release = resolve; });
+      };
+      daemon.on("abort", (cmd, d) => d.reply(cmd, { type: "ack" }));
+      app.client.send({ type: "list_tasks" });
+      await until(() => !!release);
+      const stop = app.turns.stop(child.id, { parentId: "c1", startedAt: child.startedAt });
+      app.sidebar.patch("c1", { tasks: change === "finished" ? [] : [
+        { ...child, title: "New title", startedAt: change === "restarted" ? 102 : 101 },
+      ] });
+      release();
+      await stop;
+      expect(daemon.types().filter(t => t === "abort")).toHaveLength(change === "renamed" ? 1 : 0);
+    });
+  }
+
   test("stop: each conversation has its own slot (a subagent's Stop never blocks the open chat's)", async () => {
     const { app, daemon } = await ready();
     daemon.push({ type: "streaming_started", convId: "c1", startedAt: 77, model: "m" } as Event);

@@ -68,7 +68,7 @@ export class TurnOps {
   }
 
   /** The logical turn survives a daemon restart. Older daemons only supply its clock. */
-  async stop(convId: string): Promise<void> {
+  async stop(convId: string, task?: { parentId: string; startedAt: number }): Promise<void> {
     if (this.stopping.peek().has(convId)) {
       this.app.ui.toast(TURN_TEXT.stopping, "warning");
       return;
@@ -87,6 +87,15 @@ export class TurnOps {
           timeoutMs: STOP_TIMEOUT_MS,
           // Stop never waits for readiness (PAR-020/264): it goes out on whatever channel exists.
           waitForReady: false,
+          // Subagents reuse their conversation id. Its Tasks row can end
+          // or restart under the confirmation sheet or a blocked upload.
+          beforeWrite: () => {
+            if (!task) return;
+            const tasks = this.app.sidebar.conversations.peek().get(task.parentId)?.tasks;
+            if (!tasks?.some(t => t.kind === "subagent" && t.id === convId && t.startedAt === task.startedAt)) {
+              throw new Error("This subagent task is no longer running.");
+            }
+          },
           accept: (e) => e.type === "ack",
           resolveOn: (e) => (e.type === "message_complete" || e.type === "streaming_stopped") && e.convId === convId,
         },
