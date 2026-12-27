@@ -5,7 +5,7 @@
 import { computed, signal } from "@preact/signals";
 import type { SSHState } from "../bridge/types";
 import type { Event, MessageQuote } from "../daemon/types";
-import type { App, FailedSend, HeldSend } from "./app";
+import type { App, ChatSubmission, FailedSend } from "./app";
 import { toImageAttachments, type ComposerAttachment } from "./attachments";
 import { storageId, type DraftLoadState } from "./drafts";
 import { HELD_SENDS_PREFIX, keySegment } from "./persist";
@@ -50,6 +50,7 @@ export class ChatRecovery {
   readonly loadState = signal<DraftLoadState>("loading");
   private readonly saved = signal<readonly KeptSend[]>([]);
   private readonly copies = new Map<string, StoredSend>();
+  private readonly admissions = new Map<string, Promise<void>>();
   private readonly transfers = new Map<string, () => void>();
   private readonly skip = new Set<string>();
   private loading?: Promise<void>;
@@ -90,7 +91,7 @@ export class ChatRecovery {
 
   /** One atomic file per bubble. Keep images once, among the original
    * attachments, even for a message with no caption. */
-  async protect(send: HeldSend, attempt?: HeldAttempt): Promise<boolean> {
+  async protect(send: ChatSubmission, attempt?: HeldAttempt): Promise<boolean> {
     const { scope, id, convId, at, text, replyTo, origin } = send;
     const attachments = origin.restoreAttachments ?? [];
     const original = origin.restoreText !== text ? origin.restoreText : undefined;
@@ -98,22 +99,49 @@ export class ChatRecovery {
     const key = keyFor(id);
     this.copies.set(id, record);
     if (this.loadState.peek() !== "ok") this.skip.add(key);
-    await this.app.persist.setJSON(key, record);
-    return this.copies.get(id) === record && !this.app.persist.isScheduled(key);
+    // Start each save now, but never allow a faster acknowledgement to
+    // admit a later tap to the channel first in this same chat.
+    const group = JSON.stringify([scope, convId]);
+    const prior = this.admissions.get(group);
+    const save = this.app.persist.setJSON(key, record);
+    const done = prior ? Promise.all([prior, save]).then(() => {}) : save;
+    this.admissions.set(group, done);
+    try {
+      await done;
+      return this.copies.get(id) === record && !this.app.persist.isScheduled(key);
+    } finally {
+      if (this.admissions.get(group) === done) this.admissions.delete(group);
+    }
   }
 
   nextOrder(): number { return this.order++; }
 
-  requireScope(send: HeldSend): void {
+  requireScope(send: ChatSubmission): void {
     if (this.scope() !== send.scope) throw new Error("The connection changed.");
   }
 
-  private remove(id: string): void {
+  private remove(id: string, confirmed = false): void {
     const key = keyFor(id);
     this.copies.delete(id);
     this.release(id);
     if (this.loadState.peek() !== "ok") this.skip.add(key);
-    void this.app.persist.remove(key);
+    if (!confirmed) {
+      void this.app.persist.remove(key);
+      return;
+    }
+    // Replace the payload on an exact receipt. A failed unlink or termination
+    // partway through cleanup must not show it as unconfirmed on next launch.
+    const { persist } = this.app;
+    void persist.setJSON(key, { v: 1, id, retired: true }).then(() => {
+      if (persist.isScheduled(key)) void persist.remove(key);
+      else this.cleanMarker(key);
+    });
+  }
+
+  /** Cleanup of an empty receipt can wait until next launch. A failed
+   * unlink here must not block updates as though a draft were unsaved. */
+  private cleanMarker(key: string): void {
+    void this.app.bridge.call("storage.remove", { key }).catch(() => {});
   }
 
   /** The channel changed during handoff. Leave the original on its
@@ -123,10 +151,10 @@ export class ChatRecovery {
     if (row) this.saved.value = [...this.saved.peek(), bubble(row)];
   }
 
-  retire(id?: string): void {
+  retire(id?: string, confirmed = false): void {
     if (!id || !this.copies.has(id)) return;
     if (this.saved.peek().some(row => row.id === id)) this.saved.value = this.saved.peek().filter(row => row.id !== id);
-    this.remove(id);
+    this.remove(id, confirmed);
   }
 
   /** Read photos one message at a time after first paint. A failed read
@@ -144,8 +172,12 @@ export class ChatRecovery {
       const next: KeptSend[] = [];
       for (const key of keys) {
         if (this.skip.has(key) || loaded.has(key)) continue;
-        const row = await this.app.persist.getJSON<StoredSend>(key);
+        const row = await this.app.persist.getJSON<StoredSend & { retired?: true }>(key);
         if (this.skip.has(key)) continue;
+        if (row?.retired === true && row.v === 1 && typeof row.id === "string" && key === keyFor(row.id)) {
+          this.cleanMarker(key);
+          continue;
+        }
         if (!row || row.v !== 1 || typeof row.id !== "string" || key !== keyFor(row.id)
           || typeof row.scope !== "string" || typeof row.text !== "string" || typeof row.convId !== "string"
           || typeof row.at !== "number" || !Array.isArray(row.attachments)
@@ -161,7 +193,7 @@ export class ChatRecovery {
         if (!this.copies.has(row.id)) return false;
         const receipt = proof(row);
         if (!receipt || !this.early.has(row.scope + receipt)) return true;
-        this.remove(row.id);
+        this.remove(row.id, true);
         return false;
       });
       if (kept.length) this.saved.value = [...this.saved.peek(), ...kept].sort((a, b) => a.at - b.at || a.order - b.order);
@@ -184,7 +216,7 @@ export class ChatRecovery {
     someReceipt(event, (convId, id, at) => {
       const key = messageKey(convId, id, at);
       const row = pending.get(key);
-      if (row) this.dismiss(row);
+      if (row) this.retire(row.id, true);
       if (waiting) {
         this.early.add(scope + key);
         if (this.early.size > 8192) this.early.delete(this.early.values().next().value!);

@@ -7,7 +7,7 @@
  *   ui                    UiSnapshot (page, open chat, scroll anchors, expanded folders)
  *   drafts/<id>           Draft (per conversation; `draft.<folderId|root>` for unsent new chats)
  *   draftcfg/<id>         DraftConfig: sparse model/effort/speed overrides of a draft (same ids; schemaVersion 2)
- *   chat/heldSends/<id>  Waiting chat sends, recovery only after relaunch
+ *   chat/heldSends/<id>  Chat submissions, recovery only after relaunch
  *   chat/failedSends      Refused sends and unconfirmed delivery receipts, without image bytes (F8)
  *   chat/failedImages/<id> Photos belonging to one such bubble, read after first paint
  *   cache/sidebar         { savedAt, conversations, folders }
@@ -43,7 +43,7 @@ const isDraft = (key: string) => key.startsWith(HELD_SENDS_PREFIX) || key === FA
 export class Persist {
   private timers = new Map<string, ReturnType<typeof setTimeout>>();
   private pendingValues = new Map<string, Producer>();
-  private readonly draftWrites = new Set<Promise<void>>();
+  private readonly draftWrites = new Map<Promise<void>, ReadonlyMap<string, Producer>>();
   private backgroundDrafts?: Set<string>;
   private readonly transfers = new Set<readonly string[]>();
 
@@ -214,8 +214,13 @@ export class Persist {
       }
     }, () => { /* retry the current draft at the next flush */ })
       .finally(() => this.draftWrites.delete(done));
-    this.draftWrites.add(done);
+    this.draftWrites.set(done, drafts);
     return done;
+  }
+
+  /** Include draft releases and retirements triggered by a completed flush. */
+  async settleDraftWrites(): Promise<void> {
+    while (this.draftWrites.size) await Promise.all(this.draftWrites.keys());
   }
 
   /** Do not let even pagehide erase the only on-disk copy during a
@@ -244,7 +249,14 @@ export class Persist {
     const produce = this.pendingValues.get(key);
     if (!produce) return;
     if (isDraft(key)) {
-      while (this.draftWrites.size) await Promise.all(this.draftWrites);
+      // An independent, uniquely keyed Chat copy cannot overwrite an unrelated
+      // draft. Preserve ordering for previous writes to that exact file.
+      const independent = key.startsWith(HELD_SENDS_PREFIX);
+      while (this.draftWrites.size) {
+        const writes = [...this.draftWrites].flatMap(([write, drafts]) => !independent || drafts.has(key) ? [write] : []);
+        if (!writes.length) break;
+        await Promise.all(writes);
+      }
       if (this.pendingValues.get(key) !== produce || this.deferred(key)) return;
     }
     this.timers.delete(key);
@@ -268,7 +280,7 @@ export class Persist {
     // Normally order background writes. A dying document may never run a
     // continuation, so pagehide must dispatch the newest values synchronously.
     if (mode !== "pagehide") {
-      while (this.draftWrites.size) await Promise.all(this.draftWrites);
+      while (this.draftWrites.size) await Promise.all(this.draftWrites.keys());
     }
     const entries: Record<string, string> = {};
     const drafts = new Map<string, Producer>();

@@ -91,8 +91,8 @@ function uncertainDelivery(err: unknown): boolean {
 const OLDER_PAGE_TURNS = 15;
 /** A protected store may remain unreadable for a whole session. */
 const EARLY_RECEIPT_LIMIT = 8192;
-/** A chat send held while the link is down (TUI sendecho.ts holdOfflineSend, F9). */
-export interface HeldSend {
+/** One recoverable Chat submission, retained until its receipt or refusal. */
+export interface ChatSubmission {
   scope: string;
   order: number;
   id: string;
@@ -101,10 +101,20 @@ export interface HeldSend {
   text: string;
   images?: ImageAttachment[];
   origin: SendOrigin;
-  /** What it waits for: the link, or its provider's sign-in (F19). */
-  waitingFor: "link" | "sign-in";
   /** The chat message it replies to. */
   replyTo?: MessageQuote;
+}
+
+/** Only sends made offline or signed out enter the live backlog (F9, F19). */
+export interface HeldSend extends ChatSubmission {
+  waitingFor: "link" | "sign-in";
+}
+
+interface ProtectedChat extends ChatSubmission {
+  attempt: HeldAttempt;
+  epoch?: string;
+  /** A ready send paints immediately, then checks this connection after saving. */
+  readyOn?: number;
 }
 
 interface FollowUp {
@@ -133,8 +143,8 @@ export interface SendOrigin {
   fromChat?: boolean;
   /** A cancelled selection, even with the reply bar empty again, supersedes this target. */
   replyVersion?: number;
-  /** Already consumed its draft and reply when the message was held. */
-  fromHeld?: HeldSend & { attempt: HeldAttempt; epoch?: string };
+  /** The payload and exact identity for this attempt at native handoff. */
+  protectedChat?: ProtectedChat;
 }
 
 /**
@@ -636,6 +646,7 @@ export class App {
     await Promise.all([this.persist.flush(mode), this.sidebarRowsTimer ? this.saveSidebarRows() : null]);
     this.chatRecovery.releaseSaved();
     this.retireArchivedHolds();
+    if (mode !== "pagehide") await this.persist.settleDraftWrites();
   }
 
   private sidebarRowsTimer: ReturnType<typeof setTimeout> | null = null;
@@ -1181,8 +1192,18 @@ export class App {
       }
       // The link can be ready while an earlier send still awaits its ack.
       // Join this chat's backlog so a new tap cannot overtake unsent messages.
-      if (!origin.fromHeld && this.heldSends.peek().some((h) => h.convId === convId)) {
-        return this.holdSend(convId, body, images, origin, "link", reply);
+      if (!origin.protectedChat) {
+        const scope = this.chatRecovery.scope();
+        if (!scope || this.heldSends.peek().some((h) => h.convId === convId)) {
+          return this.holdSend(convId, body, images, origin, "link", reply);
+        }
+        this.clearFailedSends(convId);
+        const id = uuid().toLowerCase();
+        this.chatRecovery.reserve(id, origin.draftId ?? convId);
+        origin = { ...origin, protectedChat: {
+          id, convId, scope, text: body, images, origin, replyTo: reply, at: Date.now(), order: this.chatRecovery.nextOrder(),
+          attempt: this.newChatAttempt(this.isStreaming(convId)), epoch: this.client.deliveryEpoch, readyOn: this.client.connections.peek(),
+        } };
       }
     }
     if (idle) return this.queueOps.queueIdle({ convId, text: body, waitTarget: idle.waitTarget, origin, reply, ...(images ? { images } : {}), ...(idle.command ? { command: idle.command } : {}) });
@@ -1242,18 +1263,22 @@ export class App {
 
   async sendMessage(convId: string, text: string, images?: ImageAttachment[], send: SendOrigin = {}, reply?: MessageQuote): Promise<boolean> {
     const store = this.transcripts.get(convId);
-    const startedAt = send.fromHeld?.attempt.startedAt ?? Date.now();
+    const startedAt = send.protectedChat?.attempt.startedAt ?? Date.now();
     const chat = send.fromChat ?? this.viewOf(convId) === "chat";
-    const directSendId = send.fromHeld ? send.fromHeld.attempt.id : this.client.directSendIds ? uuid().toLowerCase() : undefined;
-    const deliveryEpoch = send.fromHeld ? send.fromHeld.epoch : this.client.deliveryEpoch;
+    const directSendId = send.protectedChat ? send.protectedChat.attempt.id : this.client.directSendIds ? uuid().toLowerCase() : undefined;
+    const deliveryEpoch = send.protectedChat ? send.protectedChat.epoch : this.client.deliveryEpoch;
     const identity = directSendId ? { directSendId } : {};
     // Held sends already cleared older failures on submit. Draining the
     // backlog must not hide a refusal that arrived after that tap.
-    if (chat && !send.fromHeld) this.clearFailedSends(convId);
+    if (chat && !send.protectedChat) this.clearFailedSends(convId);
     const summary = this.sidebar.conversations.value.get(convId);
     store.dispatch({ type: "local_send", text, startedAt, ...identity, ...(summary?.model ? { model: summary.model } : {}), ...(images ? { images } : {}), ...(reply ? { replyTo: reply } : {}) });
     this.haptic("light");
     try {
+      if (send.protectedChat?.readyOn !== undefined && !await this.saveReadyChat(send.protectedChat)) {
+        store.dispatch({ type: "local_send_failed", startedAt, ...identity });
+        return false;
+      }
       // Older daemons can acknowledge by starting the turn alone. Once a peer
       // echo claims this timestamp, its stream start cannot confirm our send.
       let peerEcho = false;
@@ -1261,7 +1286,7 @@ export class App {
         type: "send_message", convId, text, startedAt, ...(directSendId ? { directSendId, acceptAck: true, deliveryEpoch } : {}),
         ...(images?.length ? { images } : {}), ...(reply ? { replyTo: reply.id } : {}),
       }, {
-        beforeWrite: send.fromHeld && (() => this.chatRecovery.requireScope(send.fromHeld!)),
+        beforeWrite: send.protectedChat && (() => this.requireChatConnection(send.protectedChat!)),
         accept: (e) => e.type === "ack",
         resolveOn: (e) => {
           if (directSendId) return hasReceipt(e, convId, directSendId, startedAt);
@@ -1272,7 +1297,7 @@ export class App {
           return false;
         },
       });
-      this.chatRecovery.retire(send.fromHeld?.id);
+      this.chatRecovery.retire(send.protectedChat?.id, true);
       store.dispatch({ type: "local_send_accepted", startedAt, ...identity });
       return true;
     } catch (err) {
@@ -1291,24 +1316,28 @@ export class App {
   }
 
   async queueMessage(convId: string, text: string, timing: QueueTiming, images?: ImageAttachment[], send: SendOrigin = {}, reply?: MessageQuote): Promise<boolean> {
-    const queueId = send.fromHeld?.attempt.id ?? uuid().toLowerCase();
-    const deliveryEpoch = send.fromHeld ? send.fromHeld.epoch : this.client.deliveryEpoch;
+    const queueId = send.protectedChat?.attempt.id ?? uuid().toLowerCase();
+    const deliveryEpoch = send.protectedChat ? send.protectedChat.epoch : this.client.deliveryEpoch;
     const optimistic = { id: queueId, convId, text, timing, source: "daemon" as const, createdAt: Date.now(), ...(images?.length ? { images } : {}), ...(reply ? { replyTo: reply.id } : {}) };
     if (reply) this.queuedReplies.set(queueId, reply);
     // A new send from the chat clears the bubbles of earlier refused ones.
-    if (send.fromChat && !send.fromHeld) this.clearFailedSends(convId);
+    if (send.fromChat && !send.protectedChat) this.clearFailedSends(convId);
     this.sidebar.addOptimisticQueue(optimistic);
     this.haptic("light");
     try {
+      if (send.protectedChat?.readyOn !== undefined && !await this.saveReadyChat(send.protectedChat)) {
+        this.sidebar.removeQueued(queueId);
+        return false;
+      }
       await this.client.request({ type: "queue_message", queueId, deliveryEpoch, convId, text, timing, ...(images?.length ? { images } : {}), ...(reply ? { replyTo: reply.id } : {}) }, {
         timeoutMs: 20_000,
-        beforeWrite: send.fromHeld && (() => this.chatRecovery.requireScope(send.fromHeld!)),
+        beforeWrite: send.protectedChat && (() => this.requireChatConnection(send.protectedChat!)),
         accept: (e) => e.type === "ack",
         // Settled by the authoritative snapshot even if the ack is lost.
         resolveOn: (e) => hasReceipt(e, convId, queueId)
           || (e.type === "queue_updated" && !!e.settledQueueIds?.includes(queueId)),
       });
-      this.chatRecovery.retire(send.fromHeld?.id);
+      this.chatRecovery.retire(send.protectedChat?.id, true);
       return true;
     } catch (err) {
       this.sidebar.removeQueued(queueId);
@@ -1535,6 +1564,43 @@ export class App {
     else if (saved) this.drafts.setReturnedReply(id);
   }
 
+  private newChatAttempt(queued: boolean): HeldAttempt {
+    return queued ? { id: uuid().toLowerCase() }
+      : { id: this.client.directSendIds ? uuid().toLowerCase() : undefined, startedAt: Date.now() };
+  }
+
+  /** Wait for storage outside the channel writer so other chats and pings
+   * can still proceed. Never convert a refused ready send into a live retry. */
+  private async saveReadyChat(send: ProtectedChat): Promise<boolean> {
+    if (!await this.chatRecovery.protect(send, send.attempt)) return this.chatNotSaved(send);
+    this.chatRecovery.release(send.id);
+    this.requireChatConnection(send);
+    return true;
+  }
+
+  private requireChatConnection(send: ProtectedChat): void {
+    this.chatRecovery.requireScope(send);
+    if (send.readyOn === undefined) return;
+    if (this.client.status.peek() !== "ready" || this.client.connections.peek() !== send.readyOn) throw Error("The connection changed.");
+    if (this.signedOutProvider(send.convId)) throw Error("The provider signed out.");
+  }
+
+  private chatNotSaved(send: ChatSubmission): false {
+    const { id, convId, scope, origin, text, images, replyTo: reply, at } = send;
+    const draft = origin.draftId ?? convId;
+    if (this.chatRecovery.scope() !== scope) this.chatRecovery.keep(id);
+    else if (this.drafts.get(draft) || this.attachments.get(draft).length || this.attachments.importingFor(draft).peek()
+      || this.chatReplies.peek().has(convId) || this.voice.phaseFor(draft) !== "idle") {
+      // Archive separately, leaving the old disk draft in place until safe.
+      this.recordFailedSend({ id, at, convId, text, images, replyTo: reply,
+        reason: "Protected storage is unavailable." }, origin, id);
+    } else {
+      this.failSend(draft, origin.restoreText ?? text, "Message not sent. Protected storage is unavailable.", { send: origin, reply, err: null });
+      this.chatRecovery.retire(id);
+    }
+    return false;
+  }
+
   /**
    * Hold a chat send while the link is down (F9): it is sent once the client
    * is ready again, its start that moment, so Working and the reply's time
@@ -1553,20 +1619,7 @@ export class App {
     this.clearFailedSends(convId);
     const held: HeldSend = { id, scope, order: this.chatRecovery.nextOrder(), convId, at: Date.now(),
       text, ...(images?.length ? { images } : {}), origin, waitingFor, ...(reply ? { replyTo: reply } : {}) };
-    if (!await this.chatRecovery.protect(held)) {
-      if (this.chatRecovery.scope() !== scope) this.chatRecovery.keep(held.id);
-      else if (this.drafts.get(draft) || this.attachments.get(draft).length || this.attachments.importingFor(draft).peek()
-        || this.chatReplies.peek().has(convId) || this.voice.phaseFor(draft) !== "idle") {
-        // This draft has a new owner. Archive the original separately and
-        // leave the old on-disk draft in place until the archive is safe.
-        this.recordFailedSend({ id: held.id, at: held.at, convId, text, images, replyTo: reply,
-          reason: "Protected storage is unavailable." }, origin, held.id);
-      } else {
-        this.failSend(draft, origin.restoreText ?? text, "Message not sent. Protected storage is unavailable.", { send: origin, reply, err: null });
-        this.chatRecovery.retire(held.id);
-      }
-      return false;
-    }
+    if (!await this.chatRecovery.protect(held)) return this.chatNotSaved(held);
     this.chatRecovery.release(id);
     this.waitingSends.value = [...this.waitingSends.peek(), held];
     this.haptic("light");
@@ -1610,8 +1663,7 @@ export class App {
         const connection = this.client.connections.peek();
         const epoch = this.client.deliveryEpoch;
         const queued = this.isStreaming(next.convId);
-        const attempt: HeldAttempt = queued ? { id: uuid().toLowerCase() }
-          : { id: this.client.directSendIds ? uuid().toLowerCase() : undefined, startedAt: Date.now() };
+        const attempt = this.newChatAttempt(queued);
         const saved = await this.chatRecovery.protect(next, attempt);
         if (!saved || this.client.status.peek() !== "ready" || connection !== this.client.connections.peek()
           || this.chatRecovery.scope() !== next.scope || this.signedOutProvider(next.convId)
@@ -1625,7 +1677,7 @@ export class App {
         this.waitingSends.value = this.waitingSends.peek().filter((send) => send !== next);
         await this.deliverNow({
           convId: next.convId, body: next.text, images: next.images,
-          origin: { ...next.origin, fromHeld: { ...next, attempt, epoch } }, reply: next.replyTo,
+          origin: { ...next.origin, protectedChat: { ...next, attempt, epoch } }, reply: next.replyTo,
         });
       }
     } finally {
@@ -1635,8 +1687,8 @@ export class App {
 
   /** Restore the original message only to an empty composer. Keep the bubble until the next send or a receipt. */
   private recordFailedSend(f: Omit<FailedSend, "restored">, send: SendOrigin, withheldId?: string): void {
-    if (send.fromHeld && this.chatRecovery.scope() !== send.fromHeld.scope) {
-      this.chatRecovery.keep(send.fromHeld.id);
+    if (send.protectedChat && this.chatRecovery.scope() !== send.protectedChat.scope) {
+      this.chatRecovery.keep(send.protectedChat.id);
       return;
     }
     const draftId = send.draftId ?? f.convId;
@@ -1653,7 +1705,7 @@ export class App {
       if (f.replyTo) this.returnReply(f.convId, f.replyTo, send.replyVersion, f.unconfirmed ? f.id : undefined);
     }
     const { images, ...rest } = f;
-    const heldId = send.fromHeld?.id ?? withheldId;
+    const heldId = send.protectedChat?.id ?? withheldId;
     const failed: FailedSend = { ...rest, restored, ...(heldId ? { heldId } : {}) };
     if (images?.length) {
       // Legacy send ids are clock-based, so give each photo record its own key.
