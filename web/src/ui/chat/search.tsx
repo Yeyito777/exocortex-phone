@@ -25,18 +25,31 @@ export const SEARCH_MAX_RESULTS = 500;
 const PREVIEW_BEFORE = 80;
 const PREVIEW_MAX = 350;
 
-/** Lower-case, diacritics removed, with a map from folded offsets to original offsets. */
-export function fold(text: string): { folded: string; map: number[] } {
-  let folded = "";
-  const map: number[] = [];
-  for (let i = 0; i < text.length; i++) {
-    const c = text[i]!;
-    const f = /[\u0000-\u007f]/.test(c) ? c.toLowerCase() : c.normalize("NFD").replace(/\p{M}/gu, "").toLowerCase();
-    for (let k = 0; k < f.length; k++) map.push(i);
-    folded += f;
-  }
-  map.push(text.length);
-  return { folded, map };
+/** Fold whole strings in the engine. Treat final sigma like the medial form
+ * so a standalone query also matches the middle of a Greek word. */
+export function fold(text: string): string {
+  const lower = text.toLowerCase();
+  return /[^\x00-\x7f]/.test(lower) ? lower.normalize("NFD").replace(/\p{M}/gu, "").replaceAll("ς", "σ") : lower;
+}
+
+/** Hits are visited in order. Skip ASCII runs and track only the shift
+ * caused by earlier Unicode characters, without a per-character table.
+ * A partial match inside a decomposed syllable highlights its source. */
+function originalOffsets(text: string) {
+  const nonAscii = /[^\x00-\x7f]/gu;
+  let item = nonAscii.exec(text);
+  let shift = 0;
+  return (at: number, end = false) => {
+    while (item) {
+      const start = item.index + shift;
+      if (at < start) break;
+      const length = fold(item[0]).length;
+      if (at < start + length) return item.index + (end && at > start ? item[0].length : 0);
+      shift += length - item[0].length;
+      item = nonAscii.exec(text);
+    }
+    return at - shift;
+  };
 }
 
 export interface SearchHit {
@@ -49,25 +62,31 @@ export interface SearchHit {
 }
 
 export function searchMessages(msgs: readonly Msg[], query: string, env: PlainTextEnv, max = SEARCH_MAX_RESULTS): SearchHit[] {
-  const q = fold(query.trim()).folded;
+  const q = fold(query.trim());
   if (!q) return [];
   const hits: SearchHit[] = [];
   for (const m of msgs) {
     if (isHiddenMsg(m)) continue;
     const text = msgPlainText(m, env);
     if (!text) continue;
-    const { folded, map } = fold(text);
-    for (let at = folded.indexOf(q); at >= 0; at = folded.indexOf(q, at + q.length)) {
-      const s = map[at]!;
-      const e = map[at + q.length]!;
-      const from = Math.max(0, s - PREVIEW_BEFORE);
-      const to = Math.min(text.length, from + PREVIEW_MAX);
+    const folded = fold(text);
+    const first = folded.indexOf(q);
+    if (first < 0) continue;
+    const offset = originalOffsets(text);
+    for (let at = first; at >= 0; at = folded.indexOf(q, at + q.length)) {
+      const s = offset(at);
+      const e = offset(at + q.length, true);
+      let from = Math.max(0, s - PREVIEW_BEFORE);
+      let to = Math.min(text.length, from + PREVIEW_MAX);
+      // Keep the preview and its ellipses on code point boundaries.
+      if (/[\udc00-\udfff]/.test(text.charAt(from))) from++;
+      if (/[\udc00-\udfff]/.test(text.charAt(to))) to--;
       const raw = text.slice(from, to);
       const lead = from > 0 ? "…" : "";
       const preview = `${lead}${raw.replace(/\s+/g, " ")}${to < text.length ? "…" : ""}`;
       // Whitespace collapsing shifts offsets: recompute the match inside the collapsed preview.
       const before = `${lead}${text.slice(from, s).replace(/\s+/g, " ")}`;
-      const matchLen = text.slice(s, e).replace(/\s+/g, " ").length;
+      const matchLen = text.slice(s, Math.min(e, to)).replace(/\s+/g, " ").length;
       hits.push({ key: m.key, role: roleLabel(m), preview, start: before.length, end: Math.min(preview.length, before.length + matchLen) });
       if (hits.length >= max) return hits;
     }
@@ -124,8 +143,8 @@ function hiddenHas(app: App, msg: Extract<Msg, { kind: "assistant" }>, hidden: R
   const text = msgPlainText({ ...msg, blocks: msg.blocks.filter((_, i) => hidden.has(i)) }, {
     tools: app.daemon.tools.peek(), styles: app.daemon.externalStyles.peek(),
   });
-  const q = fold(query.trim()).folded;
-  return !!q && fold(text).folded.includes(q);
+  const q = fold(query.trim());
+  return !!q && fold(text).includes(q);
 }
 
 export function openFindInChat(app: App, store: TranscriptStore): void {

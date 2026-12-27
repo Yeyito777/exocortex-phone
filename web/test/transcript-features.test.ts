@@ -184,7 +184,7 @@ describe("file envelopes (PAR-114)", () => {
 
 describe("find in chat (PAR-331)", () => {
   test("case- and diacritic-insensitive, preview from 80 chars before, ≤350 chars, role label", () => {
-    expect(fold("Crème BRÛLÉE").folded).toBe("creme brulee");
+    expect(fold("Crème BRÛLÉE")).toBe("creme brulee");
     const long = `${"a".repeat(200)} the Café is open ${"b".repeat(500)}`;
     const hits = searchMessages([user(0, long), ai(1, 2, "Another cafe here.")], "CAFE", env);
     expect(hits.length).toBe(2);
@@ -193,6 +193,29 @@ describe("find in chat (PAR-331)", () => {
     expect(hits[0]!.preview.slice(hits[0]!.start, hits[0]!.end)).toBe("Café");
     expect(hits[0]!.preview.length).toBeLessThanOrEqual(352);
     expect(hits[1]!.role).toBe("ASSISTANT");
+  });
+
+  test("case folding works beyond the BMP and across Greek word boundaries", () => {
+    for (const [source, query] of [["𐐀", "𐐨"], ["κόσμος", "ΚΟΣΜΟΣ"]] as const) {
+      const hit = searchMessages([user(0, source)], query, env)[0];
+      expect(hit?.preview.slice(hit.start, hit.end)).toBe(source);
+    }
+  });
+
+  test("Find maps matches back across combining marks, Hangul and emoji", () => {
+    const text = "A\u030A 📎 한 cafe\u0301, 한 CAFÉ";
+    const highlights = (q: string) => searchMessages([user(0, text)], q, env).map(h => h.preview.slice(h.start, h.end));
+    expect(highlights("cafe")).toEqual(["cafe\u0301", "CAFÉ"]);
+    expect(highlights("ᄒ")).toEqual(["한", "한"]); // The first letter of the decomposed syllable.
+    expect(highlights("한")).toEqual(["한", "한"]);
+    expect(highlights("📎")).toEqual(["📎"]);
+  });
+
+  test("Find clipping at either end of a preview never splits an emoji", () => {
+    const text = "📎" + "a".repeat(79) + "find" + "b".repeat(265) + "📎";
+    const hit = searchMessages([user(0, text)], "find", env)[0]!;
+    expect(hit.preview).not.toMatch(/[\ud800-\udfff]/u);
+    expect(hit.preview.slice(hit.start, hit.end)).toBe("find");
   });
 
   test("at most 500 results; hidden model-only notices are not searched", () => {
