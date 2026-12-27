@@ -10,6 +10,7 @@
  */
 import { signal } from "@preact/signals";
 import type { Event, TrimMode } from "../daemon/types";
+import { outstandingToolCallIds } from "../daemon/protocol/messages";
 import { uuid } from "../util/id";
 import type { App } from "./app";
 import { fromImageAttachments, splitEnvelopes, type ComposerAttachment } from "./attachments";
@@ -40,6 +41,12 @@ export interface PendingRewind {
   operationId: string;
   sent: boolean;
   suppressed: boolean;
+}
+
+interface ToolTarget {
+  expectedTurnId?: string;
+  expectedStartedAt: number;
+  expectedToolCallIds: string[];
 }
 
 export type RewindCheck = { ok: true; userMessageIndex: number } | { ok: false; reason: string };
@@ -112,11 +119,17 @@ export class TurnOps {
   /** `background_tool` (PAR-265): move the running tool call to the background. */
   async backgroundTool(convId: string, target = this.runningTools(convId)): Promise<void> {
     const requireCurrent = () => {
-      if (!target || target !== this.runningTools(convId)) throw new Error("The running tools changed.");
+      const live = this.runningTools(convId);
+      if (!target || !live || target.expectedTurnId !== live.expectedTurnId
+        || (!target.expectedTurnId && target.expectedStartedAt !== live.expectedStartedAt)
+        || target.expectedToolCallIds.length !== live.expectedToolCallIds.length
+        || target.expectedToolCallIds.some((id, i) => live.expectedToolCallIds[i] !== id)) {
+        throw new Error("The running tools changed.");
+      }
     };
     try {
       requireCurrent();
-      await this.app.client.request({ type: "background_tool", convId }, { accept: (e) => e.type === "ack", beforeWrite: requireCurrent });
+      await this.app.client.request({ type: "background_tool", convId, ...target }, { accept: (e) => e.type === "ack", beforeWrite: requireCurrent });
       this.app.haptic("light");
     } catch (err) {
       this.app.ui.toast(`Could not background the tool: ${err instanceof Error ? err.message : String(err)}`, "error");
@@ -125,15 +138,16 @@ export class TurnOps {
 
   /** The daemon backgrounds the foreground group. Bind the menu action to
    * these calls, even if another upload delays the native write. */
-  runningTools(convId: string): string | null {
+  runningTools(convId: string): ToolTarget | null {
     const p = this.app.transcripts.peek(convId)?.pending.peek();
     if (!p) return null;
-    const running = new Set<string>();
-    for (const block of p.blocks) {
-      if (block.type === "tool_call") running.add(block.toolCallId);
-      if (block.type === "tool_result") running.delete(block.toolCallId);
-    }
-    return running.size ? JSON.stringify([p.metadata.streamTurnId ?? p.metadata.startedAt, ...running]) : null;
+    const running = outstandingToolCallIds(p.committed, p.blocks);
+    if (!running.length) return null;
+    return {
+      ...(p.metadata.streamTurnId ? { expectedTurnId: p.metadata.streamTurnId } : {}),
+      expectedStartedAt: p.metadata.startedAt,
+      expectedToolCallIds: running,
+    };
   }
 
   // ── rewind ────────────────────────────────────────────────────────

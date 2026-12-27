@@ -149,7 +149,7 @@ try {
   const mutations = () => page.evaluate(() => {
     const bridge = (window as any).__exoApp.bridge as FakeBridge;
     return bridge.calls.filter(c => c.method === "channel.write").map(c => JSON.parse((c.params as { data: string }).data))
-      .filter(c => c.type === "abort" || c.type === "background_tool").map(c => [c.type, c.expectedTurnId ?? null]);
+      .filter(c => c.type === "abort" || c.type === "background_tool").map(c => [c.type, c.expectedTurnId, c.expectedToolCallIds ?? null]);
   });
   await replace("first", "one");
   await tapMenu("Move tool to background", () => replace("first", "two"));
@@ -157,7 +157,7 @@ try {
   assert.deepEqual(await mutations(), []);
   await tapMenu("Move tool to background");
   await tapMenu("Stop");
-  assert.deepEqual(await mutations(), [["background_tool", null], ["abort", "next"]]);
+  assert.deepEqual(await mutations(), [["background_tool", "next", ["two"]], ["abort", "next", null]]);
   console.log("Menu actions target the original turn and running tools.");
   await page.locator(".row-user:not(.failed-send) .thumb").click();
   await page.getByRole("button", { name: "Retry", exact: true }).click();

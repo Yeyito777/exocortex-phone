@@ -946,6 +946,32 @@ const USER = (text: string, startedAt: number, extra: Record<string, unknown> = 
 const AI = (text: string, startedAt: number): DisplayEntry => ({ type: "ai", blocks: [{ type: "text", text }], metadata: { startedAt, endedAt: startedAt + 1, model: "m", tokens: 5 } } as DisplayEntry);
 
 describe("turns", () => {
+  for (const mode of ["identified", "legacy", "rejected"] as const) {
+    test(`background_tool binds the ordered outstanding calls and original turn on the wire (${mode})`, async () => {
+      const { app, daemon } = await ready();
+      app.handleEvent({ type: "streaming_started", convId: "c1", provider: "anthropic", model: "m", startedAt: 123,
+        ...(mode !== "legacy" ? { streamTurnId: "original" } : {}) });
+      const call = (toolCallId: string) => app.handleEvent({ type: "tool_call", convId: "c1", toolName: "bash", toolCallId, input: {}, summary: "test" });
+      const finish = (toolCallId: string) => app.handleEvent({ type: "tool_result", convId: "c1", toolName: "bash", toolCallId, output: "", isError: false });
+      call("z");
+      call("finished");
+      // A prompt can split one live turn into committed and pending blocks.
+      app.handleEvent({ type: "user_message", convId: "c1", text: "continue", startedAt: 124 });
+      finish("finished");
+      call("a");
+      daemon.on("background_tool", (cmd, d) => d.reply(cmd, mode === "rejected"
+        ? { type: "error", message: "The foreground group changed." } : { type: "ack" }));
+      await app.turns.backgroundTool("c1");
+      const sent = daemon.received.filter(c => c.type === "background_tool");
+      expect(sent).toHaveLength(1);
+      expect(sent[0]).toMatchObject({ convId: "c1", expectedStartedAt: 123, expectedToolCallIds: ["z", "a"] });
+      if (mode === "legacy") expect(sent[0]).not.toHaveProperty("expectedTurnId");
+      else expect(sent[0]).toMatchObject({ expectedTurnId: "original" });
+      if (mode === "rejected") expect(app.ui.toasts.peek().at(-1)?.text).toContain("foreground group changed");
+      else expect(app.ui.toasts.peek().some(t => t.text.includes("background"))).toBe(false);
+    });
+  }
+
   for (const change of ["call", "turn", "tokens"] as const) {
     test(`a slow upload cannot redirect Move tool to background after a ${change} update`, async () => {
       const { app, bridge, daemon } = await ready();
