@@ -26,6 +26,15 @@ const CACHE_MAX_CONVERSATIONS = 8;
 const CACHE_MAX_AGE_MS = 7 * 24 * 3600_000;
 const MEMORY_MAX = 10;
 
+/** JSON string lengths count UTF-16 units. Only encode non-ASCII rows
+ * that could still fit, avoiding an extra copy of large base64 photos. */
+function remainingAfterRow(row: Msg, remaining: number): number {
+  const text = JSON.stringify(row);
+  if (text.length > remaining) return -1;
+  const bytes = /[^\x00-\x7f]/.test(text) ? new TextEncoder().encode(text).byteLength : text.length;
+  return remaining - bytes - 1;
+}
+
 /** Cache hydration has messages, not the original wire entries. Only exact
  * SHA-256 matches are reused, so different field order or unfolded work is safe. */
 function cachedEntries(messages: Msg[]): DisplayEntry[] {
@@ -223,16 +232,17 @@ export class TranscriptStore {
     for (let i = s.messages.length - 1; i >= 0 && body.length < CACHE_MAX_MESSAGES; i--) {
       const m = s.messages[i]!;
       if (m.kind === "instructions" || (m.kind === "user" && m.optimistic)) continue;
-      budget -= JSON.stringify(m).length + 1;
-      if (budget < 0) {
+      const left = remainingAfterRow(m, budget);
+      if (left < 0) {
         if (!body.length) return null;
         break;
       }
+      budget = left;
       body.push(m);
     }
     body.reverse();
     const instructions = s.messages[0]?.kind === "instructions" ? s.messages[0] : null;
-    const messages = instructions ? [instructions, ...body] : body;
+    const messages = instructions && remainingAfterRow(instructions, budget) >= 0 ? [instructions, ...body] : body;
     const first = body.find((m) => m.idx !== undefined);
     const startIndex = first?.idx ?? s.window.startIndex;
     return {

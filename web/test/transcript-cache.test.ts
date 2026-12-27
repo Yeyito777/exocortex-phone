@@ -194,3 +194,18 @@ test("a warm reload replaces inline photos with compact history references and v
   reload(full, 0);
   expect(first().images?.[0]?.base64.length).toBe(full.base64.length);
 });
+
+test("disk snapshots budget UTF-8 bytes and preserve complete newest rows before instructions", () => {
+  const store = new TranscriptStore("a");
+  const text = "漢".repeat(180_000);
+  store.dispatch({
+    type: "conversation_loaded", convId: "a", provider: "anthropic", model: "m", effort: "low",
+    fastMode: false, contextTokens: 42, toolOutputsIncluded: false,
+    entries: [{ type: "system_instructions", text }, { type: "user", text }, { type: "user", text: text + " newest" }],
+  });
+  const saved = store.toCache()!;
+  expect(new TextEncoder().encode(JSON.stringify(saved)).length).toBeLessThan(1_000_000);
+  expect(saved.state.messages.map(m => m.idx)).toEqual([1]);
+  expect(saved.state.messages[0]).toMatchObject({ text: text + " newest" });
+  expect(saved.state.window.hasOlder).toBe(true);
+});
