@@ -326,3 +326,74 @@ test("a native delivery finishing after a chat was read clears only its own bann
   await app.client.probe();
   expect(calls(bridge, "notifications.remove").slice(before)).toEqual([{ ids: [id] }]);
 });
+
+test("a tap during hydration takes precedence over the cold-launch tap", async () => {
+  const bridge = new FakeBridge({ hello: { launch: { notificationTap: { id: "first", threadId: "a" } } } });
+  await bridge.start();
+  const daemon = new FakeDaemon(bridge);
+  daemon.on("ping", (cmd, d) => {
+    d.reply(cmd, { type: "pong" });
+    d.push({ type: "conversations_list", conversations: [summary("a"), summary("b")], folders: [] });
+  });
+  daemon.on("load_conversation", (cmd, d) => {
+    if (cmd.type === "load_conversation") d.reply(cmd, loaded(cmd.convId));
+  });
+  const app = running = new App(bridge);
+  const loading = app.hydrate();
+  bridge.emit({ type: "notifications.tapped", tap: { id: "second", data: { convId: "b" } } });
+  await loading;
+  app.start();
+  await until(() => app.sidebar.loaded.peek());
+  await app.client.probe();
+  expect(app.ui.openConvId.peek()).toBe("b");
+  expect(daemon.received.filter(cmd => cmd.type === "load_conversation").map(cmd => cmd.convId)).toEqual(["b"]);
+});
+
+test("a background launch registers push once foreground permission is known", async () => {
+  const { app, bridge } = await setup(new FakeBridge({ hello: { appState: "background" } }));
+  expect(calls(bridge, "push.register")).toHaveLength(0);
+  bridge.emit({ type: "app.state", state: "active" });
+  await until(() => app.ops.notify.authorized);
+  expect(calls(bridge, "push.register")).toHaveLength(1);
+  bridge.emit({ type: "app.state", state: "inactive" }, { type: "app.state", state: "active" });
+  await app.client.probe();
+  expect(calls(bridge, "push.register")).toHaveLength(1);
+});
+
+for (const action of ["inactive", "returned", "disabled"] as const) {
+  test(`late permission reply cannot suppress fallback after ${action}`, async () => {
+    const { app, daemon, bridge } = await setup(new FakeBridge(), true);
+    const notify = app.ops.notify;
+    await notify.setEnabled(false);
+    await app.client.probe();
+    const before = sentPresence(daemon).length;
+    let grant!: () => void;
+    bridge.handlers["notifications.request"] = () => new Promise(resolve => {
+      grant = () => resolve({ authorization: "authorized" });
+    });
+    const request = notify.setEnabled(true);
+    if (action === "disabled") {
+      await notify.setEnabled(false);
+      grant();
+      await request;
+      expect(notify.enabled).toBe(false);
+    } else {
+      bridge.emit({ type: "app.state", state: "inactive" });
+      await until(() => app.appState.peek() === "inactive");
+      if (action === "inactive") {
+        grant();
+        expect(await request).toBe(true);
+      }
+      bridge.handlers["notifications.status"] = () => ({ authorization: "denied" });
+      bridge.emit({ type: "app.state", state: "active" });
+      await until(() => notify.authorization.peek() === "denied");
+      if (action === "returned") {
+        grant();
+        await request;
+      }
+      expect(notify.authorization.peek()).toBe("denied");
+    }
+    await app.client.probe();
+    expect(sentPresence(daemon).slice(before)).not.toContain(true);
+  });
+}

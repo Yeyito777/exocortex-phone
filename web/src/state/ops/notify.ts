@@ -166,6 +166,7 @@ export class CompletionNotifier {
   private badge = -1;
   private badgeTimer: ReturnType<typeof setTimeout> | null = null;
   private authRevision = 0;
+  private toggleRevision = 0;
   private pushRequested = false;
   private canPeek: Promise<boolean> | null = null;
 
@@ -252,7 +253,7 @@ export class CompletionNotifier {
       }),
     );
     void app.persist.getJSON<{ token: string; environment: string; at: number }>("push/token").then((t) => { if (t && !this.pushToken.peek()) this.pushToken.value = t; });
-    void this.refreshAuthorization().then(() => this.maybeRegisterPush());
+    void this.refreshAuthorization();
   }
 
   dispose(): void {
@@ -270,6 +271,7 @@ export class CompletionNotifier {
       this.authorization.value = s.authorization;
       if (s.authorization === "denied" && this.enabled) this.error.value = DENIED_MESSAGE;
       else if (this.authorized && this.error.peek() === DENIED_MESSAGE) this.error.value = null;
+      void this.maybeRegisterPush();
     } catch {
       // older shells / dev
     }
@@ -278,20 +280,25 @@ export class CompletionNotifier {
   /** The Settings toggle: turning on asks for permission (PAR-310). */
   async setEnabled(next: boolean): Promise<boolean> {
     const { app } = this;
+    const toggle = ++this.toggleRevision;
     if (!next) {
       app.settings.update({ notifyOnComplete: false });
       this.error.value = null;
       return true;
     }
     try {
+      const revision = ++this.authRevision;
       const s = await app.bridge.call("notifications.request");
-      this.authRevision++;
-      this.authorization.value = s.authorization;
-      if (s.authorization === "denied" || s.authorization === "notDetermined") {
+      if (toggle !== this.toggleRevision) return false;
+      // A permission prompt can deactivate the app. Honor the opt-in,
+      // but let a newer foreground check decide whether we can notify.
+      if (revision === this.authRevision && app.appState.peek() === "active") this.authorization.value = s.authorization;
+      if (s.authorization === "denied" || s.authorization === "notDetermined" || this.authorization.peek() === "denied") {
         this.error.value = DENIED_MESSAGE;
         return false;
       }
     } catch (err) {
+      if (toggle !== this.toggleRevision) return false;
       this.error.value = err instanceof Error ? err.message : String(err);
       return false;
     }

@@ -195,6 +195,7 @@ export class App {
   /** Whether the owner is at this phone, for the daemon's phone push (state/presence.ts). */
   presence: PresenceTracker | null = null;
   private readonly disposers: (() => void)[] = [];
+  private pendingLaunch?: { navigation: number; open: () => void };
 
   constructor(readonly bridge: Bridge) {
     // A bundle can boot in the background, or change state while storage loads.
@@ -248,6 +249,22 @@ export class App {
       };
     };
     this.connection = computed(() => connectionView(this.client.status.value, this.ssh.value, this.client.lastError.value));
+
+    // The shell delivers events as soon as hello returns, including while
+    // we're still reading the saved sidebar. Only the latest route wins.
+    const navigate = (open: () => void) => {
+      if (this.started) open();
+      else this.pendingLaunch = { navigation: this.ui.navigationRevision, open };
+    };
+    const { notificationTap: tap, url } = bridge.hello.launch;
+    if (tap || url) navigate(() => {
+      if (tap) this.ops.routeTap(tap.data, tap.threadId);
+      if (url) this.openURL(url);
+    });
+    this.disposers.push(
+      bridge.on("notifications.tapped", ({ tap }) => navigate(() => this.ops.routeTap(tap.data, tap.threadId))),
+      bridge.on("url.open", ({ url }) => navigate(() => this.openURL(url))),
+    );
   }
 
   /** The one Retry/Reconnect: bring the SSH tunnel up (if it is down) and reopen the daemon channel now. */
@@ -350,8 +367,6 @@ export class App {
       }),
       this.client.onConnected((ctx) => this.onConnected(ctx)),
       this.bridge.on("keyboard", (e) => { const { type: _t, ...k } = e; this.ui.keyboard.value = k; }),
-      this.bridge.on("notifications.tapped", (e) => this.onNotificationTap(e.tap.data, e.tap.threadId)),
-      this.bridge.on("url.open", (e) => this.openURL(e.url)),
       this.bridge.on("audio.level", (e) => this.voice.onLevel(e)),
       this.bridge.on("audio.interrupted", (e) => void this.voice.onInterrupted(e)),
       // Leaving the chat (swipe, switch, background) stops a live recording and keeps it.
@@ -433,9 +448,9 @@ export class App {
     const presence = startPresence(this);
     this.presence = presence.tracker;
     this.disposers.push(presence.dispose);
-    const tap = this.hello.launch.notificationTap;
-    if (tap) this.onNotificationTap(tap.data, tap.threadId);
-    if (this.hello.launch.url) this.openURL(this.hello.launch.url);
+    const launch = this.pendingLaunch;
+    this.pendingLaunch = undefined;
+    if (launch?.navigation === this.ui.navigationRevision) launch.open();
     // Prefetch the lazy renderers so math/code never flash as raw text on first sight (PAR-155).
     setTimeout(() => { void loadKatex().catch(() => {}); void loadHighlight().catch(() => {}); }, 1200);
     // Warm the rest of the transcript cache in the background.
@@ -801,10 +816,6 @@ export class App {
     if (!wanted.length) return;
     store.unfolding.value = true;
     void this.elided.fillRefs(convId, wanted).finally(() => { store.unfolding.value = false; });
-  }
-
-  private onNotificationTap(data: unknown, threadId?: string): void {
-    this.ops.routeTap(data, threadId);
   }
 
   openURL(url: string): void {
