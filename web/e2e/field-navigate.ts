@@ -1,6 +1,7 @@
 /** Offline only. Point EXO_FIELD_DIST to a private Vite build. */
 import assert from "node:assert/strict";
 import { chromium, devices } from "playwright-core";
+import type { DisplayEntry } from "../src/daemon/types";
 import type { App } from "../src/state/app";
 import type { FakeBridge } from "../src/bridge/fake";
 import { emptyTranscript } from "../src/state/transcript/model";
@@ -460,6 +461,46 @@ try {
   assert.equal(await edited.inputValue(), "unsent edit");
   assert.deepEqual(errors, []);
   console.log("Rewind preserved the queued prompt and peer turn received under the editor.");
+
+  // The model may reuse call_0 even within one entry. Lazy results need
+  // occurrence identity across turns; inline pairs must not steal each other.
+  await keyboard(0);
+  await page.locator(".sheet-form .btn.secondary", { hasText: "Cancel" }).tap();
+  await edited.waitFor({ state: "detached" });
+  await page.setViewportSize({ width: 390, height: 844 });
+  for (const inline of [false, true]) {
+    await page.evaluate(inline => {
+      const w = window as any;
+      const app = w.__exoApp as App;
+      app.setView("detail");
+      const blocks = (i: number) => [
+        { type: "tool_call", toolCallId: "call_0", toolName: "bash", input: { command: "ls " + i }, summary: "ls " + i },
+        { type: "tool_result", toolCallId: "call_0", toolName: "bash", isError: false,
+          ...(inline ? { output: i ? "second" : "first" } : { output: "", outputRef: "result-" + i }) },
+      ];
+      const assistant = (i: number) => ({ type: "ai", metadata: { startedAt: i + 2, endedAt: i + 3, model: "m", tokens: 1 }, blocks: blocks(i) });
+      const entries = inline
+        ? [{ ...assistant(0), blocks: [...blocks(0), ...blocks(1)] }]
+        : [assistant(0), { type: "user", text: "again" }, assistant(1)];
+      w.lookups = [];
+      w.__exoApp.client.request = async (cmd: { type: string; toolCallIds: string[] }) => {
+        if (cmd.type !== "load_tool_outputs") throw Error("unexpected " + cmd.type);
+        w.lookups.push(cmd.toolCallIds);
+        return { type: "tool_outputs_loaded", convId: "b", outputs: [
+          { toolCallId: "call_0", outputRef: "result-0", output: "alpha" },
+          { toolCallId: "call_0", outputRef: "result-1", output: "beta" },
+        ] };
+      };
+      app.handleEvent({ type: "history_updated", convId: "b", contextTokens: 1, toolOutputsIncluded: inline,
+        resetHistoryWindow: true, entries: entries as DisplayEntry[] });
+    }, inline);
+    const outputs = page.locator(".tool-output");
+    await outputs.nth(1).filter({ hasText: inline ? "second" : "beta" }).waitFor();
+    assert.deepEqual(await outputs.allTextContents(), inline ? ["first", "second"] : ["alpha", "beta"]);
+    assert.deepEqual(await page.evaluate(() => (window as any).lookups), inline ? [] : [["call_0"]]);
+  }
+  assert.deepEqual(errors, []);
+  console.log("A reused call ID kept distinct compact and inline tool results.");
 } finally {
   await browser.close();
 }

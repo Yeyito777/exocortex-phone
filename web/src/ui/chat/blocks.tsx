@@ -34,6 +34,8 @@ export interface BlockContext {
   live: boolean;
   /** The last block of the live tail (currently growing). */
   growing: boolean;
+  /** Local live completions and asides include even empty outputs. */
+  inlineResults: boolean;
   /** Each result renders inside its own call when both are in the group. */
   results: ReadonlyMap<ToolCallBlock, ToolResultBlock>;
   paired: ReadonlySet<ToolResultBlock>;
@@ -55,7 +57,7 @@ export const BlockView = memo(function BlockView({ block, ctx }: { block: Block;
   // content and pairing. A later result must still update the earlier call.
   const other = next.ctx;
   if (block !== next.block || ctx.live !== other.live || ctx.growing !== other.growing ||
-      ctx.key !== other.key || ctx.store !== other.store || ctx.app !== other.app) return false;
+      ctx.inlineResults !== other.inlineResults || ctx.key !== other.key || ctx.store !== other.store || ctx.app !== other.app) return false;
   if (block.type === "tool_call") return ctx.results.get(block) === other.results.get(block);
   if (block.type === "tool_result") return ctx.paired.has(block) === other.paired.has(block);
   return block.type === "thinking" || block.type === "text";
@@ -107,14 +109,12 @@ function toolColor(d: ToolCallDisplay): string {
 /** Output of a tool result: inline (live/included) or lazily loaded via load_tool_outputs. */
 export function useToolOutput(ctx: BlockContext, toolCallId: string, result: ToolResultBlock | undefined): { output: string | null; loading: boolean; error: string | null } {
   const included = useComputed(() => ctx.store.current.toolOutputsIncluded);
-  const loaded = ctx.store.toolOutputs.value.get(toolCallId);
+  const loaded = result && ctx.store.toolOutputs.value.get(result);
   const loading = ctx.store.toolOutputsLoading.value.has(toolCallId);
-  const error = ctx.store.toolOutputErrors.value.get(toolCallId) ?? null;
+  const error = (result && ctx.store.toolOutputErrors.value.get(result)) ?? null;
   if (!result) return { output: null, loading: false, error: null };
-  if (result.output) return { output: result.output, loading: false, error: null };
+  if (result.output || ctx.inlineResults || included.value) return { output: result.output, loading: false, error: null };
   if (loaded !== undefined) return { output: loaded, loading: false, error: null };
-  // An empty string is a valid output once the daemon says outputs are included (or it came live).
-  if (ctx.live || included.value) return { output: "", loading: false, error: null };
   return { output: null, loading, error };
 }
 

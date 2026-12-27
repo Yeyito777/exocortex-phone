@@ -445,7 +445,7 @@ function AssistantRow({ msg, store, meta, fold, live = false, chat = false, grou
       {fold && (live ? !status : !!fold.summary) && <TurnFoldRow fold={fold} store={store} working={live} />}
       {live && fold && "revealed" in fold && fold.revealed && <RevealedStep step={fold.revealed} store={store} />}
       {blocks.map(({ block, index }, i) => {
-        const bctx: BlockContext = { app, store, convId: store.convId, key: `${msg.key}/${base + index}`, live, growing: live && first + i === all.length - 1, results, paired };
+        const bctx: BlockContext = { app, store, convId: store.convId, key: `${msg.key}/${base + index}`, live, growing: live && first + i === all.length - 1, inlineResults: msg.idx === undefined, results, paired };
         return <BlockView key={base + index} block={block} ctx={bctx} />;
       })}
       {images.length > 0 && <ImageStrip images={images} convId={store.convId} />}
@@ -466,7 +466,7 @@ function RevealedStep({ step, store }: { step: { msg: AssistantMsg; block: numbe
   const block = step.msg.blocks[step.block];
   useEffect(() => { const ref = block && elidedRef(block); if (ref) app.elided.want(store.convId, [ref]); }, [block]);
   if (!block) return null;
-  const bctx: BlockContext = { app, store, convId: store.convId, key: `${step.msg.key}/${(step.msg.blockStart ?? 0) + step.block}`, live: true, growing: false, results, paired };
+  const bctx: BlockContext = { app, store, convId: store.convId, key: `${step.msg.key}/${(step.msg.blockStart ?? 0) + step.block}`, live: true, growing: false, inlineResults: step.msg.idx === undefined, results, paired };
   return <BlockView block={block} ctx={bctx} />;
 }
 

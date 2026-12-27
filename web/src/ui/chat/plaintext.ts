@@ -3,7 +3,7 @@
  * PAR-333): block texts joined by blank lines, tool calls as their TUI lines,
  * tool outputs when loaded.
  */
-import type { Block, ExternalToolStyle, ToolDisplayInfo } from "../../daemon/types";
+import type { Block, ExternalToolStyle, ToolDisplayInfo, ToolResultBlock } from "../../daemon/types";
 import type { Msg } from "../../state/transcript/model";
 import { trimNewlines, trimTrailingNewlines } from "./newlines";
 import { plainUserText } from "./fileenvelope";
@@ -12,8 +12,8 @@ import { toolCallDisplay } from "./tools/display";
 export interface PlainTextEnv {
   tools: ReadonlyMap<string, ToolDisplayInfo>;
   styles: readonly ExternalToolStyle[];
-  /** Lazily loaded tool outputs by toolCallId. */
-  outputs?: ReadonlyMap<string, string>;
+  /** Lazily loaded output for each occurrence of a tool result. */
+  outputs?: ReadonlyMap<ToolResultBlock, string>;
   /** Include tool outputs (copy/export) — Find searches only what is shown collapsed. */
   withOutputs?: boolean;
 }
@@ -27,7 +27,7 @@ function blockText(b: Block, env: PlainTextEnv): string {
       return toolCallDisplay(b, env.tools, env.styles).lines.map((l) => l.text).join("\n");
     case "tool_result": {
       if (!env.withOutputs) return "";
-      return trimTrailingNewlines(b.output || env.outputs?.get(b.toolCallId) || "");
+      return trimTrailingNewlines(b.output || env.outputs?.get(b) || "");
     }
     default:
       return "";

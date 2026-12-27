@@ -129,6 +129,7 @@ export function sameAssistantWork(old: AssistantMsg, next: AssistantMsg, source:
       if (left.type === "tool_call" && right.type === "tool_call") {
         if (!left.elided && !right.elided && !sameWireValue(left.input, right.input)) return false;
       } else if (left.type === "tool_result" && right.type === "tool_result") {
+        if (left.outputRef !== undefined && right.outputRef !== undefined && left.outputRef !== right.outputRef) return false;
         if (left.isError !== right.isError || (left.output && right.output && left.output !== right.output)) return false;
         if ((left.images?.length || right.images?.length) && !sameWireValue(left.images, right.images)) return false;
       }

@@ -5,8 +5,10 @@
 import { dlog } from "../util/debug";
 import { batch, computed, signal, type ReadonlySignal } from "@preact/signals";
 import { historyBase, type HistoryBase } from "../daemon/history-cache";
-import type { ChatPreviewEvent, DisplayEntry, Event, ToolOutputsLoadedEvent } from "../daemon/types";
+import type { ChatPreviewEvent, DisplayEntry, Event, ToolResultBlock, ToolOutputsLoadedEvent } from "../daemon/types";
 import { emptyTranscript, entriesToMsgs, type Msg, type TranscriptState } from "./transcript/model";
+import { matchToolOutputs } from "../daemon/protocol/messages";
+import { groupResults, historyResults } from "./transcript/tools";
 import { reduceTranscript, type TranscriptInput } from "./transcript/reducer";
 import { elidedRefs, refKey } from "./transcript/elided";
 import { keySegment, type Persist } from "./persist";
@@ -76,11 +78,11 @@ export class TranscriptStore {
   }
 
   readonly state = signal<TranscriptState>();
-  /** Lazily loaded tool outputs (compact history carries output ""). */
-  readonly toolOutputs = signal<ReadonlyMap<string, string>>(new Map());
+  /** Cache by immutable block, not the provider id shared by different turns. */
+  readonly toolOutputs = signal<ReadonlyMap<ToolResultBlock, string>>(new Map());
   toolOutputRevision = 0;
   private lastHistoryRev?: string;
-  readonly toolOutputErrors = signal<ReadonlyMap<string, string>>(new Map());
+  readonly toolOutputErrors = signal<ReadonlyMap<ToolResultBlock, string>>(new Map());
   readonly toolOutputsLoading = signal<ReadonlySet<string>>(new Set());
   readonly loading = signal(false);
   readonly loadError = signal<string | null>(null);
@@ -118,6 +120,7 @@ export class TranscriptStore {
     // Compact rows carry output "" both before and after /trim toolresults.
     // A full reload can be the first news of a rewrite while disconnected.
     if (input.type === "conversation_unwound" || input.type === "reset"
+      || (next.toolOutputsIncluded && !before.toolOutputsIncluded)
       || (input.type === "history_updated" && input.resetHistoryWindow)
       || (input.type === "conversation_loaded" && (!input.historyRev || input.historyRev !== this.lastHistoryRev))) {
       this.lastHistoryRev = input.type === "conversation_loaded" ? input.historyRev : undefined;
@@ -125,6 +128,17 @@ export class TranscriptStore {
       if (this.toolOutputs.peek().size) this.toolOutputs.value = new Map();
       if (this.toolOutputErrors.peek().size) this.toolOutputErrors.value = new Map();
       if (this.toolOutputsLoading.peek().size) this.toolOutputsLoading.value = new Set();
+    } else if (input.type === "history_updated" || input.type === "conversation_loaded") {
+      for (const field of [this.toolOutputs, this.toolOutputErrors]) {
+        const previous = field.peek();
+        if (!previous.size) continue;
+        const retained = new Map<ToolResultBlock, string>();
+        for (const block of historyResults(next.messages)) {
+          const value = previous.get(block);
+          if (value !== undefined) retained.set(block, value);
+        }
+        if (retained.size !== previous.size) field.value = retained;
+      }
     }
     const edited = next.messages !== before.messages && input.type !== "conversation_history_loaded"
       && input.type !== "display_blocks_loaded" && input.type !== "local_notice"
@@ -149,21 +163,49 @@ export class TranscriptStore {
     if (input.type === "hydrate_cache") this.prepareBase(cachedEntries(next.messages));
   }
 
-  applyToolOutputs(e: ToolOutputsLoadedEvent, requested: readonly string[]): void {
+  missingToolResults(ids: readonly string[]) {
+    const loading = this.toolOutputsLoading.peek();
+    const groups = groupResults(this.current.messages, ids.filter(id => !loading.has(id)));
+    const cache = this.toolOutputs.peek();
+    for (const [id, blocks] of groups) {
+      if (this.current.toolOutputsIncluded || blocks.every(b => b.output || cache.has(b))) groups.delete(id);
+    }
+    return groups;
+  }
+
+  applyToolOutputs(requested: ReadonlyMap<string, ToolResultBlock[]>, event?: ToolOutputsLoadedEvent): string[] {
+    const retry: string[] = [];
+    const now = groupResults(this.current.messages, requested.keys());
+    const stable: ToolResultBlock[] = [];
     batch(() => {
-      const outputs = new Map(this.toolOutputs.value);
-      for (const o of e.outputs) outputs.set(o.toolCallId, o.output);
-      this.toolOutputs.value = outputs;
-      const errors = new Map(this.toolOutputErrors.value);
-      for (const id of requested) {
-        if (!outputs.has(id)) errors.set(id, "This result is no longer available.");
-        else errors.delete(id);
+      const outputs = new Map(this.toolOutputs.peek());
+      const errors = new Map(this.toolOutputErrors.peek());
+      const loading = new Set(this.toolOutputsLoading.peek());
+      for (const [id, blocks] of requested) {
+        loading.delete(id);
+        for (const block of blocks) errors.delete(block);
+        const current = now.get(id)!;
+        if (current.length !== blocks.length || blocks.some((b, i) => current[i] !== b)) {
+          // Paging or a history update replaced the requested occurrences.
+          // The visible rows skipped prefetch while this id was in flight.
+          if (current.length) retry.push(id);
+          continue;
+        }
+        for (const block of blocks) stable.push(block);
       }
+      if (event) matchToolOutputs(stable, event.outputs, (block, item) => {
+        if (!block.output) outputs.set(block, item.output);
+      });
+      for (const block of stable) {
+        if (!block.output && !outputs.has(block)) {
+          errors.set(block, event ? "This result is no longer available." : "Tool result timed out. Tap to retry.");
+        }
+      }
+      this.toolOutputs.value = outputs;
       this.toolOutputErrors.value = errors;
-      const loading = new Set(this.toolOutputsLoading.value);
-      for (const id of requested) loading.delete(id);
       this.toolOutputsLoading.value = loading;
     });
+    return retry;
   }
 
   /** Bounded snapshot for the on-device cache: never a truncated response presented as complete. */

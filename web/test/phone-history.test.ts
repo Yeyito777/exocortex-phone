@@ -625,7 +625,7 @@ test("a reused user clock cannot keep the old prefix after an offline rewind", (
   expect(store.current.messages).toMatchObject([{ metadata: { messageId: "new" } }]);
 });
 
-for (const changed of ["input", "poster", "status", "presentation", "identical"] as const) {
+for (const changed of ["input", "poster", "status", "output ref", "presentation", "identical"] as const) {
   test(`a reused provider call id cannot retain replaced work or attachments (${changed})`, () => {
     const store = new TranscriptStore("a");
     const row = (next: boolean): Extract<DisplayEntry, { type: "ai" }> => ({
@@ -635,6 +635,7 @@ for (const changed of ["input", "poster", "status", "presentation", "identical"]
             : { conversation: "other", text: "old" } },
           presentation: { detail: next && changed === "presentation" ? "new label" : "old label" } },
         { type: "tool_result", toolName: "exo", toolCallId: "call_1", output: "", isError: next && changed === "status",
+          outputRef: next && changed === "output ref" ? "second" : "first",
           images: [{ id: next && changed === "poster" ? "new" : "old", mediaType: "image/png", width: 1, height: 1, sizeBytes: 1 }] },
       ],
     });

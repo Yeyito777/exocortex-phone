@@ -290,7 +290,9 @@ describe("copy / export (PAR-142, PAR-333)", () => {
       { type: "tool_result", toolCallId: "t", toolName: "bash", output: "", isError: false },
       { type: "text", text: "Done." },
     ] };
-    const outputs = new Map([["t", "a.txt\n"]]);
+    const result = a.blocks[2]!;
+    if (result.type !== "tool_result") throw Error("expected compact result");
+    const outputs = new Map([[result, "a.txt\n"]]);
     expect(msgPlainText(a, { ...env, outputs, withOutputs: true })).toBe("hmm\n\nbash ls\n\na.txt\n\nDone.");
     expect(exportTranscript([user(0, "Q"), a, ai(5, 6, "more")], { ...env, outputs })).toBe("USER\nQ\n\nASSISTANT\nhmm\n\nbash ls\n\na.txt\n\nDone.\n\nmore");
   });

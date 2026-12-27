@@ -53,6 +53,117 @@ const outputReply = (output: string): Event => ({
   type: "tool_outputs_loaded", convId: "a", outputs: [{ toolCallId: "t", output }],
 });
 
+const resultEntry = (n: number, outputRef?: string, output = "") => ({
+  type: "ai" as const, metadata: { startedAt: n, endedAt: n + 1, model: "m", tokens: 1 },
+  blocks: [{ type: "tool_result" as const, toolCallId: "t", toolName: "bash", output, outputRef, isError: false }],
+});
+const repeatedReply = (a?: string, b?: string): Event => ({
+  type: "tool_outputs_loaded", convId: "a", outputs: [
+    { toolCallId: "t", outputRef: a, output: "alpha" }, { toolCallId: "t", outputRef: b, output: "beta" },
+  ],
+});
+
+async function toolHistory(entries: unknown[], reply: Event, start = 0) {
+  const { app, daemon } = await setup();
+  const store = app.transcripts.get("a");
+  const copy = () => store.current.messages.map(m => msgPlainText(m, {
+    tools: new Map(), styles: [], outputs: store.toolOutputs.peek(), withOutputs: true,
+  }));
+  app.handleEvent({ ...loaded("a", entries), historyStartIndex: start, historyTotalEntries: start + entries.length, hasOlderHistory: !!start } as Event);
+  daemon.on("load_tool_outputs", (cmd, d) => d.reply(cmd, reply));
+  const load = async () => {
+    app.loadToolOutputs("a", ["t"]);
+    await until(() => !store.toolOutputsLoading.peek().has("t"));
+  };
+  await load();
+  return { app, store, daemon, copy, load };
+}
+
+for (const refs of ["both", "reply only", "mixed", "legacy"] as const) {
+  test(`reused tool id keeps both results in a complete transcript (${refs})`, async () => {
+    const first = refs === "both" ? "1" : undefined;
+    const last = refs === "both" || refs === "mixed" ? "2" : undefined;
+    const { copy, store } = await toolHistory([resultEntry(1, first), resultEntry(2, last)],
+      refs === "legacy" ? repeatedReply() : repeatedReply("1", "2"));
+    expect(copy()).toEqual(["alpha", "beta"]);
+    expect(store.toolOutputErrors.peek().size).toBe(0);
+  });
+}
+
+test("a partial page can resolve an opaque output reference without seeing the other occurrence", async () => {
+  const { copy } = await toolHistory([resultEntry(2, "one")], repeatedReply("one", "two"), 1);
+  expect(copy()).toEqual(["alpha"]);
+});
+
+test("an ambiguous legacy result on a partial page is unavailable until paging proves the order", async () => {
+  const { copy, store, load } = await toolHistory([resultEntry(2)], repeatedReply("one", "two"), 1);
+  expect(copy()).toEqual([""]);
+  expect(store.toolOutputErrors.peek().size).toBe(1);
+  store.dispatch({
+    type: "conversation_history_loaded", convId: "a", historyStartIndex: 0, historyTotalEntries: 2,
+    entries: [resultEntry(1)], historyStartUserIndex: 0, historyEndIndex: 1, hasOlderHistory: false,
+  });
+  await load();
+  expect(copy()).toEqual(["alpha", "beta"]);
+  expect(store.toolOutputErrors.peek().size).toBe(0);
+});
+
+test("a retry belongs to the one missing result and cannot suppress a later reused id", async () => {
+  const { app, store, copy, load } = await toolHistory([resultEntry(1, "missing")], repeatedReply("one", "two"));
+  expect(store.toolOutputErrors.peek().size).toBe(1);
+  const refresh = (ref: string) => app.handleEvent({
+    ...loaded("a", [resultEntry(1, ref), resultEntry(2, "two")]), type: "history_updated",
+  } as Event);
+  refresh("missing");
+  await load();
+  expect(copy()).toEqual(["", "beta"]);
+  expect([...store.toolOutputErrors.peek().keys()]).toMatchObject([{ outputRef: "missing" }]);
+  refresh("one");
+  expect(store.toolOutputErrors.peek().size).toBe(0);
+  await load();
+  expect(copy()).toEqual(["alpha", "beta"]);
+});
+
+test("a newer compact result reusing the id does not inherit the old cache or suppress a lookup", async () => {
+  const { app, copy, daemon, load } = await toolHistory([resultEntry(1)], outputReply("alpha"));
+  const refresh = (entries: unknown[]) => app.handleEvent({ ...loaded("a", entries), type: "history_updated" } as Event);
+  refresh([resultEntry(1), resultEntry(2, "two")]);
+  expect(copy()).toEqual(["alpha", ""]);
+  daemon.on("load_tool_outputs", (cmd, d) => d.reply(cmd, repeatedReply("one", "two")));
+  await load();
+  expect(copy()).toEqual(["alpha", "beta"]);
+  refresh([resultEntry(1), resultEntry(2, "different")]);
+  expect(copy()).toEqual(["alpha", ""]);
+  await load();
+  expect(copy()).toEqual(["alpha", ""]);
+});
+
+test("an older tool reply cannot supply a replacement using the same id during the lookup", async () => {
+  const { app, daemon } = await setup();
+  const store = app.transcripts.get("a");
+  const requests = () => daemon.received.filter(c => c.type === "load_tool_outputs");
+  app.handleEvent(loaded("a", [resultEntry(1)]));
+  app.loadToolOutputs("a", ["t"]);
+  await until(() => requests().length === 1);
+  app.handleEvent({ ...loaded("a", [resultEntry(2)]), type: "history_updated" } as Event);
+  daemon.reply(requests()[0]!, outputReply("old"));
+  await until(() => requests().length === 2 || !store.toolOutputsLoading.peek().size);
+  expect(store.toolOutputs.peek().size).toBe(0);
+  expect(requests()).toHaveLength(2);
+  daemon.reply(requests()[1]!, outputReply("new"));
+  await until(() => !store.toolOutputsLoading.peek().size);
+  expect([...store.toolOutputs.peek().values()]).toEqual(["new"]);
+});
+
+test("a stored result cannot replace a full live result, including empty output", async () => {
+  const { app, copy } = await toolHistory([resultEntry(1)], outputReply("alpha"));
+  for (const output of ["live", ""]) {
+    app.handleEvent({ type: "streaming_started", convId: "a", model: "m", provider: "anthropic", startedAt: 9 });
+    app.handleEvent({ type: "message_complete", convId: "a", blocks: resultEntry(9, undefined, output).blocks, tokens: 1, endedAt: 10 } as Event);
+  }
+  expect(copy()).toEqual(["alpha", "live", ""]);
+});
+
 for (const change of ["trim", "rewind", "reopen", "legacy reopen"] as const) {
   test(`a ${change} cannot put old tool output in the new compact transcript or its export`, async () => {
     const { app, daemon } = await setup();
@@ -85,7 +196,7 @@ test("a reset before handoff cancels the old tool lookup and clears stale retry 
   app.handleEvent(compactPage());
   daemon.on("load_tool_outputs", (cmd, d) => d.reply(cmd, { type: "tool_outputs_loaded", convId: "a", outputs: [] }));
   app.loadToolOutputs("a", ["t"]);
-  await until(() => store.toolOutputErrors.peek().has("t"));
+  await until(() => store.toolOutputErrors.peek().size === 1);
   app.loadToolOutputs("a", ["t"]);
   app.handleEvent(compactRefresh(true));
   expect(await app.client.probe()).toBe(true);
@@ -107,11 +218,12 @@ for (const stale of ["success", "error"] as const) {
     daemon.reply(requests()[0]!, stale === "success" ? outputReply("old") : { type: "error", message: "old" });
     expect(await app.client.probe()).toBe(true);
     expect(store.toolOutputsLoading.peek().has("t")).toBe(true);
-    expect(store.toolOutputErrors.peek().has("t")).toBe(false);
-    expect(store.toolOutputs.peek().has("t")).toBe(false);
+    expect(store.toolOutputErrors.peek().size).toBe(0);
+    expect(store.toolOutputs.peek().size).toBe(0);
     expect(requests()).toHaveLength(2);
     daemon.reply(requests()[1]!, outputReply("new"));
-    await until(() => store.toolOutputs.peek().get("t") === "new");
+    await until(() => store.toolOutputs.peek().size === 1);
+    expect([...store.toolOutputs.peek().values()]).toEqual(["new"]);
   });
 }
 

@@ -28,7 +28,7 @@ function TurnView({ turn, convId, sessionId, last }: { turn: BtwTurn; convId: st
         {turn.blocks.map((block, i) => {
           const ctx: BlockContext = {
             app, store, convId: `btw:${sessionId}`, key: `${turn.id}:${i}`,
-            live: running, growing: running && last && i === turn.blocks.length - 1, results, paired,
+            live: running, growing: running && last && i === turn.blocks.length - 1, inlineResults: true, results, paired,
           };
           return <BlockView key={i} block={block} ctx={ctx} />;
         })}
