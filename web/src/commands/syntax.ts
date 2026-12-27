@@ -204,10 +204,14 @@ export function highlightSpans(env: SlashEnv, text: string): Span[] {
     inlineRoots: new Set(INLINE_COMMANDS.map((c) => c.name).filter((n) => n !== "/queue")),
     inlineArgs: (root) => ({ ...env.macros.args, ...env.inlineArgs(root) }),
   });
-  for (const s of shorthands) {
-    const span = spans.find((c) => c.start === s.start);
-    if (span) span.end = Math.max(span.end, s.end);
-    else spans.push({ start: s.start, end: s.end });
+  for (const s of shorthands) spans.push({ start: s.start, end: s.end });
+  // A queue title can itself contain a macro. The mirror appends every
+  // range verbatim, so overlaps would paint duplicate text past the caret.
+  const merged: Span[] = [];
+  for (const span of spans.sort((a, b) => a.start - b.start)) {
+    const last = merged.at(-1);
+    if (last && span.start < last.end) last.end = Math.max(last.end, span.end);
+    else merged.push(span);
   }
-  return spans.sort((a, b) => a.start - b.start);
+  return merged;
 }

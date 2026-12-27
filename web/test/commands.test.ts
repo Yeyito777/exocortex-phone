@@ -172,6 +172,13 @@ describe("slash search (PAR-198, 200, 201, 236)", () => {
 
 describe("highlighting (PAR-210)", () => {
   const env = slashEnv();
+  test("a macro in a queue target is painted once, in its original place", () => {
+    const text = "please /queue Review /go after";
+    const target = { ...env, queueTargetEnd: () => text.indexOf(" after") };
+    expect(highlightSpans(target, text).map(s => text.slice(s.start, s.end))).toEqual(["/queue Review /go"]);
+    const model = "hey /model openai /go now";
+    expect(highlightSpans(env, model).map(s => model.slice(s.start, s.end))).toEqual(["/model openai /go"]);
+  });
   test("valid commands with args, macros anywhere, custom model ids", () => {
     const text = "/model anthropic claude-haiku-5-5 do it /go now";
     const spans = highlightSpans(env, text).map((s) => text.slice(s.start, s.end));
