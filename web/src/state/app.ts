@@ -1477,16 +1477,22 @@ export class App {
     if (reply) this.queuedReplies.set(queueId, reply);
     // A new send from the chat clears the bubbles of earlier refused ones.
     if (send.fromChat && !send.protectedChat) this.clearFailedSends(convId);
+    const controller = send.protectedChat && new AbortController();
+    if (controller) this.queueOps.unwritten.set(queueId, { controller, heldId: send.protectedChat!.id });
     this.sidebar.addOptimisticQueue(optimistic);
     this.haptic("light");
     try {
-      if (send.protectedChat?.readyOn !== undefined && !await this.saveReadyChat(send.protectedChat)) {
+      if (send.protectedChat?.readyOn !== undefined && !await this.saveReadyChat(send.protectedChat, controller?.signal)) {
         this.sidebar.removeQueued(queueId);
         return false;
       }
       await this.client.request({ type: "queue_message", queueId, deliveryEpoch, convId, text, timing, ...(images?.length ? { images } : {}), ...(reply ? { replyTo: reply.id } : {}) }, {
         timeoutMs: 20_000,
-        beforeWrite: send.protectedChat && (() => this.requireChatConnection(send.protectedChat!)),
+        signal: controller?.signal,
+        beforeWrite: send.protectedChat && (() => {
+          this.requireChatConnection(send.protectedChat!);
+          this.queueOps.unwritten.delete(queueId);
+        }),
         accept: (e) => e.type === "ack",
         // Settled by the authoritative snapshot even if the ack is lost.
         resolveOn: (e) => hasReceipt(e, convId, queueId)
@@ -1495,6 +1501,7 @@ export class App {
       this.chatRecovery.retire(send.protectedChat?.id, true);
       return true;
     } catch (err) {
+      if (controller?.signal.aborted) return false;
       this.sidebar.removeQueued(queueId);
       const reason = err instanceof Error ? err.message : String(err);
       if (send.fromChat) {
@@ -1506,6 +1513,8 @@ export class App {
       }
       this.failQueue(convId, queueId, text, send, err, reply);
       return false;
+    } finally {
+      this.queueOps.unwritten.delete(queueId);
     }
   }
 
@@ -1759,9 +1768,11 @@ export class App {
 
   /** Wait for storage outside the channel writer so other chats and pings
    * can still proceed. Never convert a refused ready send into a live retry. */
-  private async saveReadyChat(send: ProtectedChat): Promise<boolean> {
+  private async saveReadyChat(send: ProtectedChat, signal?: AbortSignal): Promise<boolean> {
     if (!send.prepared) {
-      if (!await this.chatRecovery.protect(send, send.attempt)) return this.chatNotSaved(send);
+      const saved = await this.chatRecovery.protect(send, send.attempt);
+      if (signal?.aborted) return false;
+      if (!saved) return this.chatNotSaved(send);
       this.chatRecovery.release(send.id);
     }
     this.requireChatConnection(send);

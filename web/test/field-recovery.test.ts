@@ -1789,3 +1789,58 @@ test("a cold Chat modifier preserves the saved composer while the SSH host is un
   expect(app.drafts.get("c1")).toBe(modified);
   expect(app.attachments.get("c1")).toEqual([image]);
 });
+
+for (const delay of ["storage", "upload"] as const) {
+  for (const action of ["remove", "edit"] as const) {
+    test(`${action} withdraws a Chat queue entry still waiting on ${delay} before native handoff`, async () => {
+      const { app, daemon, bridge, close } = await readyChat(true);
+      const gate = Promise.withResolvers<void>();
+      let blocked = false;
+      if (delay === "storage") {
+        bridge.handlers["storage.set"] = async ({ key }) => {
+          if (key.startsWith("chat/heldSends/")) { blocked = true; await gate.promise; }
+        };
+      } else {
+        bridge.handlers["channel.write"] = async ({ data }) => {
+          if (JSON.parse(data).type === "list_tasks") { blocked = true; await gate.promise; }
+        };
+        app.client.send({ type: "list_tasks" });
+        await until(() => blocked);
+      }
+      for (const method of ["queue_message", "unqueue_message"]) daemon.on(method, (cmd, d) => d.reply(cmd, { type: "ack" }));
+      const submitted = app.submit("dictated");
+      await until(() => blocked && app.sidebar.queue.peek().length === 1);
+      if (delay === "upload") await app.flush();
+      const row = app.sidebar.queue.peek()[0]!;
+      app.drafts.set("c1", "newer");
+      const cancelled = action === "edit" ? app.queueOps.pullBack(row) : app.queueOps.remove(row);
+      gate.resolve();
+      expect(await cancelled).toBe(true);
+      await submitted;
+      await app.client.probe();
+      expect(transmissions(daemon)).toEqual([]);
+      expect(daemon.types()).not.toContain("unqueue_message");
+      expect(app.sidebar.queue.peek()).toEqual([]);
+      expect(app.failedSends.peek()).toEqual([]);
+      const cold = await phone(await close());
+      expect(cold.app.chatRecovery.rows.peek()).toEqual([]);
+      expect(cold.app.drafts.get("c1")).toBe(action === "edit" ? "dictated\nnewer" : "newer");
+      expect(cold.app.attachments.get("c1").map(a => a.kind)).toEqual(action === "edit" ? ["file", "image"] : []);
+      expect(cold.app.chatReplies.peek().get("c1")).toEqual(action === "edit" ? quote : undefined);
+    });
+  }
+}
+
+test("after native handoff a Chat queue entry still requires confirmed removal", async () => {
+  const { app, daemon } = await readyChat(true);
+  const submitted = app.submit("dictated");
+  await until(() => transmissions(daemon).length === 1);
+  const row = app.sidebar.queue.peek()[0]!;
+  daemon.on("unqueue_message", (cmd, d) => d.reply(cmd, { type: "error", message: "already delivered" }));
+  expect(await app.queueOps.pullBack(row)).toBe(false);
+  expect(daemon.types()).toContain("unqueue_message");
+  daemon.reply(transmissions(daemon)[0]!, { type: "ack" });
+  expect(await submitted).toBe(true);
+  expect(app.drafts.get("c1")).toBe("");
+  expect(app.attachments.get("c1")).toEqual([]);
+});

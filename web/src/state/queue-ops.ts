@@ -61,6 +61,10 @@ export class QueueOps {
   private pulls = 0;
   get pullingBack(): boolean { return this.pulls > 0; }
 
+  /** Chat paints a queue row before storage or a preceding upload
+   * finishes. Until native handoff the phone alone owns its removal. */
+  readonly unwritten = new Map<string, { controller: AbortController; heldId: string }>();
+
   /** Queue ids with an unqueue in flight. */
   readonly removing = signal<ReadonlySet<string>>(new Set());
   /** Last error per queue id (rejected removal/edit/move). */
@@ -143,19 +147,28 @@ export class QueueOps {
     this.setError(queueId, null);
     const optimistic = this.isOptimistic(queueId);
     let sent = false;
+    const requireEditable = () => {
+      if (pullBackText === undefined) return;
+      if (!this.app.canSaveDraft(original.convId)) {
+        throw new Error("Saved drafts must be available before editing in the composer.");
+      }
+      this.app.drafts.requireRestoreRoom(original.convId, pullBackText);
+    };
     try {
+      const local = this.unwritten.get(queueId);
+      if (local) {
+        requireEditable();
+        local.controller.abort();
+        this.app.sidebar.removeQueued(queueId);
+        if (pullBackText === undefined) this.app.chatRecovery.retire(local.heldId);
+        this.app.haptic("light");
+        return true;
+      }
       const guard = await queuePreconditions(original);
       const receipt = await this.app.client.request({ type: "unqueue_message", queueId, requirePresent: true, ...guard }, {
         beforeWrite: () => {
           this.requireCurrent(original);
-          if (pullBackText !== undefined) {
-            // An edit while protected storage is unreadable would be kept
-            // only in memory, with no queued copy left after a relaunch.
-            if (!this.app.canSaveDraft(original.convId)) {
-              throw new Error("Saved drafts must be available before editing in the composer.");
-            }
-            this.app.drafts.requireRestoreRoom(original.convId, pullBackText);
-          }
+          requireEditable();
           sent = true;
         },
         timeoutMs: QUEUE_TIMEOUT_MS,
@@ -269,12 +282,15 @@ export class QueueOps {
       // The same update can retire the reply and its target.
       const reply = this.replyFor(q);
       const { text, files } = splitEnvelopes(q.text);
+      const local = this.unwritten.get(q.id);
       if (!await this.remove(q, text)) return false;
       this.app.restoreDraft(q.convId, text, [...files, ...fromImageAttachments(q.images ?? [])]);
       if (reply && scope === this.app.chatRecovery.scope()) this.app.returnReply(q.convId, reply, version);
       // This may now be the only copy. Dispatch both writes together,
       // ordered behind earlier saves and retained for retry on failure.
-      void this.app.persist.flushDrafts([`drafts/${storageId(q.convId)}`, this.app.attachments.storageKey(q.convId)]);
+      if (local) this.app.chatRecovery.release(local.heldId);
+      void this.app.persist.flushDrafts([`drafts/${storageId(q.convId)}`, this.app.attachments.storageKey(q.convId)])
+        .then(saved => { if (saved && local) this.app.chatRecovery.retire(local.heldId); });
       return true;
     } finally {
       this.pulls--;
