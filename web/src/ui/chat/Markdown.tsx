@@ -34,10 +34,24 @@ function useThrottledText(text: string, live: boolean): string {
   return interval ? shown : text;
 }
 
+// Clicks are delegated by the transcript. Keep each mounted preview's
+// original source available independently of renderer cache turnover.
+const mounted = new WeakMap<Element, string[]>();
+function bindSources(el: Element, sources?: string[]) {
+  if (sources) mounted.set(el, sources);
+  else mounted.delete(el);
+}
+
+export function fullSource(el: HTMLElement): string | undefined {
+  const root = el.closest(".mdb");
+  return root ? mounted.get(root)?.[Number(el.dataset.src)] : undefined;
+}
+
 /** Keep the browser's actual scroller (and the Wrap toggle) alive while the
  * markdown renderer replaces a growing fence or table, even at completion. */
-const ScrollBlock = memo(function ScrollBlock({ html }: { html: string }) {
+const ScrollBlock = memo(function ScrollBlock({ html, sources }: Pick<RenderedBlock, "html" | "sources">) {
   const ref = useRef<HTMLDivElement>(null);
+  useLayoutEffect(() => bindSources(ref.current!, sources), [sources]);
   useLayoutEffect(() => {
     const root = ref.current!;
     const block = root.firstElementChild as HTMLElement | null;
@@ -51,8 +65,6 @@ const ScrollBlock = memo(function ScrollBlock({ html }: { html: string }) {
       root.replaceChildren(next);
       return;
     }
-    // Open and Copy must use the newest full source even beyond the preview limit.
-    if (next.dataset.src) block.dataset.src = next.dataset.src;
     scroller.className = incoming.className;
     scroller.replaceChildren(...incoming.childNodes);
     block.querySelector(".code-note, .table-note")?.remove();
@@ -87,8 +99,8 @@ export const Markdown = memo(function Markdown({ text, live = false }: { text: s
   return (
     <div class="md">
       {blocks.map((b, i) => b.html.startsWith('<div class="code-block"') || b.html.startsWith('<div class="md-table"')
-        ? <ScrollBlock key={i} html={b.html} />
-        : <div class="mdb" key={i} dangerouslySetInnerHTML={{ __html: b.html }} />)}
+        ? <ScrollBlock key={i} html={b.html} sources={b.sources} />
+        : <div class="mdb" key={i} ref={el => { if (el) bindSources(el, b.sources); }} dangerouslySetInnerHTML={{ __html: b.html }} />)}
     </div>
   );
 });

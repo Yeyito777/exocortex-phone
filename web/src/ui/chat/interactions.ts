@@ -5,7 +5,7 @@
  */
 import type { App } from "../../state/app";
 import type { TranscriptStore } from "../../state/transcripts";
-import { fullSource } from "../../markdown/render";
+import { fullSource } from "./Markdown";
 import { openReader } from "../reader";
 import { openFileLink } from "./filelinks";
 import { msgPlainText } from "./plaintext";
@@ -27,7 +27,7 @@ export function onTranscriptClick(e: MouseEvent, app: App, store: TranscriptStor
   const code = target.closest<HTMLElement>("[data-code-action]");
   if (code) {
     const blockEl = code.closest<HTMLElement>(".code-block");
-    const src = (blockEl?.dataset.src && fullSource(blockEl.dataset.src)) ?? blockEl?.querySelector("pre")?.textContent ?? "";
+    const src = (blockEl && fullSource(blockEl)) ?? blockEl?.querySelector("pre")?.textContent ?? "";
     const action = code.dataset.codeAction;
     if (action === "copy") app.copy(src);
     else if (action === "open") openReader({ title: `${(blockEl?.dataset.lang ?? "code").toUpperCase()} code`, text: src });
@@ -48,7 +48,7 @@ export function onTranscriptClick(e: MouseEvent, app: App, store: TranscriptStor
   const md = target.closest<HTMLElement>("[data-md-action]");
   if (md) {
     if (md.dataset.mdAction === "full-piece") {
-      const text = md.dataset.src ? fullSource(md.dataset.src) : undefined;
+      const text = fullSource(md);
       if (text) openReader({ title: "Paragraph", text });
       return;
     }

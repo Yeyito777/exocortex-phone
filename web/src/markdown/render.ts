@@ -11,7 +11,7 @@
  * Interactive pieces are plain attributes handled by the transcript's click
  * delegate: code blocks `[data-code-action=wrap|open|copy][data-src]`, display
  * math `[data-math-action=copy]`, oversized content `[data-md-action=…]`. Full
- * sources of previews live in a bounded map (`fullSource(id)`).
+ * sources travel with their rendered piece so cache eviction cannot truncate a copy.
  *
  * Size caps (PAR-134): 128 top-level pieces per text, a piece over 24,000
  * characters previews 8,000, table cells cap at 2,000 characters, code blocks
@@ -21,10 +21,15 @@ import { Marked, type Tokens, type TokenizerAndRendererExtension } from "marked"
 import { getHljs, getKatex, libsVersion, loadHighlight, loadKatex } from "./lazy";
 import { linearBlockTokenizer } from "./linear";
 
-export interface RenderedBlock {
+interface Piece {
+  html: string;
+  /** data-src is local to this piece, including fences nested in lists. */
+  sources?: string[];
+}
+
+export interface RenderedBlock extends Piece {
   /** Stable for unchanged source: `${index}:${hash}`. */
   key: string;
-  html: string;
 }
 
 const ESC: Record<string, string> = { "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" };
@@ -73,20 +78,8 @@ export const MAX_PIECES = 128;
 export const TABLE_CELL_MAX_CHARS = 2000;
 export const TABLE_MAX_COLUMNS = 12;
 
-const sources = new Map<string, string>();
-const SOURCES_MAX = 400;
-function keepSource(text: string): string {
-  const id = hash(text);
-  if (!sources.has(id)) {
-    sources.set(id, text);
-    if (sources.size > SOURCES_MAX) sources.delete(sources.keys().next().value!);
-  }
-  return id;
-}
-/** Complete source behind a preview (`data-src` id). */
-export function fullSource(id: string): string | undefined {
-  return sources.get(id);
-}
+/** Collected during a single synchronous marked.parser call. */
+let codeSources: string[] | undefined;
 
 let needsKatex = false;
 let needsHljs = false;
@@ -175,7 +168,7 @@ const marked = new Marked({
         if (language) needsHljs = true;
         body = escapeHtml(preview);
       }
-      const src = keepSource(text);
+      const src = (codeSources ??= []).push(text) - 1;
       const lab = escapeHtml(language || "code");
       const note = preview.length < text.length ? `<div class="code-note">Preview · OPEN/COPY includes the complete code.</div>` : "";
       return `<div class="code-block" data-src="${src}" data-lang="${lab}"><div class="code-head"><span class="code-lang">${lab}</span>`
@@ -223,7 +216,13 @@ const marked = new Marked({
 
 // ── cache ───────────────────────────────────────────────────────────
 
-const cache = new Map<string, string>();
+const cache = new Map<string, Piece>();
+// Bound large raw fences and syntax-highlighted HTML as well as the piece count.
+const CACHE_CHARS = 2_000_000;
+let cacheChars = 0;
+function weight(raw: string, piece: Piece): number {
+  return raw.length + piece.html.length + (piece.sources?.reduce((n, s) => n + s.length, 0) ?? 0);
+}
 const CACHE_MAX = 3000;
 let cacheLibs = -1;
 
@@ -233,20 +232,33 @@ function hash(s: string): string {
   return (h >>> 0).toString(36) + s.length.toString(36);
 }
 
-function renderTokenHtml(raw: string, token: Tokens.Generic, links: Record<string, unknown>, growing: boolean): string {
+function renderTokenHtml(raw: string, token: Tokens.Generic, links: Record<string, unknown>, growing: boolean): Piece {
   const libs = libsVersion.peek();
-  if (cacheLibs !== libs) { cache.clear(); cacheLibs = libs; }
+  if (cacheLibs !== libs) { cache.clear(); cacheChars = 0; cacheLibs = libs; }
   const hit = cache.get(raw);
   if (hit !== undefined) return hit;
   const list = [token] as unknown as Parameters<typeof marked.parser>[0];
   (list as unknown as { links: unknown }).links = links;
   plainCode = growing && token.type === "code";
-  let html: string;
-  try { html = marked.parser(list); } finally { plainCode = false; }
-  if (growing) return html; // a growing block's text changes every frame: do not pollute the cache
-  cache.set(raw, html);
-  if (cache.size > CACHE_MAX) cache.delete(cache.keys().next().value!);
-  return html;
+  let piece: Piece;
+  try {
+    const html = marked.parser(list);
+    piece = codeSources ? { html, sources: codeSources } : { html };
+  } finally {
+    plainCode = false;
+    codeSources = undefined;
+  }
+  if (growing) return piece;
+  const size = weight(raw, piece);
+  if (size > CACHE_CHARS) return piece;
+  cache.set(raw, piece);
+  cacheChars += size;
+  while (cache.size > CACHE_MAX || cacheChars > CACHE_CHARS) {
+    const [key, old] = cache.entries().next().value!;
+    cacheChars -= weight(key, old);
+    cache.delete(key);
+  }
+  return piece;
 }
 
 /**
@@ -300,15 +312,15 @@ export function renderMarkdown(text: string, streaming = false): RenderedBlock[]
       out.push({ key: `${i}:cap${rest}`, html: `<button class="md-more" type="button" data-md-action="open-response">${MAX_PIECES}-piece preview · Open all ${MAX_PIECES + rest} pieces</button>` });
       break;
     }
-    let html: string;
+    let piece: Piece;
     if (token.raw.length > PIECE_MAX_CHARS && token.type !== "code") {
-      const src = keepSource(token.raw);
-      html = `<p class="md-preview">${escapeHtml(token.raw.slice(0, PIECE_PREVIEW_CHARS))}…</p>`
-        + `<button class="md-more" type="button" data-md-action="full-piece" data-src="${src}">Read full paragraph (${token.raw.length.toLocaleString("en-US")} characters)</button>`;
+      const html = `<p class="md-preview">${escapeHtml(token.raw.slice(0, PIECE_PREVIEW_CHARS))}…</p>`
+        + `<button class="md-more" type="button" data-md-action="full-piece" data-src="0">Read full paragraph (${token.raw.length.toLocaleString("en-US")} characters)</button>`;
+      piece = { html, sources: [token.raw] };
     } else {
-      html = renderTokenHtml(token.raw, token as Tokens.Generic, tokens.links, streaming && t === last);
+      piece = renderTokenHtml(token.raw, token as Tokens.Generic, tokens.links, streaming && t === last);
     }
-    out.push({ key: `${i}:${hash(token.raw)}`, html });
+    out.push({ key: `${i}:${hash(token.raw)}`, ...piece });
     i += 1;
   }
   if (!getKatex() && (needsKatex || out.some((b) => b.html.includes("math-pending")))) void loadKatex().catch(() => {});

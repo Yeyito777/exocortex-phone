@@ -56,15 +56,25 @@ describe("markdown", () => {
 });
 
 describe("markdown parity (PAR-134–140)", () => {
-  test("code without a language is labelled CODE; long code previews 8000 chars but Copy/Open get the full source", async () => {
-    const { fullSource } = await import("../src/markdown/render");
+  test("code without a language is labelled CODE; long code previews 8000 chars but Copy/Open get the full source", () => {
     const big = "x".repeat(9000);
-    const html = renderMarkdownHtml("```\n" + big + "\n```");
+    const block = renderMarkdown("```\n" + big + "\n```")[0]!;
+    const html = block.html;
     expect(html).toContain('class="code-lang">code<');
     expect(html).toContain("Preview · OPEN/COPY includes the complete code.");
     const id = /data-src="([^"]+)"/.exec(html)![1]!;
-    expect(fullSource(id)).toBe(big);
+    expect(block.sources?.[Number(id)]).toBe(big);
     expect(html.length).toBeLessThan(9000);
+  });
+
+  test("opening cached code after a long stream still has its complete source", () => {
+    const big = "original".repeat(1100);
+    const code = "```\n" + big + "\n```";
+    renderMarkdown(code);
+    for (let i = 0; i < 405; i++) renderMarkdown("```\n" + "x".repeat(i + 1), true);
+    const block = renderMarkdown(code)[0]!;
+    const id = /data-src="([^"]+)"/.exec(block.html)![1]!;
+    expect(block.sources?.[Number(id)]?.length).toBe(big.length);
   });
 
   test("task lists render ☑/☐ with accessibility labels", () => {
@@ -91,14 +101,13 @@ describe("markdown parity (PAR-134–140)", () => {
     expect(html).toContain("$5 and $10");
   });
 
-  test("a paragraph over 24,000 characters previews 8,000 with a Read full paragraph button", async () => {
-    const { fullSource } = await import("../src/markdown/render");
+  test("a paragraph over 24,000 characters previews 8,000 with a Read full paragraph button", () => {
     const para = "word ".repeat(6000);
     const out = renderMarkdown(para);
     expect(out.length).toBe(1);
     expect(out[0]!.html).toContain("Read full paragraph (30,000 characters)");
     const id = /data-src="([^"]+)"/.exec(out[0]!.html)![1]!;
-    expect(fullSource(id)!.length).toBe(30000);
+    expect(out[0]!.sources?.[Number(id)]?.length).toBe(30000);
   });
 
   test("more than 128 top-level pieces end in an Open all button", () => {
