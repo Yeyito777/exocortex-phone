@@ -9,6 +9,7 @@
  */
 import { useComputed } from "@preact/signals";
 import type { QueueTiming } from "../../daemon/types";
+import { ATTACH_ERRORS, textOverBudget } from "../../state/attachments";
 import { queueTimingOptions } from "../../state/queue-ops";
 import { QUEUE_CHOICES } from "./queue-labels";
 import { plainExcerpt } from "../../state/chat-reply";
@@ -31,7 +32,6 @@ import { MEDIA_COMPOSER_EXTENSION } from "../media/extension";
 import { useTextScale } from "../a11y/textsize";
 import "./composer/composer.css";
 
-const MAX_MESSAGE_BYTES = 12 * 1024 * 1024;
 const ROW_H = 56;
 const HEAD_H = 44;
 const MAX_PICKER_H = 240;
@@ -180,9 +180,13 @@ export function Composer({ draftId, convId }: { draftId: string; convId: string 
   const onText = (v: string) => {
     app.lastTypedAt = Date.now();
     app.presence?.input();
-    app.drafts.set(draftId, v);
+    if (!app.drafts.set(draftId, v)) {
+      app.composer.setError(draftId, "Draft is full. Shorten it before adding more text.");
+      return false;
+    }
     if (app.composer.error(draftId)) app.composer.setError(draftId, null);
     if (v.trim()) prewarm();
+    return true;
   };
 
   const onState = (s: EditorState) => {
@@ -228,8 +232,17 @@ export function Composer({ draftId, convId }: { draftId: string; convId: string 
     if (state?.composing || extensionBusy(app, draftId)) return;
     const cur = state?.text ?? text;
     if (inFlight.current || !(cur.trim() || extensionContentCount(app, draftId))) return;
-    if (new TextEncoder().encode(cur).length > MAX_MESSAGE_BYTES) {
-      app.composer.setError(draftId, "Message exceeds the 12 MB attachment budget. Remove an item before sending.");
+    // Textareas normalize line endings even when a recovered draft used CRLF.
+    const matchesDraft = () => {
+      const saved = draft.peek();
+      return cur === saved || (saved.includes("\r") && cur === saved.replace(/\r\n?/g, "\n"));
+    };
+    if (!matchesDraft()) {
+      app.ui.toast("Draft changed. Review it before sending.", "warning");
+      return;
+    }
+    if (textOverBudget(cur)) {
+      app.composer.setError(draftId, ATTACH_ERRORS.budget);
       return;
     }
     const nowStreaming = app.isStreaming(convId);
@@ -242,7 +255,7 @@ export function Composer({ draftId, convId }: { draftId: string; convId: string 
         if (app.currentDraftId() !== draftId) return;
         // A late pullback or refusal can change the prompt under the menu.
         // A timing choice only applies to what he tapped Send on.
-        if (editor.current?.state().text !== cur || draft.peek() !== cur
+        if (editor.current?.state().text !== cur || !matchesDraft()
           || app.attachments.get(draftId) !== files || app.chatReplies.peek().get(convId) !== target) {
           app.ui.toast("Draft changed. Review it before sending.", "warning");
           return;

@@ -1146,8 +1146,8 @@ export class App {
    */
   restoreDraft(draftId: string, text: string, attachments: readonly ComposerAttachment[] = []): void {
     const cur = this.drafts.get(draftId);
-    if (!cur) this.drafts.set(draftId, text);
-    else if (text && cur !== text) this.drafts.set(draftId, `${text}\n${cur}`);
+    if (!cur) this.drafts.recover(draftId, text);
+    else if (text && cur !== text) this.drafts.recover(draftId, `${text}\n${cur}`);
     if (attachments.length) this.attachments.restore(draftId, attachments);
   }
 
@@ -1443,7 +1443,7 @@ export class App {
     const restored = !this.drafts.get(draftId) && !this.chatReplies.peek().has(f.convId)
       && this.voice.phaseFor(draftId) === "idle";
     if (restored) {
-      this.drafts.set(draftId, send.restoreText ?? f.text, f.unconfirmed ? f.id : undefined);
+      this.drafts.recover(draftId, send.restoreText ?? f.text, f.unconfirmed ? f.id : undefined);
       if (send.restoreAttachments?.length) {
         this.attachments.restore(draftId, send.restoreAttachments);
         if (f.unconfirmed) f.restoredFiles = send.restoreAttachments.map(a => a.id);

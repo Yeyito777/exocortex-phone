@@ -138,6 +138,12 @@ export function splitEnvelopes(text: string): { text: string; files: FileItem[] 
   return { text: files.length ? stripped.trim() : text, files };
 }
 
+/** A UTF-16 code unit needs at most three UTF-8 bytes. Check the length
+ * first so a large recovered draft never needs an even larger buffer. */
+export function textOverBudget(text: string): boolean {
+  return text.length > MAX_MESSAGE_BYTES || (text.length * 3 > MAX_MESSAGE_BYTES && new TextEncoder().encode(text).length > MAX_MESSAGE_BYTES);
+}
+
 /** Encoded size of a submission (text + attachments), for the 12 MB budget. */
 export function submissionBytes(text: string, attachments: readonly ComposerAttachment[]): number {
   let n = new TextEncoder().encode(text).length;

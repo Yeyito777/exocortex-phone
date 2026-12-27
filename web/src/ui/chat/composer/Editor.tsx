@@ -41,7 +41,8 @@ interface Props {
   hidden?: boolean;
   /** Highlight spans for a text. Call repaint when the catalog changes. */
   highlight(text: string): Span[];
-  onText(text: string): void;
+  /** False rejects the whole edit and keeps the protected draft. */
+  onText(text: string): boolean;
   onState(state: EditorState): void;
   onFocusChange(focused: boolean): void;
   onPaste?(e: ClipboardEvent): void;
@@ -273,7 +274,9 @@ export function Editor(props: Props) {
   const onInput = () => {
     const el = ta.current;
     if (!el) return;
-    live.current.onText(restoredPrefix.current + el.value);
+    if (!live.current.onText(restoredPrefix.current + el.value) && !st.current.composing) {
+      el.value = live.current.draft.peek();
+    }
     paint(el.value);
     // Typing at the end pins the end now (not a frame later); reveal() handles the rest.
     if (el.selectionEnd === el.value.length && el.scrollHeight > el.clientHeight && !st.current.touching) {

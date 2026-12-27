@@ -807,6 +807,55 @@ test("a queue pullback waiting behind an upload checks for enough room in the dr
   expect(app.drafts.get("c1")).toBe("queued\nshorter");
 });
 
+for (const action of ["pullback", "refusal"] as const) {
+  test(`a late ${action} preserves both texts if newer typing filled the draft after handoff`, async () => {
+    const { app, bridge, daemon } = await ready();
+    const q = { id: "q", text: "earlier", convId: "c1", timing: "message-end" as const, source: "daemon" as const, createdAt: 1 };
+    app.handleEvent({ type: "queue_updated", messages: [q] });
+    const pull = action === "pullback";
+    const command = pull ? "unqueue_message" : "send_message";
+    const pending = pull ? app.queueOps.pullBack(q) : app.sendMessage("c1", q.text, undefined, { fromChat: false });
+    await until(() => daemon.types().includes(command));
+    const newer = "x".repeat(MAX_DRAFT_CHARS - 4) + "tail";
+    app.drafts.set("c1", newer);
+    daemon.reply(daemon.received.find(c => c.type === command)!, pull ? { type: "ack" } : { type: "error", message: "declined" });
+    expect(await pending).toBe(pull);
+    const recovered = app.drafts.get("c1");
+    expect(recovered.length).toBe(newer.length + q.text.length + 1);
+    expect(recovered.startsWith("earlier\n")).toBe(true);
+    expect(recovered.endsWith("tail")).toBe(true);
+    app.drafts.set("c1", "insertion" + recovered);
+    expect(app.drafts.get("c1") === recovered).toBe(true);
+    app.drafts.set("c1", recovered.slice(1));
+    expect(app.drafts.get("c1").length).toBe(recovered.length - 1);
+    expect(app.drafts.get("c1").endsWith("tail")).toBe(true);
+    if (pull) {
+      await app.flush();
+      const cold = new FakeBridge();
+      cold.storage.set("drafts/c1", bridge.storage.get("drafts/c1")!);
+      await cold.start();
+      const next = new App(cold);
+      try {
+        await next.loadDraftStorage();
+        expect(next.drafts.get("c1") === recovered.slice(1)).toBe(true);
+        next.deliver = async () => { throw new Error("oversized draft reached delivery"); };
+        expect(await next.submit(next.drafts.get("c1"))).toBe(false);
+      } finally { next.dispose(); }
+    }
+    app.drafts.set("c1", "short");
+    app.drafts.set("c1", "short enough to edit");
+    expect(app.drafts.get("c1")).toBe("short enough to edit");
+  });
+}
+
+test("a paste over the draft cap is refused as a whole, even when inserted before existing text", async () => {
+  const { app } = await ready();
+  app.drafts.set("c1", "tail");
+  app.drafts.set("c1", "x".repeat(MAX_DRAFT_CHARS) + "tail");
+  expect(app.drafts.get("c1").length).toBe(4);
+  expect(app.drafts.get("c1")).toBe("tail");
+});
+
 test("a transcript too large for the remaining draft space keeps the recording and never inserts a fragment", async () => {
   const { app, voice, bridge, daemon } = await ready();
   const before = "a".repeat(MAX_DRAFT_CHARS - 3);

@@ -153,7 +153,7 @@ export async function importLegacy(app: App): Promise<void> {
     if (drafts) {
       for (const d of drafts) {
         const text = mergeDraftText(app.drafts.get(d.id), d.text);
-        if (text !== app.drafts.get(d.id)) app.drafts.set(d.id, text);
+        if (text !== app.drafts.get(d.id)) app.drafts.recover(d.id, text);
         if (d.attachments.length) app.attachments.restore(d.id, d.attachments);
         if (d.id.startsWith("draft:") && !isEmptyConfig(d.config) && isEmptyConfig(app.generation.draftConfig(d.id))) {
           app.generation.setDraftConfig(d.id, d.config);

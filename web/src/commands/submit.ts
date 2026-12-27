@@ -16,6 +16,7 @@ import { NOT_ON_PHONE } from "./builtin/info";
 import { slashEnv, type CommandScope } from "./env";
 import { INLINE_COMMANDS, parseInline } from "./inline";
 import { expandMacros } from "./macros";
+import { ATTACH_ERRORS, textOverBudget } from "../state/attachments";
 import { modelInfo, type Generation } from "../state/models";
 import { getCommand } from "./registry";
 import { runCommand, showNotice } from "./run";
@@ -65,6 +66,8 @@ export async function submitPrompt(app: App, text: string, opts: SubmitOptions =
     app.haptic("rigid");
     return false;
   };
+
+  if (textOverBudget(text)) return fail(ATTACH_ERRORS.budget);
 
   const deliver = (body: string, route: Pick<Delivery, "timing" | "idle">, prepare?: () => Promise<boolean>) => app.deliver({
     convId: scope.convId, body, origin: { restoreText: text, draftId: scope.draftId },

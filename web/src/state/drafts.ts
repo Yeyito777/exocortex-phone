@@ -119,9 +119,18 @@ export class DraftStore {
     if (size > MAX_DRAFT_CHARS) throw new Error("Please shorten the draft or the message before restoring it.");
   }
 
-  set(id: string, text: string, restoredFrom?: Draft["restoredFrom"]): void {
+  /** Reject an oversize edit as a whole. Slicing the result of an insertion
+   * at the start would silently erase already saved text at the end. */
+  set(id: string, text: string, restoredFrom?: Draft["restoredFrom"]): boolean {
+    if (text.length > MAX_DRAFT_CHARS && text.length > this.get(id).length) return false;
+    this.recover(id, text, restoredFrom);
+    return true;
+  }
+
+  /** Recover both originals even when new typing filled the space after
+   * handoff. Subsequent edits can shrink an oversized draft, never grow it. */
+  recover(id: string, value: string, restoredFrom?: Draft["restoredFrom"]): void {
     const s = this.signalFor(id);
-    const value = text.length > MAX_DRAFT_CHARS ? text.slice(0, MAX_DRAFT_CHARS) : text;
     if (s.value === value && this.restored.get(id) === restoredFrom) return;
     if (restoredFrom) this.restored.set(id, restoredFrom);
     else this.restored.delete(id);
@@ -149,7 +158,7 @@ export class DraftStore {
   move(from: string, to: string): void {
     const text = this.get(from);
     if (!text) return;
-    this.set(to, text);
+    this.recover(to, text);
     this.clear(from);
   }
 }
