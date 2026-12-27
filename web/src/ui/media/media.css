@@ -6,11 +6,13 @@
 
 /* ── tray ─────────────────────────────────────────────── */
 .att-tray {
-  flex: 0 0 100%;
+  flex: none;
+  /* Leave the editor and Send a full control row in landscape. */
+  max-height: calc(100% - 44px * var(--icon-scale));
   display: flex;
   gap: 7px;
   overflow-x: auto;
-  overflow-y: hidden;
+  overflow-y: auto;
   padding: 6px 4px 2px;
   scrollbar-width: none;
   overscroll-behavior-x: contain;

@@ -131,6 +131,50 @@ try {
   assert.equal(await page.evaluate(() => ((window as any).__exoApp as App).heldSends.peek().at(-1)?.images?.length), 1);
   console.log("PASS paste with a hardware keyboard");
 
+  // Keep the entire send target above the keyboard after rotation. A long
+  // draft must scroll inside the editor, including when replying.
+  const rotate = async (landscape: boolean, height: number) => {
+    await page.setViewportSize(landscape ? { width: 844, height: 390 } : { width: 390, height: 844 });
+    await page.evaluate(({ landscape, height }) => {
+      document.documentElement.style.setProperty("--sat", landscape ? "0px" : "47px");
+      document.documentElement.style.setProperty("--sab", landscape ? "21px" : "34px");
+      const app = (window as any).__exoApp as App;
+      (app.bridge as FakeBridge).emit({ type: "keyboard", visible: !!height, height, duration: 0, curve: "linear" });
+    }, { landscape, height });
+    await page.waitForFunction(h => {
+      const pager = document.querySelector(".pager")!;
+      return pager.scrollLeft === 2 * pager.clientWidth && getComputedStyle(document.querySelector(".chat-page")!).paddingBottom === h + "px";
+    }, height);
+  };
+  const draft = "A line in the draft.\n".repeat(40) + "Last line";
+  await editor.fill(draft);
+  await rotate(false, 336);
+  await rotate(true, 216);
+  const send = page.locator(".composer .send");
+  const checkSend = async () => {
+    const bottom = await send.evaluate(el => el.getBoundingClientRect().bottom);
+    assert.ok(bottom <= 390 - 216 - 8, `Send ends at ${bottom}, keyboard begins at 174`);
+    await page.waitForFunction(() => {
+      const el = document.querySelector<HTMLTextAreaElement>(".composer-grow textarea")!;
+      return Math.abs(el.scrollHeight - el.clientHeight - el.scrollTop) <= 1;
+    });
+  };
+  await checkSend();
+  await page.evaluate(msg => ((window as any).__exoApp as App).replyTo("c1", msg), state.messages[0]!);
+  await page.locator(".reply-bar").waitFor();
+  await checkSend();
+  await page.evaluate(() => {
+    const app = (window as any).__exoApp as App;
+    app.attachments.add("c1", [{ id: "note", kind: "file", name: "notes.txt", text: "hi", sizeBytes: 2, truncated: false }]);
+  });
+  await page.locator(".att-tray").waitFor();
+  await checkSend();
+  await page.locator(".att-remove").tap();
+  await send.tap();
+  assert.deepEqual((await held()).at(-1), ["c1", draft, "m1"]);
+  await rotate(false, 0);
+  console.log("PASS landscape keyboard, long draft and reply");
+
   await editor.fill("/rename My title");
   const hint = await page.locator(".picker-hint").innerText();
   assert.match(hint, /^\/rename \[title\]\nRename chat/);

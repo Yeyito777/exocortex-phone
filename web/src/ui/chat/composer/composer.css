@@ -5,8 +5,16 @@
 :root[data-theme="cerberus"] { --composer-command: #ef9a9a; }
 :root[data-theme="tonikawa"] { --composer-command: #f0afc9; }
 
+/* On a short screen the editor must give up lines before Send goes
+   under the keyboard. Carry the available height down to the grid. */
+.composer-wrap,
+.composer-anchor {
+  display: flex;
+  flex-direction: column;
+  justify-content: flex-end;
+  min-height: 0;
+}
 .composer-wrap {
-  flex: none;
   position: relative;
   padding: 6px 12px calc(max(var(--sab) - var(--kb-chat), 0px) + 8px);
   background: linear-gradient(to bottom, transparent, var(--app-background) 30%);
@@ -16,7 +24,7 @@
 .composer {
   display: flex;
   flex-direction: column;
-  min-height: 52px;
+  min-height: calc(44px * var(--icon-scale) + 8px + 2 * var(--hair));
   padding: 4px;
   background: var(--surface-background);
   border: var(--hair) solid color-mix(in srgb, var(--border) 45%, transparent);
@@ -24,14 +32,16 @@
   transition: border-color 0.2s;
 }
 .composer:focus-within { border-color: color-mix(in srgb, var(--border-focused) 55%, transparent); }
-.composer-row { display: flex; align-items: flex-end; gap: 2px; min-height: 44px; }
+.composer-row { display: flex; align-items: flex-end; gap: 2px; min-height: calc(44px * var(--icon-scale)); }
 .composer-row.hidden { display: none; }
 
 /* Editor: a mirror and the textarea share one grid cell (the mirror sizes it). */
 .composer-grow {
   flex: 1;
   min-width: 0;
+  align-self: stretch;
   display: grid;
+  grid-template-rows: minmax(0, 1fr);
   padding-left: 10px;
   --composer-fs: max(16px, calc(17px * var(--text-scale)));
   --composer-lh: calc(var(--composer-fs) * 23 / 17);

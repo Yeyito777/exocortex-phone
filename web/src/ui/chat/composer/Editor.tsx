@@ -71,7 +71,7 @@ export function Editor(props: Props) {
   const restoredPrefix = useRef("");
   const live = useRef(props);
   live.current = props;
-  const st = useRef({ composing: false, touching: false, lastTouchEnd: 0, lastUserScroll: 0, selfScroll: false, revealQueued: false, emitQueued: false, slash: false, capped: false, painted: null as string | null });
+  const st = useRef({ composing: false, touching: false, lastTouchEnd: -Infinity, lastUserScroll: -Infinity, selfScroll: false, revealQueued: false, emitQueued: false, slash: false, capped: false, painted: null as string | null });
 
   const state = (): EditorState => {
     const el = ta.current;
@@ -210,7 +210,14 @@ export function Editor(props: Props) {
   useEffect(() => {
     const onSel = () => { if (document.activeElement === ta.current) { emit(); reveal(); } };
     document.addEventListener("selectionchange", onSel);
-    return () => document.removeEventListener("selectionchange", onSel);
+    // Rotation and a shrinking editor can hide the caret without moving
+    // the selection or firing a scroll event (notably in WebKit).
+    const resize = new ResizeObserver(reveal);
+    if (ta.current) resize.observe(ta.current);
+    return () => {
+      document.removeEventListener("selectionchange", onSel);
+      resize.disconnect();
+    };
   }, []);
 
   props.api.current ??= {
