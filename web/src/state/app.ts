@@ -1380,7 +1380,10 @@ export class App {
   /** Restore the original message only to an empty composer. Keep the bubble until the next send or a receipt. */
   private recordFailedSend(f: Omit<FailedSend, "restored">, send: SendOrigin): void {
     const draftId = send.draftId ?? f.convId;
-    const restored = !this.drafts.get(draftId);
+    // A new reply or dictation owns the composer even before its first
+    // character arrives. An old caption must not go to the new target.
+    const restored = !this.drafts.get(draftId) && !this.chatReplies.peek().has(f.convId)
+      && this.voice.phaseFor(draftId) === "idle";
     if (restored) {
       this.drafts.set(draftId, send.restoreText ?? f.text, f.unconfirmed ? f.id : undefined);
       if (send.restoreAttachments?.length) {

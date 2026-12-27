@@ -242,3 +242,27 @@ test("losing the reply cannot place the first photo in the next caption", async 
   expect(app.attachments.get("c1")).toEqual([next]);
   expect(app.failedSends.peek()[0]?.images).toHaveLength(1);
 });
+
+for (const next of ["reply", "voice"] as const) {
+  test(`a late refusal cannot attach the first caption and photo to a new ${next}`, async () => {
+    const { app, daemon } = await phone("active", undefined, true);
+    app.openConversation("c1");
+    await until(() => app.transcripts.peek("c1")?.current.loaded === true);
+    app.setView("chat");
+    app.attachments.set("c1", [picture]);
+    const sending = app.submit("first");
+    await until(() => daemon.types().includes("send_message"));
+    if (next === "reply") app.chatReplies.value = new Map([["c1", quote]]);
+    else await app.voice.start("c1");
+    daemon.reply(daemon.received.find(c => c.type === "send_message")!, { type: "error", message: "refused" });
+    expect(await sending).toBe(false);
+    if (next === "voice") {
+      daemon.on("transcribe_audio", (cmd, d) => d.reply(cmd, { type: "transcription_result", text: "second" }));
+      await app.voice.finish("c1");
+    }
+    expect(app.drafts.get("c1")).toBe(next === "voice" ? "second" : "");
+    expect(app.attachments.get("c1")).toEqual([]);
+    expect(app.chatReplies.peek().get("c1")).toEqual(next === "reply" ? quote : undefined);
+    expect(app.failedSends.peek()).toMatchObject([{ text: "first", restored: false, images: [{ base64: picture.base64 }] }]);
+  });
+}
