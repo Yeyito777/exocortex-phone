@@ -23,7 +23,9 @@ export class UpdatesStore {
   readonly staged = signal<{ version: string; notes?: string; applyImmediately?: boolean } | null>(null);
   readonly busy = signal<"checking" | "applying" | "rolling-back" | null>(null);
   readonly error = signal<string | null>(null);
-  readonly chipVisible = computed(() => !!this.staged.value && this.busy.value !== "applying");
+  // The global chip and Settings share one operation. A tap can still
+  // arrive before the buttons repaint, so the actions also check busy.
+  readonly chipVisible = computed(() => !!this.staged.value && !this.busy.value);
   private timer: ReturnType<typeof setInterval> | null = null;
 
   constructor(private readonly bridge: Bridge, private readonly deps: UpdatesDeps) {}
@@ -77,6 +79,7 @@ export class UpdatesStore {
   }
 
   async check(): Promise<void> {
+    if (this.busy.peek()) return;
     this.busy.value = "checking";
     this.error.value = null;
     try {
@@ -101,7 +104,7 @@ export class UpdatesStore {
   }
 
   async apply(automatic = false): Promise<void> {
-    if (this.busy.value === "applying") return;
+    if (this.busy.peek()) return;
     this.busy.value = "applying";
     this.error.value = null;
     try {
@@ -120,6 +123,7 @@ export class UpdatesStore {
   }
 
   async rollback(): Promise<void> {
+    if (this.busy.peek()) return;
     this.busy.value = "rolling-back";
     this.error.value = null;
     try {

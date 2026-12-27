@@ -243,3 +243,48 @@ test("a background new-chat acknowledgement removes only the consumed draft opti
   expect(await sending).toBe(true);
   expect(bridge.storage.has("draftcfg/draft.root")).toBe(false);
 });
+
+test("a slow rollback cannot be overtaken by an Update ready tap", async () => {
+  const { bridge } = await boot();
+  app.ui.composerFocused.value = true;
+  app.updates.staged.value = { version: "next" };
+  const { release, writing } = holdFirstWrite(bridge);
+  const rollback = app.updates.rollback();
+  await until(writing);
+  const offered = app.updates.chipVisible.peek();
+  // A tap from a still-mounted chip might also arrive before the repaint.
+  const apply = app.updates.apply();
+  release();
+  await Promise.all([rollback, apply]);
+  const reloads = bridge.calls.map(c => c.method).filter(m => m === "updates.rollback" || m === "updates.apply");
+  expect({ offered, reloads }).toEqual({ offered: false, reloads: ["updates.rollback"] });
+});
+
+test("a late check cannot clear an in-flight reload and let a second tap through", async () => {
+  const { bridge } = await boot();
+  app.ui.composerFocused.value = true;
+  app.updates.staged.value = { version: "next" };
+  let reply!: () => void;
+  bridge.handlers["updates.check"] = () => new Promise<void>(resolve => { reply = resolve; });
+  const checking = app.updates.check();
+  await until(() => !!reply);
+  const offered = app.updates.chipVisible.peek();
+  await app.updates.apply();
+  reply();
+  await checking;
+  await app.updates.apply();
+  expect(bridge.calls.filter(c => c.method === "updates.apply")).toHaveLength(1);
+  expect(offered).toBe(false);
+});
+
+test("a stale rollback confirmation cannot start a second reload during Apply", async () => {
+  const { bridge } = await boot();
+  const { release, writing } = holdFirstWrite(bridge);
+  const applying = app.updates.apply();
+  await until(writing);
+  const rollback = app.updates.rollback();
+  release();
+  await Promise.all([applying, rollback]);
+  expect(bridge.calls.filter(c => c.method === "updates.rollback")).toHaveLength(0);
+  expect(bridge.calls.filter(c => c.method === "updates.apply")).toHaveLength(1);
+});
