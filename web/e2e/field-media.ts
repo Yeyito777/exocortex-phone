@@ -45,7 +45,7 @@ try {
             const row = { id, convId, text, source, timing, replyTo, waitTarget, createdAt: Date.now() };
             bridge.channels.get(channelId)?.push(JSON.stringify({ type: "queue_updated", messages: [row] }));
           };
-          if (cmd.type === "abort" || cmd.type === "background_tool") bridge.channels.get(channelId)?.push(JSON.stringify({ type: "ack", reqId: cmd.reqId }));
+          if (cmd.type === "abort" || cmd.type === "background_tool" || cmd.type === "move_queued_message") bridge.channels.get(channelId)?.push(JSON.stringify({ type: "ack", reqId: cmd.reqId }));
         };
         storage.set("ui", JSON.stringify({ page: "chat", openConvId: "c1" }));
         storage.set("cache/sidebar", JSON.stringify(sidebar));
@@ -163,6 +163,37 @@ try {
     app.setView("chat");
   });
   console.log("A scheduled reply shows the picked quote, releasing it only after save.");
+
+  // A move offered by an open sheet names the message it would
+  // swap with. If a peer delivered that one, don't move past another.
+  await page.evaluate(() => {
+    const app = (window as any).__exoApp as App;
+    app.handleEvent({ type: "queue_updated", messages: ["A", "B", "C"].map(id => ({
+      id, convId: "c1", text: "Waiting " + id, createdAt: 1, timing: "message-end", source: "daemon",
+    })) });
+  });
+  const bubble = page.locator('[data-key="q:A"] .bubble');
+  const later = page.locator(".action-item", { hasText: "Move later" });
+  const moves = () => page.evaluate(() => {
+    const bridge = (window as any).__exoApp.bridge as FakeBridge;
+    return bridge.calls.filter(c => c.method === "channel.write").map(c => JSON.parse((c.params as { data: string }).data))
+      .filter(c => c.type === "move_queued_message").map(c => [c.queueId, c.direction]);
+  });
+  await bubble.tap();
+  await later.waitFor();
+  await page.evaluate(() => {
+    const app = (window as any).__exoApp as App;
+    app.handleEvent({ type: "queue_updated", messages: app.sidebar.queue.peek().filter(q => q.id !== "B") });
+  });
+  await later.tap();
+  await closed();
+  assert.deepEqual(await moves(), []);
+  await bubble.tap();
+  await later.tap();
+  await closed();
+  assert.deepEqual(await moves(), [["A", "down"]]);
+  await page.evaluate(() => ((window as any).__exoApp as App).handleEvent({ type: "queue_updated", messages: [] }));
+  console.log("Move later keeps the neighbour reviewed in the action sheet.");
 
   // An aside can be replaced or receive another question while the
   // confirmation is open. Do not target the new work with the old tap.

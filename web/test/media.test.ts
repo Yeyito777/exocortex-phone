@@ -570,6 +570,37 @@ describe("queue", () => {
     });
   }
 
+  for (const change of ["message", "neighbour", "delivered", "other chat", "global neighbour"] as const) {
+    test(`moving a queued message rechecks its FIFO behind an upload (${change})`, async () => {
+      const { app, daemon, bridge } = await ready();
+      const global = change === "global neighbour";
+      const item = (id: string) => ({ ...entry(id), source: global ? "global-idle" as const : "daemon" as const });
+      const q = item("q"), other = { ...item("other"), convId: "c2" }, next = item("next"), last = item("last");
+      app.handleEvent({ type: "queue_updated", messages: [q, other, next, last] });
+      let release!: () => void;
+      bridge.handlers["channel.write"] = ({ data }) => {
+        if (data.includes("list_tasks")) return new Promise<void>(resolve => { release = resolve; });
+      };
+      daemon.on("move_queued_message", (cmd, d) => d.reply(cmd, { type: "ack" }));
+      app.client.send({ type: "list_tasks" });
+      await until(() => !!release);
+      const down = app.queueOps.moveTargets(q).down!;
+      expect(down.id).toBe(global ? other.id : next.id);
+      const moving = app.queueOps.move(q, "down", down);
+      const messages = [
+        change === "message" ? { ...q, timing: "next-turn" as const } : q,
+        { ...other, text: "peer edit" },
+        ...(change === "delivered" ? [] : [change === "neighbour" ? { ...next, images: [IMG] } : next]), last,
+      ];
+      app.handleEvent({ type: "queue_updated", messages });
+      release();
+      await moving;
+      expect(daemon.types().filter(t => t === "move_queued_message")).toHaveLength(change === "other chat" ? 1 : 0);
+      expect(app.sidebar.queue.peek()).toEqual(messages);
+      expect(app.client.status.peek()).toBe("ready");
+    });
+  }
+
   for (const action of ["pull", "edit", "remove"] as const) {
     test(`queue ${action} stops if another device changes the item behind a blocked write`, async () => {
       const { app, daemon, bridge } = await ready();
@@ -704,7 +735,8 @@ describe("queue", () => {
     daemon.on("move_queued_message", (cmd, d) => d.reply(cmd, { type: "ack" }));
     await app.queueOps.update(app.queueOps.entry("q1")!, "edited", "next-turn", [IMG]);
     expect(daemon.received.find((c) => c.type === "update_queued_message")).toMatchObject({ queueId: "q1", text: "edited", timing: "next-turn", images: [IMG] });
-    await app.queueOps.move("q2", "up");
+    const q2 = app.queueOps.entry("q2")!;
+    await app.queueOps.move(q2, "up", app.queueOps.moveTargets(q2).up!);
     expect(daemon.received.find((c) => c.type === "move_queued_message")).toMatchObject({ queueId: "q2", direction: "up" });
 
     daemon.on("unqueue_message", (cmd, d) => {

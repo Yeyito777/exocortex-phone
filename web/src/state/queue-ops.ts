@@ -198,9 +198,30 @@ export class QueueOps {
     this.app.haptic("light");
   }
 
-  async move(queueId: string, direction: "up" | "down"): Promise<void> {
+  /** The daemon swaps adjacent entries within a conversation, or across
+   * all conversations for the global idle FIFO. Optimistic rows aren't
+   * in that FIFO yet. */
+  moveTargets(q: QueuedMessageInfo) {
+    const peers = this.app.sidebar.queue.peek().filter(m => !this.isOptimistic(m.id)
+      && (q.source === "global-idle" ? m.source === "global-idle" : m.source !== "global-idle" && m.convId === q.convId));
+    const i = peers.findIndex(m => m.id === q.id);
+    return { up: peers[i - 1], down: i < 0 ? undefined : peers[i + 1] };
+  }
+
+  async move(original: QueuedMessageInfo, direction: "up" | "down", neighbour: QueuedMessageInfo): Promise<void> {
+    const queueId = original.id;
+    const requirePair = () => {
+      this.requireCurrent(original);
+      if (!sameQueuedContent(neighbour, this.moveTargets(original)[direction])) {
+        throw new Error("The queue changed. Review it and try again.");
+      }
+    };
     try {
-      await this.app.client.request({ type: "move_queued_message", queueId, direction }, { timeoutMs: QUEUE_TIMEOUT_MS, accept: (e) => e.type === "ack" });
+      requirePair();
+      this.setError(queueId, null);
+      await this.app.client.request({ type: "move_queued_message", queueId, direction }, {
+        beforeWrite: requirePair, timeoutMs: QUEUE_TIMEOUT_MS, accept: (e) => e.type === "ack",
+      });
       this.app.haptic("selection");
     } catch (err) {
       const msg = err instanceof Error ? err.message : String(err);

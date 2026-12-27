@@ -22,17 +22,9 @@ import "./turns.css";
 /** Display order and labels follow the TUI (ui/chat/queue-labels.ts, PAR-143). */
 export { orderQueued };
 
-/** Neighbours an entry can swap with (the daemon's move_queued_message FIFO). */
-function moveBounds(app: App, q: QueuedMessageInfo): { up: boolean; down: boolean } {
-  const all = app.sidebar.queue.peek();
-  const peers = all.filter((m) => (q.source === "global-idle" ? m.source === "global-idle" : m.source !== "global-idle" && m.convId === q.convId));
-  const i = peers.findIndex((m) => m.id === q.id);
-  return { up: i > 0, down: i >= 0 && i < peers.length - 1 };
-}
-
 export function openQueuedActions(app: App, q: QueuedMessageInfo): void {
   const optimistic = app.queueOps.isOptimistic(q.id);
-  const bounds = moveBounds(app, q);
+  const { up, down } = app.queueOps.moveTargets(q);
   const editable = !optimistic && !q.automation;
   const chat = app.viewOf(q.convId) === "chat";
   const target = !optimistic && chat ? queuedReplyTarget(q) : null;
@@ -44,9 +36,9 @@ export function openQueuedActions(app: App, q: QueuedMessageInfo): void {
       ...(target ? [{ label: "Reply", icon: <IconReply />, run: () => { app.replyTo(q.convId, target); } }] : []),
       { label: "Edit…", detail: chat ? "" : q.command ? "Arguments of the queued command" : "Text, delivery and images", icon: <IconPencil />, disabled: !editable, run: () => openQueueEditor(q.id, chat) },
       { label: "Edit in composer", detail: chat ? "" : "Remove from the queue and put it back in the draft", icon: <IconRewind />, disabled: !!q.command, run: () => void app.queueOps.pullBack(q) },
-      ...(bounds.up || bounds.down ? [
-        { label: "Move earlier", icon: <IconArrowUp stroke-width="1.8" />, disabled: !bounds.up || optimistic, run: () => void app.queueOps.move(q.id, "up") },
-        { label: "Move later", icon: <IconArrowDown stroke-width="1.8" />, disabled: !bounds.down || optimistic, run: () => void app.queueOps.move(q.id, "down") },
+      ...(up || down ? [
+        { label: "Move earlier", icon: <IconArrowUp stroke-width="1.8" />, disabled: !up, run: () => { if (up) void app.queueOps.move(q, "up", up); } },
+        { label: "Move later", icon: <IconArrowDown stroke-width="1.8" />, disabled: !down, run: () => { if (down) void app.queueOps.move(q, "down", down); } },
       ] : []),
       { label: "Copy text", icon: <IconCopy />, run: () => app.copy(q.text) },
       { label: chat ? "Remove" : "Remove from queue", icon: <IconTrash />, destructive: true, run: () => void app.queueOps.remove(q) },
