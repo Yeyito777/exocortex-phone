@@ -654,3 +654,33 @@ test("a newer tap during a slow transcript read owns the first live subscription
   expect(calls(bridge, "storage.getMany").flatMap(p => p.keys)).toContain(`cache/conv/${target}`);
   expect(daemon.received.filter(c => c.type === "load_conversation").map(c => c.convId)).toEqual([target]);
 });
+
+test("a local Chat banner lets him reply offline even outside the slim sidebar", async () => {
+  const id = "1798010000000-abc123";
+  const live = await setup();
+  live.daemon.on("load_conversation", (cmd, d) => d.reply(cmd, loaded(id)));
+  live.daemon.push({ type: "conversation_updated", summary: summary(id, { ownerChat: true }), ownerMessage: true });
+  await until(() => calls(live.bridge, "notifications.post").length === 1);
+  const { data } = calls(live.bridge, "notifications.post")[0]!;
+  live.app.dispose();
+
+  const bridge = new FakeBridge({ hello: { launch: { notificationTap: { id: "tap", data } } } });
+  await bridge.start();
+  bridge.setSSH({ state: "waiting" });
+  const app = running = new App(bridge);
+  await app.hydrate();
+  app.start();
+  await until(() => app.draftStorageState === "ok");
+  expect(app.ui.openConvId.peek()).toBe(id);
+  expect(app.viewOf(id)).toBe("chat");
+  expect(await app.submit("reply now")).toBe(true);
+  await app.flush("pagehide");
+  expect(app.heldSends.peek()).toMatchObject([{ convId: id, text: "reply now" }]);
+  expect([...bridge.storage.keys()].some(k => k.startsWith("chat/heldSends/"))).toBe(true);
+  // A current summary and his saved view both take precedence.
+  app.setView("messages");
+  expect(app.viewOf(id)).toBe("messages");
+  app.setView("chat");
+  app.sidebar.upsert(summary(id, { ownerChat: false }));
+  expect(app.viewOf(id)).toBe("messages");
+});

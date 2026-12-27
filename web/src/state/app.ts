@@ -248,8 +248,8 @@ export class App {
   /** Whether the owner is at this phone, for the daemon's phone push (state/presence.ts). */
   presence: PresenceTracker | null = null;
   private readonly disposers: (() => void)[] = [];
-  private pendingLaunch?: { navigation: number; open: () => void; chat?: string };
-  private launchChat?: string;
+  private pendingLaunch?: { navigation: number; open: () => void; tap?: NotificationTap };
+  private launchChat?: { id: string; ownerChat: boolean };
 
   constructor(readonly bridge: Bridge) {
     // A bundle can boot in the background, or change state while storage loads.
@@ -308,7 +308,7 @@ export class App {
     // we're still reading the saved sidebar. Only the latest route wins.
     const navigate = (open: () => void, tap?: NotificationTap) => {
       if (this.started) open();
-      else this.pendingLaunch = { navigation: this.ui.navigationRevision, open, chat: tap && notificationChat(tap.data, tap.threadId) };
+      else this.pendingLaunch = { navigation: this.ui.navigationRevision, open, tap };
     };
     const { notificationTap: tap, url } = bridge.hello.launch;
     if (tap || url) navigate(() => {
@@ -324,10 +324,12 @@ export class App {
   /** Restore the tapped chat directly. Loading the previous one first marks it
    * read, even though the owner never looked at it. A collapsed folder's chat
    * can be missing from the slim cache. Other threads can be non-chat alerts. */
-  private launchTarget(): string | undefined {
-    const id = this.pendingLaunch?.chat;
-    if (!id || this.pendingLaunch?.navigation !== this.ui.navigationRevision) return;
-    if (this.sidebar.conversations.peek().has(id) || /^\d{13}-[a-z0-9]{6}$/i.test(id)) return id;
+  private launchTarget() {
+    const tap = this.pendingLaunch?.tap;
+    if (!tap || this.pendingLaunch?.navigation !== this.ui.navigationRevision) return;
+    const id = notificationChat(tap.data, tap.threadId);
+    if (!id || (!this.sidebar.conversations.peek().has(id) && !/^\d{13}-[a-z0-9]{6}$/i.test(id))) return;
+    return { id, ownerChat: (tap.data as { ownerChat?: unknown } | undefined)?.ownerChat === true };
   }
 
   /** The one Retry/Reconnect: bring the SSH tunnel up (if it is down) and reopen the daemon channel now. */
@@ -372,7 +374,7 @@ export class App {
     this.transcripts.setCacheIndex(v["cache/convIndex"]);
     this.launchChat = this.launchTarget();
     if (this.launchChat) {
-      this.ui.openConvId.value = this.launchChat;
+      this.ui.openConvId.value = this.launchChat.id;
       this.ui.page.value = "chat";
     }
     const open = this.ui.openConvId.value;
@@ -531,11 +533,11 @@ export class App {
     this.pendingLaunch = undefined;
     if (launch?.navigation === this.ui.navigationRevision) {
       if (!target) launch.open();
-      else if (target === this.launchChat) this.bridge.send("notifications.remove", { threadId: target });
+      else if (target.id === this.launchChat?.id) this.bridge.send("notifications.remove", { threadId: target.id });
       else {
         // A newer tap arrived during the transcript read. Open its cache too.
         this.launchChat = target;
-        this.openConversation(target);
+        this.openConversation(target.id);
       }
     }
     // Prefetch the lazy renderers so math/code never flash as raw text on first sight (PAR-155).
@@ -921,7 +923,7 @@ export class App {
    * arrives. The viewport will still ask if the opening page is short. */
   private chatPage(convId: string): boolean {
     const row = this.sidebar.conversations.peek().get(convId);
-    return currentView(this.viewFlags(), row ? offersChat(row) : convId === this.launchChat) === "chat";
+    return currentView(this.viewFlags(), row ? offersChat(row) : convId === this.launchChat?.id) === "chat";
   }
 
   private afterLoaded(convId: string, e: ConversationLoadedEvent): void {
@@ -1131,7 +1133,10 @@ export class App {
   /** The open view of a conversation (state/view.ts): Chat only where the daemon gives it one. */
   viewOf(convId: string | null): TranscriptView {
     const summary = convId ? this.sidebar.conversations.value.get(convId) : undefined;
-    return currentView(this.viewFlags(), offersChat(summary));
+    // A local banner carries the daemon's last Chat flag. Allow an
+    // immediate offline reply until a real summary takes precedence.
+    const owner = summary ? offersChat(summary) : convId === this.launchChat?.id && this.launchChat.ownerChat;
+    return currentView(this.viewFlags(), owner);
   }
 
   /** Pick a view (the chat menu). Work or Detail fetch the work their folded pages left out first. */

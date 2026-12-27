@@ -399,7 +399,8 @@ export class CompletionNotifier {
         title: notificationTitle(summary.title),
         body,
         threadId: summary.id,
-        data: { convId: summary.id },
+        // A collapsed folder may be absent from the first-paint sidebar.
+        data: { convId: summary.id, ownerChat: summary.ownerChat === true },
       });
       delivery.pending = false;
       // Thread cleanup may have run while iOS was still adding this request.
