@@ -78,6 +78,8 @@ export class TranscriptStore {
   readonly state = signal<TranscriptState>();
   /** Lazily loaded tool outputs (compact history carries output ""). */
   readonly toolOutputs = signal<ReadonlyMap<string, string>>(new Map());
+  toolOutputRevision = 0;
+  private lastHistoryRev?: string;
   readonly toolOutputErrors = signal<ReadonlyMap<string, string>>(new Map());
   readonly toolOutputsLoading = signal<ReadonlySet<string>>(new Set());
   readonly loading = signal(false);
@@ -113,6 +115,17 @@ export class TranscriptStore {
     const before = this.current;
     const next = reduceTranscript(before, input);
     if (next === before) return;
+    // Compact rows carry output "" both before and after /trim toolresults.
+    // A full reload can be the first news of a rewrite while disconnected.
+    if (input.type === "conversation_unwound" || input.type === "reset"
+      || (input.type === "history_updated" && input.resetHistoryWindow)
+      || (input.type === "conversation_loaded" && (!input.historyRev || input.historyRev !== this.lastHistoryRev))) {
+      this.lastHistoryRev = input.type === "conversation_loaded" ? input.historyRev : undefined;
+      this.toolOutputRevision++;
+      if (this.toolOutputs.peek().size) this.toolOutputs.value = new Map();
+      if (this.toolOutputErrors.peek().size) this.toolOutputErrors.value = new Map();
+      if (this.toolOutputsLoading.peek().size) this.toolOutputsLoading.value = new Set();
+    }
     const edited = next.messages !== before.messages && input.type !== "conversation_history_loaded"
       && input.type !== "display_blocks_loaded" && input.type !== "local_notice"
       && (before.messages.length !== next.messages.length || before.messages.some((row, i) => row !== next.messages[i]));

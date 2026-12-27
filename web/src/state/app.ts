@@ -1010,9 +1010,15 @@ export class App {
     const ids = toolCallIds.filter((id) => !store.toolOutputs.value.has(id) && !store.toolOutputsLoading.value.has(id));
     if (!ids.length) return;
     store.toolOutputsLoading.value = new Set([...store.toolOutputsLoading.value, ...ids]);
-    this.client.request<ToolOutputsLoadedEvent>({ type: "load_tool_outputs", convId, toolCallIds: ids }, { accept: (e) => e.type === "tool_outputs_loaded" })
-      .then((e) => store.applyToolOutputs(e, ids))
+    const revision = store.toolOutputRevision;
+    const current = () => store.toolOutputRevision === revision && this.transcripts.peek(convId) === store;
+    this.client.request<ToolOutputsLoadedEvent>({ type: "load_tool_outputs", convId, toolCallIds: ids }, {
+      accept: (e) => e.type === "tool_outputs_loaded" && e.convId === convId,
+      beforeWrite: () => { if (!current()) throw new Error("Tool output request superseded."); },
+    })
+      .then((e) => { if (current()) store.applyToolOutputs(e, ids); })
       .catch(() => {
+        if (!current()) return;
         const loading = new Set(store.toolOutputsLoading.value);
         const errors = new Map(store.toolOutputErrors.value);
         for (const id of ids) { loading.delete(id); errors.set(id, "Tool result timed out. Tap to retry."); }

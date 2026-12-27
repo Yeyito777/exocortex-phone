@@ -2,6 +2,7 @@ import { afterEach, expect, test } from "bun:test";
 import { FakeBridge } from "../src/bridge/fake";
 import type { Event } from "../src/daemon/types";
 import { App } from "../src/state/app";
+import { msgPlainText } from "../src/ui/chat/plaintext";
 import { disclosureSet } from "../src/ui/chat/expansion";
 import { loadAllHistory, openFoldedHit, searchMessages } from "../src/ui/chat/search";
 import { FakeDaemon, summary } from "./fake-daemon";
@@ -35,6 +36,83 @@ const loaded = (convId: string, entries: unknown[] = []) => ({
 
 function calls(bridge: FakeBridge, method: string) {
   return bridge.calls.filter((c) => c.method === method).map((c) => c.params as Record<string, unknown>);
+}
+
+const compactTurn = [{
+  type: "ai", metadata: { startedAt: 1, endedAt: 2, model: "m", tokens: 1 },
+  blocks: [
+    { type: "tool_call", toolCallId: "t", toolName: "bash", input: { command: "ls" }, summary: "ls" },
+    { type: "tool_result", toolCallId: "t", toolName: "bash", output: "", isError: false },
+  ],
+}] as const;
+const compactPage = (historyRev?: string) => ({ ...loaded("a", [...compactTurn]), historyRev }) as Event;
+const compactRefresh = (resetHistoryWindow: boolean) => ({
+  ...compactPage(), type: "history_updated", resetHistoryWindow,
+}) as Event;
+const outputReply = (output: string): Event => ({
+  type: "tool_outputs_loaded", convId: "a", outputs: [{ toolCallId: "t", output }],
+});
+
+for (const change of ["trim", "rewind", "reopen", "legacy reopen"] as const) {
+  test(`a ${change} cannot put old tool output in the new compact transcript or its export`, async () => {
+    const { app, daemon } = await setup();
+    const store = app.transcripts.get("a");
+    const copy = () => msgPlainText(store.current.messages[0]!, { tools: new Map(), styles: [], outputs: store.toolOutputs.peek(), withOutputs: true });
+    app.handleEvent(compactPage("one"));
+    let output = "old output";
+    daemon.on("load_tool_outputs", (cmd, d) => d.reply(cmd, outputReply(output)));
+    app.loadToolOutputs("a", ["t"]);
+    await until(() => copy().includes("old output"));
+    app.handleEvent(compactPage("one"));
+    app.handleEvent(compactRefresh(false));
+    expect(copy()).toContain("old output");
+    if (change === "rewind") {
+      app.handleEvent({ type: "conversation_unwound", convId: "a", status: "applied", operationId: "op", userMessageIndex: 0,
+        historyTotalEntries: 0, contextTokens: 0, summary: summary("a") });
+      app.handleEvent(compactRefresh(false));
+    } else if (change === "trim") app.handleEvent(compactRefresh(true));
+    else app.handleEvent(compactPage(change === "reopen" ? "two" : undefined));
+    expect(copy()).not.toContain("old output");
+    output = "[Output removed by /trim]";
+    app.loadToolOutputs("a", ["t"]);
+    await until(() => copy().includes(output));
+  });
+}
+
+test("a reset before handoff cancels the old tool lookup and clears stale retry buttons", async () => {
+  const { app, daemon } = await setup();
+  const store = app.transcripts.get("a");
+  app.handleEvent(compactPage());
+  daemon.on("load_tool_outputs", (cmd, d) => d.reply(cmd, { type: "tool_outputs_loaded", convId: "a", outputs: [] }));
+  app.loadToolOutputs("a", ["t"]);
+  await until(() => store.toolOutputErrors.peek().has("t"));
+  app.loadToolOutputs("a", ["t"]);
+  app.handleEvent(compactRefresh(true));
+  expect(await app.client.probe()).toBe(true);
+  expect(daemon.received.filter(c => c.type === "load_tool_outputs")).toHaveLength(1);
+  expect(store.toolOutputErrors.peek().size).toBe(0);
+  expect(store.toolOutputsLoading.peek().size).toBe(0);
+});
+
+for (const stale of ["success", "error"] as const) {
+  test(`a pre-trim tool output ${stale} cannot finish the replacement request`, async () => {
+    const { app, daemon } = await setup();
+    const store = app.transcripts.get("a");
+    const requests = () => daemon.received.filter(c => c.type === "load_tool_outputs");
+    app.handleEvent(compactPage());
+    app.loadToolOutputs("a", ["t"]);
+    await until(() => requests().length === 1);
+    app.handleEvent(compactRefresh(true));
+    app.loadToolOutputs("a", ["t"]);
+    daemon.reply(requests()[0]!, stale === "success" ? outputReply("old") : { type: "error", message: "old" });
+    expect(await app.client.probe()).toBe(true);
+    expect(store.toolOutputsLoading.peek().has("t")).toBe(true);
+    expect(store.toolOutputErrors.peek().has("t")).toBe(false);
+    expect(store.toolOutputs.peek().has("t")).toBe(false);
+    expect(requests()).toHaveLength(2);
+    daemon.reply(requests()[1]!, outputReply("new"));
+    await until(() => store.toolOutputs.peek().get("t") === "new");
+  });
 }
 
 test("a clipped banner sends only whole characters to the native shell", async () => {
