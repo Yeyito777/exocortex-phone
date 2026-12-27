@@ -601,3 +601,56 @@ for (const action of ["inactive", "returned", "disabled"] as const) {
     expect(sentPresence(daemon).slice(before)).not.toContain(true);
   });
 }
+
+for (const cached of [true, false]) {
+  test(`a launch tap ${cached ? "in the cache" : "missing from the slim sidebar"} never opens the previous chat`, async () => {
+    const target = "1798010000000-abc123";
+    const bridge = new FakeBridge({ hello: { launch: { notificationTap: { id: "tap", data: { convId: target } } } } });
+    bridge.storage.set("ui", JSON.stringify({ page: "chat", openConvId: "previous" }));
+    const rows = [summary("previous"), summary(target, { ownerChat: true })];
+    bridge.storage.set("cache/sidebar", JSON.stringify({ v: 2, conversations: cached ? rows : rows.slice(0, 1), folders: [] }));
+    await bridge.start();
+    const daemon = new FakeDaemon(bridge);
+    daemon.on("ping", (cmd, d) => {
+      d.reply(cmd, { type: "pong" });
+      d.push({ type: "conversations_list", conversations: rows, folders: [] });
+    });
+    daemon.on("load_conversation", (cmd, d) => {
+      if (cmd.type === "load_conversation") d.reply(cmd, loaded(cmd.convId));
+    });
+    const app = running = new App(bridge);
+    await app.hydrate();
+    const first = app.ui.openConvId.peek();
+    app.start();
+    await until(() => app.transcripts.peek(target)?.current.loaded === true);
+    expect(daemon.received.filter(c => c.type === "load_conversation").map(c => c.convId)).toEqual([target]);
+    expect(daemon.received.find(c => c.type === "load_conversation")?.initialBackfill).toBeUndefined();
+    expect(first).toBe(target);
+    expect(calls(bridge, "storage.getMany").flatMap(p => p.keys)).not.toContain("cache/conv/previous");
+    expect(calls(bridge, "notifications.remove")).toContainEqual({ threadId: target });
+  });
+}
+
+test("a newer tap during a slow transcript read owns the first live subscription", async () => {
+  const target = "1798010000000-abc123";
+  const bridge = new FakeBridge();
+  bridge.storage.set("ui", JSON.stringify({ page: "chat", openConvId: "previous" }));
+  bridge.handlers["storage.getMany"] = ({ keys }) => {
+    if (keys.includes("cache/conv/previous")) bridge.emit({ type: "notifications.tapped", tap: { id: "late", data: { convId: target } } });
+  };
+  await bridge.start();
+  const daemon = new FakeDaemon(bridge);
+  daemon.on("ping", (cmd, d) => {
+    d.reply(cmd, { type: "pong" });
+    d.push({ type: "conversations_list", conversations: [summary("previous"), summary(target)], folders: [] });
+  });
+  daemon.on("load_conversation", (cmd, d) => {
+    if (cmd.type === "load_conversation") d.reply(cmd, loaded(cmd.convId));
+  });
+  const app = running = new App(bridge);
+  await app.hydrate();
+  app.start();
+  await until(() => app.transcripts.peek(target)?.current.loaded === true);
+  expect(calls(bridge, "storage.getMany").flatMap(p => p.keys)).toContain(`cache/conv/${target}`);
+  expect(daemon.received.filter(c => c.type === "load_conversation").map(c => c.convId)).toEqual([target]);
+});

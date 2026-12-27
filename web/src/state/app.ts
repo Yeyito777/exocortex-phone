@@ -7,7 +7,7 @@
 import { dlog } from "../util/debug";
 import { newConversationId, uuid } from "../util/id";
 import { batch, computed, effect, signal, type ReadonlySignal } from "@preact/signals";
-import type { Bridge, Hello, SSHState } from "../bridge/types";
+import type { Bridge, Hello, NotificationTap, SSHState } from "../bridge/types";
 import { ConnectionLostError, DaemonClient, DaemonError, RequestTimeoutError, type ConnectedContext } from "../daemon/client";
 import type {
   ConversationCreatedEvent,
@@ -40,6 +40,7 @@ import { UiStore, type Page, type UiSnapshot } from "./ui";
 import { UpdatesStore } from "./updates";
 import { VoiceStore } from "./voice";
 import { Ops } from "./ops";
+import { notificationChat } from "./ops/notify";
 import { applyTheme } from "../theme/apply";
 import "../commands/builtin";
 import { submitPrompt, type Delivery, type SubmitOptions } from "../commands/submit";
@@ -247,7 +248,8 @@ export class App {
   /** Whether the owner is at this phone, for the daemon's phone push (state/presence.ts). */
   presence: PresenceTracker | null = null;
   private readonly disposers: (() => void)[] = [];
-  private pendingLaunch?: { navigation: number; open: () => void };
+  private pendingLaunch?: { navigation: number; open: () => void; chat?: string };
+  private launchChat?: string;
 
   constructor(readonly bridge: Bridge) {
     // A bundle can boot in the background, or change state while storage loads.
@@ -304,19 +306,28 @@ export class App {
 
     // The shell delivers events as soon as hello returns, including while
     // we're still reading the saved sidebar. Only the latest route wins.
-    const navigate = (open: () => void) => {
+    const navigate = (open: () => void, tap?: NotificationTap) => {
       if (this.started) open();
-      else this.pendingLaunch = { navigation: this.ui.navigationRevision, open };
+      else this.pendingLaunch = { navigation: this.ui.navigationRevision, open, chat: tap && notificationChat(tap.data, tap.threadId) };
     };
     const { notificationTap: tap, url } = bridge.hello.launch;
     if (tap || url) navigate(() => {
       if (tap) this.ops.routeTap(tap.data, tap.threadId);
       if (url) this.openURL(url);
-    });
+    }, url ? undefined : tap);
     this.disposers.push(
-      bridge.on("notifications.tapped", ({ tap }) => navigate(() => this.ops.routeTap(tap.data, tap.threadId))),
+      bridge.on("notifications.tapped", ({ tap }) => navigate(() => this.ops.routeTap(tap.data, tap.threadId), tap)),
       bridge.on("url.open", ({ url }) => navigate(() => this.openURL(url))),
     );
+  }
+
+  /** Restore the tapped chat directly. Loading the previous one first marks it
+   * read, even though the owner never looked at it. A collapsed folder's chat
+   * can be missing from the slim cache. Other threads can be non-chat alerts. */
+  private launchTarget(): string | undefined {
+    const id = this.pendingLaunch?.chat;
+    if (!id || this.pendingLaunch?.navigation !== this.ui.navigationRevision) return;
+    if (this.sidebar.conversations.peek().has(id) || /^\d{13}-[a-z0-9]{6}$/i.test(id)) return id;
   }
 
   /** The one Retry/Reconnect: bring the SSH tunnel up (if it is down) and reopen the daemon channel now. */
@@ -359,6 +370,11 @@ export class App {
     applyTheme(this.settings.value.value.theme, this.bridge);
     const t2 = performance.now();
     this.transcripts.setCacheIndex(v["cache/convIndex"]);
+    this.launchChat = this.launchTarget();
+    if (this.launchChat) {
+      this.ui.openConvId.value = this.launchChat;
+      this.ui.page.value = "chat";
+    }
     const open = this.ui.openConvId.value;
     if (open) {
       await this.transcripts.hydrateFromCache([open]);
@@ -515,8 +531,17 @@ export class App {
     this.presence = presence.tracker;
     this.disposers.push(presence.dispose);
     const launch = this.pendingLaunch;
+    const target = this.launchTarget();
     this.pendingLaunch = undefined;
-    if (launch?.navigation === this.ui.navigationRevision) launch.open();
+    if (launch?.navigation === this.ui.navigationRevision) {
+      if (!target) launch.open();
+      else if (target === this.launchChat) this.bridge.send("notifications.remove", { threadId: target });
+      else {
+        // A newer tap arrived during the transcript read. Open its cache too.
+        this.launchChat = target;
+        this.openConversation(target);
+      }
+    }
     // Prefetch the lazy renderers so math/code never flash as raw text on first sight (PAR-155).
     setTimeout(() => { void loadKatex().catch(() => {}); void loadHighlight().catch(() => {}); }, 1200);
     // Warm the rest of the transcript cache in the background.
@@ -896,12 +921,19 @@ export class App {
     if (this.ui.openConvId.peek() !== id) this.transcripts.peek(id)?.dispatch({ type: "detached_turn_ended" });
   }
 
+  /** Don't speculate on extra history before the tapped chat's summary
+   * arrives. The viewport will still ask if the opening page is short. */
+  private chatPage(convId: string): boolean {
+    const row = this.sidebar.conversations.peek().get(convId);
+    return currentView(this.viewFlags(), row ? offersChat(row) : convId === this.launchChat) === "chat";
+  }
+
   private afterLoaded(convId: string, e: ConversationLoadedEvent): void {
     const store = this.transcripts.peek(convId);
     if (!store) return;
     // Chat already requests enough visible rows. Transcript asks near the
     // top (including sparse first screens); hidden work loads when revealed.
-    if (this.viewOf(convId) === "chat") return;
+    if (this.chatPage(convId)) return;
     // Pre-buffer one more page so the first upward scroll never waits (an older daemon did not push it).
     const visible = store.current.messages.length;
     if (e.hasOlderHistory && visible < 24) this.loadOlder(convId, "initial-backfill");
@@ -1007,7 +1039,7 @@ export class App {
     // without the work they hide (history-folded-elision; fetched when shown).
     const folded = this.foldedLoads();
     const chat = folded && currentView(this.viewFlags(), true) === "chat";
-    const ownerChat = chat && this.viewOf(convId) === "chat";
+    const ownerChat = chat && this.chatPage(convId);
     const historyBase = store.historyBase;
     const preview = ownerChat && !historyBase && !store.current.loaded && !store.current.messages.length;
     // Preview and initialBackfill are mutually exclusive on the wire. Chat

@@ -150,6 +150,11 @@ export function notificationTitle(title: string | undefined): string {
   return t && t !== "pending" ? t : "New chat";
 }
 
+export function notificationChat(data: unknown, threadId?: string): string | undefined {
+  const d = data as { convId?: unknown; conversationID?: unknown } | undefined;
+  return typeof d?.convId === "string" ? d.convId : typeof d?.conversationID === "string" ? d.conversationID : threadId;
+}
+
 interface Delivery {
   at: number;
   pending: boolean;
@@ -473,8 +478,7 @@ export class CompletionNotifier {
 
   /** notifications.tapped / hello.launch.notificationTap: open the chat as soon as it exists. */
   routeTap(data: unknown, threadId?: string): void {
-    const d = data as { convId?: unknown; conversationID?: unknown } | undefined;
-    const convId = typeof d?.convId === "string" ? d.convId : typeof d?.conversationID === "string" ? d.conversationID : threadId;
+    const convId = notificationChat(data, threadId);
     if (!convId) return;
     if (this.app.sidebar.conversations.value.has(convId)) {
       this.pendingTap = null;
