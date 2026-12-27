@@ -303,6 +303,24 @@ export class Transcripts {
 
   private cacheIndex: string[] = [];
   private warmGeneration = 0;
+  private cacheGeneration = 0;
+  private clearingCache = 0;
+  private readonly cleared = new WeakSet<TranscriptState>();
+
+  /** Stop old disk reads and keep pagehide from immediately recreating an
+   * unchanged snapshot. Live chats stay open and resume caching on edits. */
+  async clearCache(): Promise<void> {
+    this.warmGeneration++;
+    this.cacheGeneration++;
+    this.cacheIndex = [];
+    for (const store of this.stores.values()) this.cleared.add(store.current);
+    this.clearingCache++;
+    try {
+      await this.persist.clearTranscriptCache();
+    } finally {
+      this.clearingCache--;
+    }
+  }
 
   /** Memory warning: stop speculative reads without touching durable snapshots.
    * Keep local echoes until their sends have been reconciled. */
@@ -344,11 +362,13 @@ export class Transcripts {
 
   /** Hydrate stores for cached transcripts (all at once: one getMany). */
   async hydrateFromCache(convIds: string[], warming = false): Promise<void> {
+    if (this.clearingCache) return;
     const generation = this.warmGeneration;
+    const cacheGeneration = this.cacheGeneration;
     const keys = convIds.map((id) => `cache/conv/${keySegment(id)}`);
     const before = convIds.map((id) => this.stores.get(id));
     const values = await this.persist.getManyJSON(keys);
-    if (warming && generation !== this.warmGeneration) return;
+    if (cacheGeneration !== this.cacheGeneration || (warming && generation !== this.warmGeneration)) return;
     convIds.forEach((id, i) => {
       const c = values[keys[i]!] as CachedTranscript | undefined;
       if (!c || c.v !== CACHE_VERSION || Date.now() - c.savedAt > CACHE_MAX_AGE_MS || c.state?.convId !== id) return;
@@ -369,7 +389,7 @@ export class Transcripts {
     const store = this.stores.get(convId);
     // While syncing, toCache() returns null, which would erase the last
     // good snapshot on a background flush and displace another recent chat.
-    if (!store?.current.loaded) return;
+    if (!store?.current.loaded || this.cleared.has(store.current)) return;
     this.persist.schedule(`cache/conv/${keySegment(convId)}`, 1200, () => store.toCache());
     if (this.cacheIndex[0] !== convId) {
       const evicted = [convId, ...this.cacheIndex.filter((id) => id !== convId)];

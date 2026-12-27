@@ -147,8 +147,12 @@ function StorageSection() {
     message: "Chat snapshots are downloaded again when opened. Drafts and failed recordings stay on this iPhone.",
     confirm: "Clear cached chats",
     run: async () => {
-      await app.bridge.call("storage.removePrefix", { prefix: "cache/conv/" }).catch(() => {});
-      await app.persist.remove("cache/convIndex");
+      try {
+        await app.transcripts.clearCache();
+      } catch {
+        app.ui.toast("Could not clear cached chats.", "warning");
+        return;
+      }
       app.haptic("light");
       app.ui.toast("Cached chats cleared");
     },

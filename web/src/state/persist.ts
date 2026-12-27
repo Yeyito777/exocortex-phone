@@ -173,6 +173,24 @@ export class Persist {
     }
   }
 
+  /** Retire pending cache timers before dispatching both removals on the
+   * native storage queue. Unlike routine eviction, Settings needs the result. */
+  async clearTranscriptCache(): Promise<void> {
+    for (const key of this.pendingValues.keys()) {
+      if (key === "cache/convIndex" || key.startsWith("cache/conv/")) this.cancel(key);
+    }
+    await Promise.all([
+      this.bridge.call("storage.removePrefix", { prefix: "cache/conv/" }),
+      this.bridge.call("storage.remove", { key: "cache/convIndex" }),
+    ]);
+    // Older shells swallowed unlink failures. Check the narrow prefix before
+    // confirming a clear, without transferring any transcript contents.
+    const { keys } = await this.bridge.call("storage.list", { prefix: "cache/conv" });
+    if (keys.some(key => key === "cache/convIndex" || key.startsWith("cache/conv/"))) {
+      throw Error("Cached chats remain on this phone.");
+    }
+  }
+
   private cancel(key: string): void {
     const t = this.timers.get(key);
     if (t) clearTimeout(t);

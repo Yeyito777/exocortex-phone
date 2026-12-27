@@ -68,6 +68,79 @@ test("a disk prefetch already in flight cannot refill the warm tier after a warn
   expect(app.transcripts.peek("a")?.current.fromCache).toBe(true);
 });
 
+test("clearing cached chats cancels old timers and a pagehide flush until the transcript changes", async () => {
+  const { app, bridge } = await setup();
+  app.openConversation("a");
+  const first = app.transcripts.get("a");
+  load(first);
+  const second = app.transcripts.get("b");
+  load(second);
+  app.transcripts.saveSoon("a");
+  app.transcripts.saveSoon("b");
+  bridge.storage.set("cache/conv/old", "old");
+  app.drafts.set("c", "keep");
+  await app.transcripts.clearCache();
+  await app.flush("pagehide");
+  expect([...bridge.storage.keys()].filter(key => key.startsWith("cache/conv"))).toEqual([]);
+  expect(JSON.parse(bridge.storage.get("drafts/c")!).text).toBe("keep");
+  expect(first.current.messages).toHaveLength(1);
+  load(first);
+  await app.flush();
+  expect(bridge.storage.has("cache/conv/a")).toBe(true);
+  expect(JSON.parse(bridge.storage.get("cache/convIndex")!)).toEqual(["a"]);
+});
+
+for (const warming of [true, false]) {
+  test(`clearing cache invalidates a delayed ${warming ? "startup" : "navigation"} read`, async () => {
+    const { app, bridge } = await setup();
+    const before = new TranscriptStore("a");
+    load(before);
+    app.transcripts.setCacheIndex(["a"]);
+    const pending = Promise.withResolvers<Record<string, string>>();
+    bridge.handlers["storage.getMany"] = ({ keys }) => keys.includes("cache/conv/a") ? pending.promise : undefined;
+    const read = app.transcripts.hydrateFromCache(["a"], warming);
+    await app.transcripts.clearCache();
+    pending.resolve({ "cache/conv/a": JSON.stringify(before.toCache()) });
+    await read;
+    expect(app.transcripts.peek("a")?.current.fromCache).not.toBe(true);
+  });
+}
+
+test("an older shell that quietly failed to remove the files cannot report success", async () => {
+  const { app, bridge } = await setup();
+  bridge.storage.set("cache/conv/a", "old");
+  bridge.handlers["storage.removePrefix"] = () => null;
+  await expect(app.transcripts.clearCache()).rejects.toThrow();
+  expect(bridge.storage.has("cache/conv/a")).toBe(true);
+});
+
+test("a chat opened during cache clearing cannot load the outgoing snapshot", async () => {
+  const { app, bridge } = await setup();
+  const before = new TranscriptStore("a");
+  load(before);
+  bridge.storage.set("cache/conv/a", JSON.stringify(before.toCache()));
+  const pending = Promise.withResolvers<void>();
+  bridge.handlers["storage.removePrefix"] = () => pending.promise;
+  const clearing = app.transcripts.clearCache();
+  try {
+    await app.transcripts.hydrateFromCache(["a"]);
+    expect(app.transcripts.peek("a")?.current.fromCache).not.toBe(true);
+  } finally {
+    pending.resolve();
+    await clearing;
+  }
+});
+
+for (const method of ["storage.removePrefix", "storage.remove"]) {
+  test(`a refused ${method} does not confirm cache clearing`, async () => {
+    const { app, bridge } = await setup();
+    bridge.handlers[method] = () => { throw Error("refused"); };
+    await expect(app.transcripts.clearCache()).rejects.toThrow(/refused/);
+    delete bridge.handlers[method];
+    await app.transcripts.clearCache();
+  });
+}
+
 test("backgrounding while a switched chat is still syncing preserves its last offline transcript", async () => {
   const { app, bridge } = await setup();
   const cached = new TranscriptStore("a");

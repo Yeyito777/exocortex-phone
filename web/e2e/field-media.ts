@@ -448,6 +448,29 @@ try {
   await cleanup.waitFor({ state: "detached" });
   assert.deepEqual(errors, []);
   console.log("Action Button cleanup never offered a resend or promised withdrawal.");
+
+  await page.evaluate(() => {
+    const bridge = ((window as any).__exoApp as App).bridge as FakeBridge;
+    bridge.handlers["storage.removePrefix"] = () => { throw new Error("refused"); };
+    bridge.storage.set("cache/conv/closed", "still present");
+  });
+  const clear = page.getByRole("button", { name: "Clear cached chats", exact: true });
+  await clear.tap();
+  await page.locator(".action-item.destructive").tap();
+  await closed();
+  await page.getByText("Could not clear cached chats.", { exact: true }).waitFor();
+  await page.evaluate(() => {
+    const bridge = ((window as any).__exoApp as App).bridge as FakeBridge;
+    if (!bridge.storage.has("cache/conv/closed")) throw new Error("Cache removal unexpectedly succeeded");
+    delete bridge.handlers["storage.removePrefix"];
+  });
+  await clear.tap();
+  await page.locator(".action-item.destructive").tap();
+  await closed();
+  await page.getByText("Cached chats cleared", { exact: true }).waitFor();
+  assert.equal(await page.evaluate(() => (((window as any).__exoApp as App).bridge as FakeBridge).storage.has("cache/conv/closed")), false);
+  assert.deepEqual(errors, []);
+  console.log("Cache clearing surfaced a rejected removal and succeeded after retry.");
 } finally {
   await browser.close();
 }
