@@ -57,7 +57,7 @@ export function fastModeServiceTier(mode: FastMode | undefined): "fast" | "ultra
   return mode === "ultrafast" ? "ultrafast" : mode ? "fast" : undefined;
 }
 
-export type EffortLevel = "none" | "minimal" | "low" | "medium" | "high" | "xhigh" | "max" | "ultra";
+export type EffortLevel = "none" | "minimal" | "low" | "medium" | "high" | "xhigh" | "max" | "ultra" | "persistent";
 
 /** Reserved top-level folder used for autonomous subagent conversations. */
 export const SUBAGENTS_FOLDER_NAME = "subagents";
@@ -105,7 +105,7 @@ export const DEFAULT_PROVIDER_ORDER: readonly ProviderId[] = PROVIDER_IDS;
 /** Preferred default model per provider when the app needs a fallback selection. */
 export const DEFAULT_MODEL_BY_PROVIDER = {
   openai: "gpt-6.2-astra",
-  anthropic: "claude-opus-5-5",
+  anthropic: "claude-opus-5-6",
   gemini: "gemini-4-neon",
   deepseek: "deepseek-v4-pro",
   opencode: "ox-alpha",
@@ -114,7 +114,7 @@ export const DEFAULT_MODEL_BY_PROVIDER = {
 
 // ── Effort ─────────────────────────────────────────────────────────
 
-export const EFFORT_LEVELS: readonly EffortLevel[] = ["none", "minimal", "low", "medium", "high", "xhigh", "max", "ultra"];
+export const EFFORT_LEVELS: readonly EffortLevel[] = ["none", "minimal", "low", "medium", "high", "xhigh", "max", "ultra", "persistent"];
 export const DEFAULT_EFFORT: EffortLevel = "high";
 
 /** Default effort fallback when the app only knows the provider/model ids. */
@@ -149,7 +149,9 @@ export function supportsImageInputsForModel(
 export const MAX_CONTEXT: Record<string, number> = {
   "claude-fable-5-2": 1_000_000,
   "claude-fable-5-1": 1_000_000,
+  "claude-opus-5-6": 1_000_000,
   "claude-opus-5-5": 1_000_000,
+  "claude-sonnet-5-6": 1_000_000,
   "claude-sonnet-5-5": 1_000_000,
   "claude-haiku-5-5": 1_000_000,
   "gpt-5": 400_000,
@@ -214,8 +216,8 @@ export interface ImageRef {
   /** Original file name, for captions. */
   name?: string;
   /**
-   * Set when this image is the poster frame of an attached video. Clients
-   * that know nothing of video show the poster (which carries a play badge).
+   * Poster of a playable attachment. Audio files use a waveform.
+   * Older clients still see the preview.
    */
   video?: VideoRef;
 }
@@ -223,20 +225,23 @@ export interface ImageRef {
 /** Containers the attach tool keeps as videos; an animated GIF plays as one. */
 export type VideoMediaType = "video/mp4" | "video/quicktime" | "video/webm" | "video/x-matroska" | "image/gif";
 
-/** A stored video: its file and what ffprobe found in it. */
+export type AudioMediaType = "audio/mpeg" | "audio/wav" | "audio/flac" | "audio/ogg" | "audio/aac"
+  | "audio/mp4" | "audio/webm" | "audio/x-matroska" | "audio/aiff";
+
+/** Both kinds use st's a=v transport. Audio-only files have no moving image. */
 export interface VideoRef {
   /** sha256 (hex) of the stored file. */
   id: string;
-  mediaType: VideoMediaType;
+  mediaType: VideoMediaType | AudioMediaType;
   sizeBytes: number;
   /** Absent when the container does not say. */
   durationMs?: number;
-  /** Display size (rotation applied). */
+  /** Display size (rotation applied), or waveform size for audio. */
   width: number;
   height: number;
   fps?: number;
   hasAudio: boolean;
-  /** Video codec as ffprobe names it: h264, hevc, vp9, gif, ... */
+  /** Primary codec as ffprobe names it. */
   codec?: string;
   /** The stored copy on the daemon's host, for opening it in a player. */
   path: string;
@@ -254,6 +259,10 @@ export interface VideoRef {
 export interface ElidedBlockRef {
   entry: number;
   block: number;
+  /** Chat replaces a run of hidden blocks with one empty thinking block.
+   * end is exclusive. Preserve the tool boundary for folding split replies. */
+  end?: number;
+  tool?: boolean;
 }
 
 export interface ThinkingBlock {
@@ -297,6 +306,16 @@ export interface ToolCallBlock {
   /** Snapshotted at invocation time so history never depends on the live filesystem. */
   presentation?: ToolCallPresentation;
   elided?: ElidedBlockRef;
+  /** An exo `message` call's: when its round ended (≈ when it was sent). Display only. */
+  sentAt?: number;
+}
+
+/** What an exo `message` call sends: the target (an id, or "parent") and its text; null for any other block. */
+export function exoMessageOf(block: Block): { to: string; text: string } | null {
+  if (block.type !== "tool_call" || block.toolName !== "exo") return null;
+  const message = block.input.message as { conversation?: unknown; text?: unknown } | undefined;
+  if (!message || typeof message.conversation !== "string" || typeof message.text !== "string" || !message.text.trim()) return null;
+  return { to: message.conversation, text: message.text };
 }
 
 export interface ToolResultBlock {
@@ -326,8 +345,7 @@ export const LEGACY_CALL_STATUS_KIND = "realtime_call_status";
 export const PROVIDER_NOTICE_KIND = "provider_notice";
 /**
  * Notices that keep the model up to date on conversation state (the machines
- * client_bash and remote_bash reach, the conversation goal). They are for the
- * model alone: clients do not show them.
+ * client_bash and remote_bash reach, the conversation goal). See isModelNotice.
  */
 export const CLIENT_HOST_NOTICE_KIND = "client_host";
 export const REMOTE_HOST_NOTICE_KIND = "remote_host";
@@ -389,8 +407,8 @@ export function isLegacyAgentMessage(metadata: { kind?: string } | null | undefi
   return metadata?.kind === AGENT_MESSAGE_KIND;
 }
 
-/** Who an agent message went to: its parent, or a conversation it answers. */
-export type AgentMessageRelation = "parent" | "reply";
+/** A report to a parent, an answer, or a note joining another conversation. */
+export type AgentMessageRelation = "parent" | "reply" | "note";
 
 export interface AgentMessageInfo {
   /** The receiving conversation's id. */
@@ -407,6 +425,7 @@ export interface AgentMessageInfo {
 export function agentMessageHeader(info: { from: string; title?: string; relation: AgentMessageRelation; wokenBy?: string }): string {
   const title = info.title?.replace(/\s+/g, " ").replace(/[()\]]/g, "").trim().slice(0, 80);
   const who = title ? `exo:${info.from} (${title})` : `exo:${info.from}`;
+  if (info.relation === "note") return `[message from ${who}; if replying, use exo message {conversation: "${info.from}"}]`;
   if (info.relation === "reply") return `[reply from ${who} to your message]`;
   return `[message from ${who}, your subagent${info.wokenBy ? `; woken by: ${info.wokenBy.replace(/\]/g, "")}` : ""}]`;
 }
@@ -418,7 +437,7 @@ export interface AgentMessageHeader {
   wokenBy?: string;
 }
 
-const AGENT_MESSAGE_HEADER = /^\[(message|reply) from exo:([^\s,()\]]+)(?: \(([^()\]]*)\))?(?:, your subagent(?:; woken by: ([^\]]*))?| to your message)\]\n*/;
+const AGENT_MESSAGE_HEADER = /^\[(message|reply) from exo:([^\s,()\]]+)(?: \(([^()\]]*)\))?(?:, your subagent(?:; woken by: ([^\]]*))?| to your message|(; if replying, use exo message \{conversation: "\2"\}))\]\n*/;
 
 /** An agent message's prompt split into its header (null when it has none) and the message. */
 export function splitAgentMessageHeader(text: string): { header: AgentMessageHeader | null; body: string } {
@@ -426,7 +445,7 @@ export function splitAgentMessageHeader(text: string): { header: AgentMessageHea
   if (!match) return { header: null, body: text };
   const header: AgentMessageHeader = {
     from: match[2]!,
-    relation: match[1] === "reply" ? "reply" : "parent",
+    relation: match[1] === "reply" ? "reply" : match[5] ? "note" : "parent",
     ...(match[3] ? { title: match[3] } : {}),
     ...(match[4] ? { wokenBy: match[4] } : {}),
   };
@@ -512,13 +531,24 @@ export function isSentMessageEntry(msg: { role: string; metadata?: Pick<MessageM
 
 /** Tells a subagent moved with exo reparent who its parent is now. */
 export const SUBAGENT_PARENT_NOTICE_KIND = "subagent_parent";
-export const MODEL_ONLY_NOTICE_KINDS: readonly string[] = [CLIENT_HOST_NOTICE_KIND, REMOTE_HOST_NOTICE_KIND, GOAL_NOTICE_KIND, SUBAGENT_PARENT_NOTICE_KIND];
 /**
  * The other agents working in a conversation's folder (daemon/src/folder-agents.ts),
- * told to the model before a turn-starting message. Clients fold it away like an
- * informational notice; Ctrl+O shows it as automated text, never as the user's.
+ * told to the model before a turn-starting message.
  */
 export const FOLDER_AGENTS_NOTICE_KIND = "folder_agents";
+const MODEL_NOTICE_KINDS: readonly string[] = [
+  CLIENT_HOST_NOTICE_KIND, REMOTE_HOST_NOTICE_KIND, GOAL_NOTICE_KIND, SUBAGENT_PARENT_NOTICE_KIND, FOLDER_AGENTS_NOTICE_KIND,
+];
+
+/**
+ * Whether a system entry is what the model was told and the user was not: a
+ * notice before a message (daemon turn-notices.ts), or a reminder the
+ * provider's own agent gave it mid-turn. The chat view leaves it out; the
+ * messages view and the ones with the turn's work show it as an automated bubble.
+ */
+export function isModelNotice(metadata: Pick<MessageMetadata, "kind" | "reminder"> | null | undefined): boolean {
+  return metadata?.reminder === true || (metadata?.kind !== undefined && MODEL_NOTICE_KINDS.includes(metadata.kind));
+}
 
 /** One agent in a folder_agents notice: the set it left the model with. */
 export interface FolderAgentRef {
@@ -534,13 +564,13 @@ export interface FolderAgentRef {
  * Transcript notices that only report what happened and needed nothing from
  * the user: a daemon restart or a stop the user asked for (the turn resumes or
  * was meant to end), a retry in progress, a finished compaction, a provider
- * notice. Folded history hides them with the turn's work (Ctrl+O shows them);
- * the TUI keeps a stop in view until something follows it. Errors (any other `✗ …`), warnings (`⚠ …`) and a wait for a usage-limit
+ * notice. So is what only the model was told (isModelNotice). Folded
+ * history hides them with the turn's work (Ctrl+I shows them); the TUI keeps a stop in view until something follows it. Errors (any other `✗ …`), warnings (`⚠ …`) and a wait for a usage-limit
  * reset stay in view.
  */
-export function isInformationalNotice(notice: { text: string; metadata?: Pick<MessageMetadata, "kind"> | null }): boolean {
+export function isInformationalNotice(notice: { text: string; metadata?: Pick<MessageMetadata, "kind" | "reminder"> | null }): boolean {
   const kind = notice.metadata?.kind;
-  if (kind === CONTEXT_COMPACTION_FINISHED_KIND || kind === PROVIDER_NOTICE_KIND || kind === FOLDER_AGENTS_NOTICE_KIND) return true;
+  if (kind === CONTEXT_COMPACTION_FINISHED_KIND || kind === PROVIDER_NOTICE_KIND || isModelNotice(notice.metadata)) return true;
   const text = notice.text;
   return text === CONTEXT_COMPACTION_FINISHED_TEXT
     || text === "✗ Daemon restarted"
@@ -613,6 +643,25 @@ export const SPLIT_REPLY_MIN_CHARS = 200;
 /** ...however long the text after the calls is (an answer, then a delegation and its own report). */
 export const SPLIT_REPLY_LONG_CHARS = 500;
 
+/** A hidden Chat range containing a tool ends the preceding text just like a whole call or result. */
+export function isReplyToolBoundary(block: Block): boolean {
+  return block.type === "tool_call" || block.type === "tool_result"
+    || (block.type === "thinking" && block.elided?.tool === true);
+}
+
+function hasReplyText(block: Block): boolean {
+  return block.type === "text" && block.text.trim().length > 0;
+}
+
+/** Start of the text before the last run of calls, or just after the calls when none precedes them. */
+export function splitReplyTextStart(blocks: readonly Block[], lastTool: number): number {
+  let start = lastTool;
+  while (start > 0 && !hasReplyText(blocks[start - 1]!)) start--;
+  if (start <= 0) return lastTool + 1;
+  while (start > 0 && !isReplyToolBoundary(blocks[start - 1]!)) start--;
+  return start;
+}
+
 /**
  * A reply split by its last tool calls (the answer, then e.g. a scratchpad
  * write, then a line or nothing): the indices of the blocks a folded view shows
@@ -623,31 +672,22 @@ export const SPLIT_REPLY_LONG_CHARS = 500;
  * (daemon/src/history-pagination.ts) both use it, so what one shows the other sends.
  */
 export function splitReplyReveal(blocks: readonly Block[]): number[] {
-  const isTool = (block: Block) => block.type === "tool_call" || block.type === "tool_result";
-  const hasText = (block: Block) => block.type === "text" && block.text.trim().length > 0;
   const chars = (block: Block) => block.type === "text" ? block.text.trim().length : 0;
   let last = -1;
   for (let index = blocks.length - 1; index >= 0; index--) {
-    if (isTool(blocks[index]!)) { last = index; break; }
+    if (isReplyToolBoundary(blocks[index]!)) { last = index; break; }
   }
   if (last < 0) return [];
   let after = 0;
   for (let index = last + 1; index < blocks.length; index++) after += chars(blocks[index]!);
-  // The last run of calls: back to the nearest text with something in it.
-  let runStart = last;
-  while (runStart > 0 && !hasText(blocks[runStart - 1]!)) runStart--;
-  // The text just before it: back to the previous tool block.
-  let textStart = runStart;
+  const textStart = splitReplyTextStart(blocks, last);
   let before = 0;
-  while (textStart > 0 && !isTool(blocks[textStart - 1]!)) {
-    textStart--;
-    before += chars(blocks[textStart]!);
-  }
+  for (let index = textStart; index < last; index++) before += chars(blocks[index]!);
   if (before < SPLIT_REPLY_MIN_CHARS || (before <= after && before < SPLIT_REPLY_LONG_CHARS)) return [];
   const reveal: number[] = [];
   for (let index = textStart; index <= last; index++) {
     const block = blocks[index]!;
-    if (hasText(block) || block.type === "tool_call") reveal.push(index);
+    if (hasReplyText(block) || block.type === "tool_call") reveal.push(index);
   }
   return reveal;
 }
@@ -775,6 +815,8 @@ export interface GenerationThroughput {
 
 /** Metadata attached to a message, persisted by the daemon and rendered by clients. */
 export interface MessageMetadata {
+  /** Only in live assistant snapshots, for targeting Stop across daemon restarts. */
+  streamTurnId?: string;
   /** When the client sent this message. Client-originated. */
   startedAt: number;
   /** When the daemon finished. Null while streaming. */
@@ -801,12 +843,14 @@ export interface MessageMetadata {
   kind?: string;
   /** Durable id used to deduplicate an accepted subagent completion notification. */
   subagentNotificationId?: string;
+  /** Id for matching a direct send across reconnects, even when another client used the same clock. */
+  directSendId?: string;
   /** Durable id used to deduplicate a user message accepted from the persistent queue. */
   queueEntryId?: string;
   /**
    * On a user message accepted from the queue: when its entry was queued
    * (when he sent it), where `startedAt` is when it was delivered. The chat
-   * view places his message by it (docs/owner-chat.md).
+   * view places, groups and dates his message by it (docs/owner-chat.md).
    */
   queuedAt?: number;
   /** Provenance for a non-human prompt intentionally represented as a user turn. */
@@ -816,10 +860,16 @@ export interface MessageMetadata {
    * remote_bash may run on without naming it, as the notice told the model.
    */
   defaultHost?: string;
-  /** On a client_host notice: the machine (user@hostname) the user last wrote from. */
+  /** On a client_host notice: the key of the machine the user last wrote from (daemon client-hosts.ts). */
   clientOrigin?: string;
   /** On a folder_agents notice: the agents the model knows are working in its folder after it. */
   folderAgents?: FolderAgentRef[];
+  /**
+   * On a provider notice: a reminder the provider's own agent (Claude Code)
+   * gave the model mid-turn, in its words. Clients that don't know the field
+   * fold it like any provider notice.
+   */
+  reminder?: true;
   /** Set when the turn ran on API credits instead of a Claude subscription. */
   billing?: MessageBilling;
   /**
@@ -1103,8 +1153,8 @@ export interface ConversationSummary {
   restartRecoverable?: boolean;
   unread: boolean;
   /**
-   * Messages for him since he last read it, when unread and more than one
-   * (Chat view's sidebar badge). Omitted: one, or none when read.
+   * Chat messages since the last read. An unread inbox notice alone has zero.
+   * Omitted means one when unread, otherwise none.
    */
   unreadCount?: number;
   /**
@@ -1317,6 +1367,21 @@ export interface UsageResetCredits {
   nextExpiresAt: number | null;
 }
 
+/**
+ * A weekly-limit reset the provider's staff announced ahead of time ("reset
+ * landing tomorrow by 4pm PST"), recorded with `announce_reset`. Cleared once
+ * the reset lands or some hours after `landsBy` passes.
+ */
+export interface AnnouncedReset {
+  /** When it is due to have landed (ms). */
+  landsBy: number;
+  /** When it was recorded (ms). */
+  setAt: number;
+  /** Where it was announced. */
+  url?: string;
+  note?: string;
+}
+
 export interface UsageData {
   fiveHour: UsageWindow | null;
   sevenDay: UsageWindow | null;
@@ -1358,6 +1423,8 @@ export interface UsageData {
    * is not in yet). Omitted when no account is known to be without one.
    */
   fableCapacity?: number;
+  /** A weekly reset announced ahead of time; omitted when none is. */
+  announcedReset?: AnnouncedReset | null;
 }
 
 /** Claude turns running on API credits while every subscription account is at a limit. */

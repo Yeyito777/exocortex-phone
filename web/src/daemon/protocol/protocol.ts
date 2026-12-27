@@ -18,7 +18,7 @@ import type { UsageWindow } from "./messages";
  * Commands flow client → daemon. Events flow daemon → client.
  */
 
-import type { ProviderId, ProviderInfo, ModelId, EffortLevel, Block, MessageMetadata, UsageData, ConversationSummary, FolderSummary, SidebarItemRef, ToolDisplayInfo, ExternalToolStyle, ToolCallPresentation, ImageAttachment, ImageRef, TokenStatsSnapshot, TokenUsageSource, ConversationGoal, ConversationGoalStatus, ConversationBtw, UserMessageContextCheckpoint, ExternalNotificationDelivery, UserMessageAutomation } from "./messages";
+import type { ProviderId, ProviderInfo, ModelId, EffortLevel, Block, MessageMetadata, UsageData, AnnouncedReset, ConversationSummary, FolderSummary, SidebarItemRef, ToolDisplayInfo, ExternalToolStyle, ToolCallPresentation, ImageAttachment, ImageRef, TokenStatsSnapshot, TokenUsageSource, ConversationGoal, ConversationGoalStatus, ConversationBtw, UserMessageContextCheckpoint, ExternalNotificationDelivery, UserMessageAutomation } from "./messages";
 import type { UpdateStatus } from "./updatecheck";
 import type { ChronoRecurrence } from "./chrono";
 import type { SidebarDigest } from "./sidebar-digest";
@@ -31,7 +31,7 @@ export type { UserMacro };
 import type { AppClientInfo, AppConversationInfo, AppLifetime, AppRouteSpec, AppSandboxSpec, AppSystemSpec, AppToolsSpec, TurnStopReason } from "./app-api";
 export type { AppBuiltinTool, AppClientInfo, AppConversationInfo, AppLifetime, AppRouteSpec, AppSandboxSpec, AppSystemBase, AppSystemSpec, AppToolDef, AppToolsSpec, TurnStopReason } from "./app-api";
 export type * from "./provider-proxy";
-export type { ProviderId, ProviderInfo, ModelId, EffortLevel, Block, MessageMetadata, UsageData, ConversationSummary, FolderSummary, SidebarItemRef, ToolDisplayInfo, ExternalToolStyle, ToolCallPresentation, ImageAttachment, ImageRef, TokenStatsSnapshot, TokenUsageSource, ConversationGoal, ConversationGoalStatus, ConversationBtw, UserMessageContextCheckpoint, ExternalNotificationDelivery, UserMessageAutomation };
+export type { ProviderId, ProviderInfo, ModelId, EffortLevel, Block, MessageMetadata, UsageData, AnnouncedReset, ConversationSummary, FolderSummary, SidebarItemRef, ToolDisplayInfo, ExternalToolStyle, ToolCallPresentation, ImageAttachment, ImageRef, TokenStatsSnapshot, TokenUsageSource, ConversationGoal, ConversationGoalStatus, ConversationBtw, UserMessageContextCheckpoint, ExternalNotificationDelivery, UserMessageAutomation };
 
 // ── Commands (client → daemon) ──────────────────────────────────────
 
@@ -247,10 +247,12 @@ export interface SendMessageCommand {
   own?: boolean;
   /**
    * Answer with `ack` (this reqId) once the prompt is in the transcript, and
-   * take a repeat of this startedAt as the same prompt: a client that lost the
-   * connection before its ack sends it again, and it runs once.
+   * deduplicate replays by startedAt and directSendId where supplied. A
+   * client that lost the connection before its ack sends the same pair again.
    */
   acceptAck?: boolean;
+  /** With acceptAck, repeated sends keep this id. Only after a pong advertising directSendIds. */
+  directSendId?: string;
 }
 
 export interface ReplayConversationCommand {
@@ -312,6 +314,8 @@ export interface AbortCommand {
    * conversation's current stream.
    */
   expectedStartedAt?: number;
+  /** Opaque logical turn id from streaming_started. Takes precedence over the job clock across restarts. */
+  expectedTurnId?: string;
   /** Optional machine-readable reason used by the daemon to render a clearer system message. */
   reason?: "user" | "daemon-restart";
 }
@@ -341,6 +345,8 @@ export interface PrewarmConversationCommand {
  * sidebar-digest-sync: the client can rebuild a conversations_list that
  * carries `sidebarBuckets` (see ClientCapabilitiesCommand.sidebarDigest).
  *
+ * history-chat-ranges: Chat can receive a single reference per hidden block
+ * range and fetch its folded contents when switching to all messages.
  * history-folded-elision: history pages requested folded (viewport.folded,
  * load_conversation_history `folded`) leave out the content of the work a
  * folded client hides (see ElidedBlockRef); the client fetches it with
@@ -359,7 +365,7 @@ export interface PrewarmConversationCommand {
  * and against the client's liveBase, and leaves the blocks out of a streaming
  * conversation's subscription catch-up (the loaded event has them).
  */
-export type ClientCapability = "queue-image-reuse" | "targeted-unwind" | "sidebar-reorder-delta" | "sidebar-state-patch" | "history-block-pagination" | "token-stats-on-demand" | "sidebar-digest-sync" | "update-status-push" | "sidebar-incremental" | "client-exec-alive" | "history-folded-elision" | "history-revisions" | "history-push" | "turn-catchup" | "machine-resources" | "scratchpad";
+export type ClientCapability = "queue-image-reuse" | "targeted-unwind" | "sidebar-reorder-delta" | "sidebar-state-patch" | "history-block-pagination" | "token-stats-on-demand" | "sidebar-digest-sync" | "update-status-push" | "sidebar-incremental" | "client-exec-alive" | "history-folded-elision" | "history-chat-ranges" | "history-revisions" | "history-push" | "turn-catchup" | "machine-resources" | "scratchpad";
 
 /** Answered with token_stats carrying the same reqId. Older daemons answer with an Unknown command error. */
 export interface GetTokenStatsCommand {
@@ -385,6 +391,11 @@ export interface ClientCapabilitiesCommand {
    */
   clientHost?: ClientHostInfo;
   /**
+   * A TUI on the daemon's own machine: a conversation the user writes to from
+   * it is told so, like one written to from a clientHost. Older daemons ignore it.
+   */
+  localTerminal?: true;
+  /**
    * With sidebar-digest-sync: the conversation list the client already holds
    * (see shared/src/sidebar-digest.ts). The connection's next
    * conversations_list then carries only rows of buckets whose hash differs.
@@ -393,8 +404,8 @@ export interface ClientCapabilitiesCommand {
   sidebarDigest?: SidebarDigest;
   /**
    * With sidebar-incremental: what the sidebar will draw first. The next
-   * ping bootstrap (without a digest) sends the conversation list in two
-   * parts, a first page for this view, then the rest. Used once.
+   * ping bootstrap sends the conversation list in two parts, a first page for
+   * this view, then the rest, or with a digest what changed. Used once.
    */
   sidebarView?: SidebarViewHint;
   /** With scratchpad: hashes of the scratchpad contents the client already holds, so the bootstrap leaves them out. */
@@ -451,6 +462,11 @@ export interface UnsubscribeCommand {
   convId: string;
 }
 
+/**
+ * Like the bootstrap ping, it also makes this client one that is told how that
+ * state goes on: the list, the queue, tools, usage and the like. A client that
+ * asked for neither gets only its answers and what happens to conversations.
+ */
 export interface ListConversationsCommand {
   type: "list_conversations";
   reqId?: string;
@@ -588,6 +604,14 @@ export interface LoadConversationHistoryCommand extends CachedHistoryRequest {
   convId: string;
   /** UI action that caused this page request; diagnostic only. */
   requestSource?: "initial-backfill" | "viewport";
+  /**
+   * The first frame waits for the prompt with this absolute index: the page
+   * reaches back to it, past `turns`, within a larger byte limit. A page that
+   * stops short of it is followed by another request.
+   */
+  throughUserIndex?: number;
+  /** Folded chat pages count rows visible in chat, skipping automated prompts. */
+  viewport?: HistoryViewport;
   /** Absolute entry cursor returned by the preceding history payload. */
   beforeEntryIndex: number;
   /** Block cursor within the entry at beforeEntryIndex; its earlier blocks end the page. */
@@ -611,7 +635,9 @@ export interface LoadDisplayBlocksCommand {
   reqId?: string;
   convId: string;
   ranges: Array<{ entry: number; start: number; end: number }>;
-  /** Stop the reply at about this many serialized bytes (still at least one block); default and cap 2 MB. */
+  /** Return folded blocks, leaving tool inputs and thinking for a later expansion. */
+  folded?: boolean;
+  /** Stop the reply at about this many serialized bytes (still at least one block, and up to 128 kB more to end where a stored part does); default and cap 2 MB. */
   maxBytes?: number;
 }
 
@@ -765,7 +791,7 @@ export interface ChronoCommand {
   scheduleId?: string;
 }
 
-export type TrimMode = "messages" | "thinking" | "toolresults";
+export type TrimMode = "messages" | "thinking" | "toolresults" | "duplicate-errors";
 
 export type ExternalToolDaemonAction = "start" | "stop" | "restart" | "status";
 
@@ -1158,6 +1184,8 @@ export interface QueueMessageCommand {
   reqId?: string;
   /** Stable optimistic id. The daemon generates one when omitted by non-UI callers. */
   queueId?: string;
+  /** When the entry was first made, also when it is sent again: only messages from then on are searched for it. */
+  createdAt?: number;
   convId: string;
   text: string;
   /** Execute a supported command when this queue entry becomes ready. */
@@ -1183,6 +1211,9 @@ export interface UnqueueMessageCommand {
   reqId?: string;
   /** Stable id is authoritative. convId/text remain optional for daemon-internal/legacy callers. */
   queueId?: string;
+  /** Pulling back into a draft requires this request to remove the entry.
+   * Omitted for idempotent cancellation and reconnect retries. */
+  requirePresent?: true;
   convId?: string;
   text?: string;
 }
@@ -1444,7 +1475,7 @@ export type ClaudeRoutingMode = { kind: "pace" } | { kind: "order" } | { kind: "
  * `accounts` event with the same `reqId`. With `watch: true` the client also
  * receives an `accounts` event (no `reqId`) whenever an account's sign-in,
  * usage, limits or running turns change, until it sends `watch: false` or
- * disconnects; only while `enabled` (several accounts). `convId` names the
+ * disconnects; only while `enabled`. `convId` names the
  * client's current conversation, reported back as `claude.currentConversation`.
  */
 export interface AccountsCommand {
@@ -1609,7 +1640,7 @@ export interface OpenAIAccountInfo {
 
 export interface AccountsSnapshot {
   generatedAt: number;
-  /** Several accounts are set up: more than one Claude account (here, or on the /proxy remote), or more than one OpenAI account. */
+  /** At least one account is available to show, including a shared Claude account from /proxy. */
   enabled: boolean;
   claude: ClaudeAccountsInfo;
   /** OpenAI's account pool (`/account` switches the current one); `proxied`: /proxy uses the remote's login. */
@@ -1626,10 +1657,11 @@ export interface GeminiQuotaWindows {
 
 /**
  * The gemini provider's Google sign-in (the Antigravity CLI's) and its plan's
- * limits, from the same `/usage` read as the usage bars (never /proxy: the
- * CLI's login stays on its machine).
+ * limits, from the same `/usage` read as the usage bars.
  */
 export interface GeminiAccountInfo {
+  /** SSH host running the CLI, when Gemini goes through /proxy. */
+  proxyAlias?: string;
   email: string | null;
   /** As the CLI reports it, e.g. "Google AI Pro". */
   plan: string | null;
@@ -1646,6 +1678,21 @@ export interface ConsumeUsageResetCommand {
   type: "consume_usage_reset";
   reqId?: string;
   provider?: ProviderId;
+}
+
+/**
+ * Record a provider's announced weekly-limit reset (docs/daemon-ipc.md,
+ * "Announced resets"), clear it (`landsBy: null`), or with no `provider`
+ * only list them. Answered with `announced_resets`.
+ */
+export interface AnnounceResetCommand {
+  type: "announce_reset";
+  reqId?: string;
+  provider?: ProviderId;
+  /** When it is due (ms); null clears. Omitted with a provider: only list. */
+  landsBy?: number | null;
+  url?: string | null;
+  note?: string | null;
 }
 
 export interface LogoutCommand {
@@ -1837,6 +1884,7 @@ export type Command =
   | AccountsCommand
   | ResourcesBreakdownCommand
   | ConsumeUsageResetCommand
+  | AnnounceResetCommand
   | LogoutCommand
   | AttachAppConversationCommand
   | EndAppSessionCommand
@@ -1857,6 +1905,8 @@ export interface StoreChangesReloadedEvent {
 
 export interface PongEvent {
   type: "pong";
+  /** Supports distinguishing direct sends from clients with equal clocks. */
+  directSendIds?: true;
   reqId?: string;
   /** Omitted by older daemons; clients must treat that as unknown, not current. */
   updateStatus?: UpdateStatus;
@@ -2087,6 +2137,8 @@ export interface StreamingStartedEvent {
   streamSeq?: number;
   /** Why this streaming_started event was emitted. Omitted by older daemons. */
   snapshotKind?: StreamingSnapshotKind;
+  /** Stable across restart, distinct for each new turn even at the same millisecond. */
+  streamTurnId?: string;
   /** When the AI started processing. Lets late-joining clients show the correct elapsed time. */
   startedAt: number;
   /** Work-stretch timer origin, independent of the current provider turn. */
@@ -2342,6 +2394,13 @@ export interface UsageResetResultEvent {
   remainingResets?: number;
 }
 
+/** Answer to `announce_reset`: every provider's current announcement. */
+export interface AnnouncedResetsEvent {
+  type: "announced_resets";
+  reqId?: string;
+  resets: Partial<Record<ProviderId, AnnouncedReset>>;
+}
+
 export interface TokenStatsEvent {
   type: "token_stats";
   reqId?: string;
@@ -2583,7 +2642,7 @@ export interface ConversationUpdatedEvent {
   ownerTurnFinished?: true;
   /**
    * With ownerTurnFinished: the chain's last turn ended in an error (its `✗`
-   * entry is in the history). Owner-chat clients ping for it as for a message.
+   * entry is in the history). This is a status update, not a chat message.
    */
   ownerTurnFailed?: true;
   /** Set on the update that follows a message the agent sent the owner (send_user_message): clients ping as for a finished owner turn. */
@@ -2591,7 +2650,7 @@ export interface ConversationUpdatedEvent {
   /**
    * Set on the update that follows a turn ending as the owner's reply
    * (MessageMetadata.ownerReply: true), even when queued turns carry the chain
-   * on: owner-chat clients ping for it, not for the chain's end.
+   * on. Legacy daemons used this before explicit owner messages.
    */
   ownerReply?: true;
 }
@@ -2676,6 +2735,8 @@ export interface SidebarStatePatchedEvent {
 
 export interface UserMessageEvent {
   type: "user_message";
+  /** On an admitted direct send, its originating client's id. */
+  directSendId?: string;
   convId: string;
   /** Monotonic daemon event sequence when emitted inside an active stream (diagnostics). */
   streamSeq?: number;
@@ -3381,6 +3442,7 @@ export type Event =
   | ScratchpadsEvent
   | AccountsEvent
   | UsageResetResultEvent
+  | AnnouncedResetsEvent
   | TokenStatsEvent
   | ConversationsListEvent
   | ChatPreviewEvent

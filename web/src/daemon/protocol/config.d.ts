@@ -204,6 +204,10 @@ export interface AnthropicApiCreditGrantConfig {
     label?: string;
 }
 export interface GeminiProviderConfig {
+    /** /proxy gemini starts the Antigravity CLI on this SSH host. */
+    proxy?: {
+        ssh?: string;
+    };
     /** Path to the Antigravity CLI (`agy`). Defaults to ~/.local/bin/agy, then PATH. */
     binary?: string;
 }
@@ -282,6 +286,10 @@ export interface DiagnosticsConfig {
      * are retained for seven days and capped at 32 MiB per kind/day.
      */
     performanceProfiling?: boolean;
+    /** Write the conversation database on the daemon's main thread instead of in a worker. Read at start. */
+    inlineSaves?: boolean;
+    /** Load long Claude chats whole for a turn, not from a recent prompt on. Read at each load. */
+    wholeChatLoads?: boolean;
     /** Preserve unknown future diagnostic settings. */
     [diagnostic: string]: unknown;
 }
@@ -380,6 +388,8 @@ export declare function defaultOpenersConfig(): OpenersConfig;
 export declare function defaultExocortexConfig(): ExocortexConfig;
 /** Whether the temporary correlated daemon/TUI performance profiler is enabled. */
 export declare function performanceProfilingEnabled(config?: ExocortexConfig): boolean;
+export declare function inlineSaves(config?: ExocortexConfig): boolean;
+export declare function wholeChatLoads(config?: ExocortexConfig): boolean;
 export declare function agentWorkingDirectory(config?: ExocortexConfig): string;
 export declare function exocortexConfigPath(): string;
 export declare function legacyThemeConfigPath(): string;
