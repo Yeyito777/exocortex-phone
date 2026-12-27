@@ -518,10 +518,6 @@ export class App {
       this.importLegacy();
     });
     this.disposers.push(this.watchStartupTiming());
-    this.client.sidebarScope = () => {
-      const ssh = this.client.ssh.peek();
-      return ssh?.state === "connected" ? `${ssh.host}|${ssh.hostKeyFingerprint}` : null;
-    };
     this.client.sidebarCacheLoaded = this.loadSidebarRows();
     this.client.setAppState(this.appState.peek());
     this.client.start();

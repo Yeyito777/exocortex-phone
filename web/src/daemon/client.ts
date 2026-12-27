@@ -359,6 +359,7 @@ export class DaemonClient {
         if (ssh.state === "idle" || ssh.state === "failed") void this.bridge.call("ssh.connect").catch(() => {});
         return;
       }
+      this.sidebarScope = `${ssh.host}|${ssh.hostKeyFingerprint}`;
       ({ channelId } = await this.bridge.call("channel.open", { port: this.port, framing: "lines" }));
     } catch (err) {
       this.connecting = false;
@@ -486,14 +487,14 @@ export class DaemonClient {
 
   /** sidebar-digest-sync: the held conversation list (loaded from storage by the app, kept current here). */
   readonly sidebarCache = new SidebarCache();
-  /** Which daemon this connection reaches (SSH host + host key); null keeps the cache out of it. */
-  sidebarScope: (() => string | null) | null = null;
+  /** Keep the channel's original daemon even if SSH is reconnecting while
+   * native drains its last lines. A delta is never a complete list. */
+  private sidebarScope = "";
   /** Resolves when the stored list is loaded; the first handshake waits for it briefly. */
   sidebarCacheLoaded: Promise<void> | null = null;
 
   private async sidebarDigest(): Promise<SidebarDigest | null> {
-    const scope = this.sidebarScope?.();
-    if (!scope) return null;
+    const scope = this.sidebarScope;
     if (this.sidebarCacheLoaded) await Promise.race([this.sidebarCacheLoaded, new Promise((r) => setTimeout(r, 1500))]);
     try {
       return await this.sidebarCache.beginSync(scope);
@@ -603,8 +604,7 @@ export class DaemonClient {
       }
       let event: Event | null;
       try {
-        const scope = this.sidebarScope?.() ?? null;
-        event = scope ? this.sidebarCache.receive(parsed as Event, scope) : (parsed as Event);
+        event = this.sidebarCache.receive(parsed as Event, this.sidebarScope);
       } catch (err) {
         // The held copy is off: rebuild it from a whole list; a plain event still goes through.
         this.log("warn", "sidebar copy could not apply an event", { type: parsed.type, error: errorText(err) });

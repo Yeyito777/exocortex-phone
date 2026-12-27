@@ -71,3 +71,13 @@ test("a damaged cached row touched by a live patch cannot prevent bootstrap", as
   const { offered } = await duringRestore([{ type: "conversation_marked", convId: "other", marked: true }], true);
   expect(offered).toBe(false);
 });
+
+test("a final digest reply on a closing channel is not an empty sidebar", async () => {
+  const { daemon, offered } = await duringRestore([{ type: "conversation_updated", summary: summary("open") }]);
+  expect(offered).toBe(true);
+  // Native SSH state and the last buffered channel lines arrive separately.
+  daemon.bridge.setSSH({ state: "connecting" });
+  daemon.push({ type: "conversations_list", sidebarBuckets: [], conversations: [] });
+  await until(() => app.sidebar.loaded.peek());
+  expect([...app.sidebar.conversations.peek().keys()]).toEqual(["open", "other", "removed"]);
+});
