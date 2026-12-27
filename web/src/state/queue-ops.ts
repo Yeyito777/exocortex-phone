@@ -9,6 +9,7 @@
  * - editing is unavailable for optimistic entries the daemon has not seen.
  */
 import { effect, signal } from "@preact/signals";
+import { digestHex } from "../daemon/sidebar-cache";
 import { inlineLongSleepStartedAt, queuedInputEndsChronoSleep } from "../daemon/protocol/chrono";
 import type { ProviderId, ImageAttachment, QueuedCommandInvocation, QueuedMessageInfo, QueueTiming, QueueWaitTarget } from "../daemon/types";
 import { showNotice } from "../commands/run";
@@ -29,6 +30,16 @@ export function sameQueuedContent(a: QueuedMessageInfo, b: QueuedMessageInfo | u
   const left = a.images ?? [], right = b.images ?? [];
   return left.length === right.length && left.every((image, i) =>
     image.mediaType === right[i]!.mediaType && image.base64 === right[i]!.base64);
+}
+
+/** Mirrors shared/history-delta.queueContentHash. A peer can still edit
+ * after beforeWrite, while our command is crossing the wire. Hash one image
+ * at a time to avoid encoding the entire attachment tray at once. */
+async function queuePreconditions(q: QueuedMessageInfo) {
+  const images: [string, string][] = [];
+  for (const image of q.images ?? []) images.push([image.mediaType, await digestHex(image.base64)]);
+  const expectedContent = await digestHex(JSON.stringify([q.convId, q.text, q.replyTo, images]));
+  return { expectedContent, expectedTiming: q.timing };
 }
 
 const STANDARD_TIMINGS = ["next-turn", "message-end"] as const;
@@ -127,7 +138,8 @@ export class QueueOps {
     const optimistic = this.isOptimistic(queueId);
     let sent = false;
     try {
-      await this.app.client.request({ type: "unqueue_message", queueId, requirePresent: true }, {
+      const guard = await queuePreconditions(original);
+      const receipt = await this.app.client.request({ type: "unqueue_message", queueId, requirePresent: true, ...guard }, {
         beforeWrite: () => {
           this.requireCurrent(original);
           sent = true;
@@ -139,6 +151,9 @@ export class QueueOps {
         resolveOn: (e) => sent && !optimistic && e.type === "queue_updated"
           && !!e.settledQueueIds?.includes(queueId) && !e.messages.some((m) => m.id === queueId),
       });
+      if (receipt.type === "ack" && receipt.removedQueueId !== undefined && receipt.removedQueueId !== queueId) {
+        throw new Error(QUEUE_CHANGED);
+      }
       // Older daemons ack missing entries. A matching user echo proves
       // delivery and must never become a second draft.
       const delivered = this.app.transcripts.peek(original.convId)?.current.messages.some(
@@ -165,7 +180,8 @@ export class QueueOps {
     this.setError(queueId, null);
     if (original.source === "global-idle") timing = "message-end";
     else if (timing === "steer") timing = !original.automation ? this.timingFor(original.convId, timing) : "next-turn";
-    await this.app.client.request({ type: "update_queued_message", queueId, text, timing, ...(images ? { images } : {}) }, {
+    const guard = await queuePreconditions(original);
+    await this.app.client.request({ type: "update_queued_message", queueId, text, timing, ...guard, ...(images ? { images } : {}) }, {
       beforeWrite: () => this.requireCurrent(original),
       timeoutMs: QUEUE_TIMEOUT_MS,
       accept: (e) => e.type === "ack",

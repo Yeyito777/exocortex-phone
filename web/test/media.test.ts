@@ -564,6 +564,56 @@ describe("queue", () => {
     });
   }
 
+  for (const action of ["pull", "edit", "remove"] as const) {
+    for (const change of ["photos", "timing"] as const) {
+      test(`queue ${action} preserves a peer's ${change} changed after native handoff`, async () => {
+        const { app, daemon } = await ready();
+        const images = [IMG, { mediaType: "image/jpeg" as const, base64: "AQID", sizeBytes: 3 }];
+        const original = { ...entry("q"), images, text: "雪\n📎", replyTo: "quote" };
+        app.handleEvent({ type: "queue_updated", messages: [original] });
+        app.drafts.set("c1", "mine");
+        const result = action === "edit" ? app.queueOps.update(original, "local", "next-turn", []).then(() => true, () => false)
+          : action === "pull" ? app.queueOps.pullBack(original) : app.queueOps.remove(original);
+        const type = action === "edit" ? "update_queued_message" : "unqueue_message";
+        await until(() => daemon.types().includes(type));
+        const cmd = daemon.received.find(c => c.type === type)!;
+        if (cmd.type !== "unqueue_message" && cmd.type !== "update_queued_message") throw Error("missing mutation");
+
+        // shared/history-delta queueContentHash for this exact row and the
+        // same row with reversed images. The new snapshot is still in flight.
+        const expected = "744d08b232a38ec0f4b82af5c73169e03db867bf496291314cd78f3d87ad0128";
+        const peer = change === "photos" ? { ...original, images: images.toReversed() } : { ...original, timing: "next-turn" as const };
+        const current = change === "photos" ? "4c1c0c299422c5a44e6a11e37125e719f338480da3e33c4d08a9e52f4561500c" : expected;
+        if ((cmd.expectedContent !== undefined && cmd.expectedContent !== current)
+          || (cmd.expectedTiming !== undefined && cmd.expectedTiming !== peer.timing)) {
+          daemon.reply(cmd, { type: "error", message: "This queued message changed." });
+          daemon.push({ type: "queue_updated", messages: [peer] });
+        } else {
+          daemon.reply(cmd, { type: "ack" });
+        }
+        expect(await result).toBe(false);
+        expect(cmd).toMatchObject({ expectedContent: expected, expectedTiming: original.timing });
+        if (cmd.type === "unqueue_message") expect(cmd).not.toHaveProperty("images");
+        expect(app.queueOps.entry("q")).toEqual(peer);
+        expect(app.drafts.get("c1")).toBe("mine");
+        expect(app.attachments.get("c1")).toEqual([]);
+      });
+    }
+  }
+
+  test("a strict removal acknowledgement must name the row pulled back", async () => {
+    const { app, daemon } = await ready();
+    const q = entry("q");
+    app.handleEvent({ type: "queue_updated", messages: [q] });
+    daemon.on("unqueue_message", (cmd, d) => d.reply(cmd, { type: "ack", removedQueueId: "other" }));
+    expect(await app.queueOps.pullBack(q)).toBe(false);
+    expect(daemon.received.find(c => c.type === "unqueue_message")).toMatchObject({
+      expectedContent: "064f52175c31d70d05fc67e38af15ab13bad0bf51cbc1fff1bcd361c06e70846",
+    });
+    expect(app.queueOps.entry("q")).toEqual(q);
+    expect(app.drafts.get("c1")).toBe("");
+  });
+
   test("a refreshed queue with identical images still allows pull-back", async () => {
     const { app, daemon } = await ready();
     const q = entry("q", { images: [IMG] });
@@ -572,7 +622,7 @@ describe("queue", () => {
     const original = app.queueOps.entry("q")!;
     daemon.push({ type: "queue_updated", messages: [entry("other"), q] });
     await until(() => app.sidebar.queue.value.length === 2);
-    daemon.on("unqueue_message", (cmd, d) => d.reply(cmd, { type: "ack" }));
+    daemon.on("unqueue_message", (cmd, d) => d.reply(cmd, { type: "ack", removedQueueId: q.id }));
     expect(await app.queueOps.pullBack(original)).toBe(true);
     expect(app.attachments.get("c1")).toHaveLength(1);
   });
