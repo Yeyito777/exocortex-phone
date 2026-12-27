@@ -43,6 +43,10 @@ export class TranscriptStore {
   historyBase: HistoryBase | null = null;
   private baseRevision = 0;
 
+  /** Local changes to the target of an immediate /trim, /compact or
+   * /replay. Paging, revealing folded work and local notices don't count. */
+  turnRevision = 0;
+
   /** A server preview is only for painting. No history cursor, cache or send state. */
   showPreview(e: ChatPreviewEvent): void {
     const s = this.current;
@@ -109,6 +113,12 @@ export class TranscriptStore {
     const before = this.current;
     const next = reduceTranscript(before, input);
     if (next === before) return;
+    const edited = next.messages !== before.messages && input.type !== "conversation_history_loaded"
+      && input.type !== "display_blocks_loaded" && input.type !== "local_notice"
+      && (before.messages.length !== next.messages.length || before.messages.some((row, i) => row !== next.messages[i]));
+    // A trim or rewind can change just the part above the loaded page.
+    if (edited || input.type === "streaming_started" || input.type === "conversation_unwound" || input.type === "reset"
+      || (input.type === "history_updated" && input.resetHistoryWindow)) this.turnRevision++;
     if ((this.elidedInflight.size || this.elidedUnavailable.size) &&
       (input.type === "conversation_loaded" || input.type === "history_updated" || input.type === "conversation_unwound" || input.type === "reset")) {
       // A rewind can put a different turn at the same entry and block.

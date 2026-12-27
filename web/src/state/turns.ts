@@ -369,6 +369,22 @@ export class TurnOps {
     return convId;
   }
 
+  /** A command can sit behind a large channel write while another client
+   * changes or replaces its target. Deferred /queue commands intentionally
+   * operate on whatever history exists when they eventually run. */
+  private checkBeforeWrite(convId: string) {
+    const store = this.app.transcripts.get(convId);
+    const { turnRevision, current: { pending } } = store;
+    const count = this.app.sidebar.conversations.peek().get(convId)?.messageCount;
+    return () => {
+      const summary = this.app.sidebar.conversations.peek().get(convId);
+      if (store !== this.app.transcripts.peek(convId) || store.turnRevision !== turnRevision
+        || store.current.pending !== pending || summary?.streaming || summary?.messageCount !== count) {
+        throw new Error("The conversation changed. Review it and try again.");
+      }
+    };
+  }
+
   /** `/replay` (PAR-270): accepted by a `streaming_started` with our startedAt. */
   async replay(convIdIn: string | null): Promise<void> {
     const convId = this.guard(convIdIn, "replay");
@@ -386,14 +402,17 @@ export class TurnOps {
     const startedAt = Date.now();
     const model = this.app.sidebar.conversations.value.get(convId)?.model;
     store.dispatch({ type: "local_turn_start", startedAt, ...(model ? { model } : {}), compaction });
+    const metadata = store.current.pending!.metadata;
+    const beforeWrite = this.checkBeforeWrite(convId);
     this.app.haptic("light");
     try {
       await this.app.client.request({ type, convId, startedAt }, {
+        beforeWrite,
         accept: (e) => e.type === "ack",
         resolveOn: (e) => e.type === "streaming_started" && e.convId === convId && e.startedAt === startedAt,
       });
     } catch (err) {
-      store.dispatch({ type: "local_turn_failed", startedAt });
+      store.dispatch({ type: "local_turn_failed", metadata, compaction });
       throw err;
     }
   }
@@ -401,7 +420,9 @@ export class TurnOps {
   /** `/trim <mode> <count>` (PAR-272). */
   async trim(convIdIn: string | null, mode: TrimMode, count: number): Promise<void> {
     const convId = this.guard(convIdIn, "trim");
-    await this.app.client.request({ type: "trim_conversation", convId, mode, count }, { accept: (e) => e.type === "ack" });
+    await this.app.client.request({ type: "trim_conversation", convId, mode, count }, {
+      beforeWrite: this.checkBeforeWrite(convId), accept: (e) => e.type === "ack",
+    });
     this.app.haptic("light");
   }
 }

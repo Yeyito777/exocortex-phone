@@ -1573,6 +1573,77 @@ describe("turns", () => {
     expect(app.drafts.get("c1")).toBe("keep me");
   });
 
+  for (const [text, type] of [
+    ["/replay", "replay_conversation"], ["/compact", "compact_conversation"], ["/trim messages 1", "trim_conversation"],
+  ] as const) {
+    for (const changed of [true, false]) {
+      test(`${text} behind an upload when a peer ${changed ? "replaced the history" : "renamed the chat"}`, async () => {
+        const { app, bridge, daemon } = await ready({ entries: [USER("first", 10), AI("a", 11)],
+          extra: { historyStartIndex: 2, historyStartUserIndex: 1, historyTotalEntries: 4, hasOlderHistory: true },
+        });
+        let release!: () => void;
+        bridge.handlers["channel.write"] = ({ data }) => {
+          if (data.includes("list_tasks")) return new Promise<void>(resolve => { release = resolve; });
+        };
+        daemon.on(type, (cmd, d) => d.reply(cmd, { type: "ack" }));
+        app.client.send({ type: "list_tasks" });
+        await until(() => !!release);
+        app.drafts.set("c1", text);
+        const attempt = app.submit(text);
+        const store = app.transcripts.get("c1");
+        app.handleEvent({ type: "conversation_updated", summary: summary("c1", { title: "Renamed" }) });
+        if (changed) {
+          // The peer rewound and sent another question. Even the entry
+          // count and clocks can be the same by the time the upload ends.
+          // A destructive trim can also change just the unseen first page.
+          const trim = type === "trim_conversation";
+          app.handleEvent({ type: "history_updated", convId: "c1", entries: [USER(trim ? "first" : "replacement", 10), AI("a", 11)],
+            historyStartIndex: 2, historyStartUserIndex: 1, historyTotalEntries: 4, hasOlderHistory: true,
+            contextTokens: 1, toolOutputsIncluded: false, resetHistoryWindow: trim });
+        } else {
+          store.dispatch({ type: "conversation_history_loaded", convId: "c1", entries: [USER("older", 1), AI("old", 2)],
+            historyStartIndex: 0, historyStartUserIndex: 0, historyEndIndex: 2, historyTotalEntries: 4, hasOlderHistory: false });
+        }
+        release();
+        const sent = await attempt;
+        expect(daemon.types().filter(t => t === type)).toHaveLength(changed ? 0 : 1);
+        expect(sent).toBe(!changed);
+        expect(app.drafts.get("c1")).toBe(changed ? text : "");
+        if (changed) {
+          expect(store.current.messages[0]).toMatchObject({ text: type === "trim_conversation" ? "first" : "replacement" });
+          expect(store.current.pending).toBeNull();
+          expect(store.current.compactionStartedAt).toBeNull();
+        }
+        expect(app.client.status.peek()).toBe("ready");
+      });
+    }
+  }
+
+  for (const before of [true, false]) {
+    test(`a competing turn with the same clock survives /replay failure ${before ? "before" : "after"} native handoff`, async () => {
+      const { app, bridge, daemon } = await ready({ entries: [USER("first", 10), AI("a", 11)] });
+      let release!: () => void;
+      bridge.handlers["channel.write"] = ({ data }) => {
+        if (data.includes("list_tasks")) return new Promise<void>(resolve => { release = resolve; });
+      };
+      app.client.send({ type: "list_tasks" });
+      await until(() => !!release);
+      const store = app.transcripts.get("c1");
+      const startPeer = () => app.handleEvent({ type: "streaming_started", convId: "c1", provider: "anthropic",
+        startedAt: store.current.pending!.metadata.startedAt, model: "m", streamTurnId: "peer" });
+      daemon.on("replay_conversation", (cmd, d) => {
+        if (!before) startPeer();
+        d.reply(cmd, { type: "error", message: "Already streaming" });
+      });
+      const attempt = app.submit("/replay");
+      if (before) startPeer();
+      release();
+      expect(await attempt).toBe(false);
+      expect(store.current.pending?.metadata.streamTurnId).toBe("peer");
+      expect(daemon.types().filter(t => t === "replay_conversation")).toHaveLength(before ? 0 : 1);
+    });
+  }
+
   test("replay/compact guards, local live tail, accepted by streaming_started", async () => {
     const { app, daemon } = await ready({ entries: [USER("first", 10), AI("a", 11)] });
     await expect(app.turns.replay(null)).rejects.toThrow("No active conversation to replay.");

@@ -49,7 +49,7 @@ export type TranscriptAction =
   | { type: "local_send_accepted"; directSendId?: string; startedAt: number }
   /** Replay/compaction started locally: an empty live tail (no user row) until the daemon's stream adopts it. */
   | { type: "local_turn_start"; startedAt: number; model?: string; compaction?: boolean }
-  | { type: "local_turn_failed"; startedAt: number }
+  | { type: "local_turn_failed"; metadata: MessageMetadata; compaction: boolean }
   | { type: "detached_turn_ended" }
   | { type: "hydrate_cache"; state: TranscriptState }
   /** A client-side notice ("✗ …" errors, queue notices): after the live turn while streaming (PAR-129, PAR-161). */
@@ -427,8 +427,11 @@ export function reduceTranscript(state: TranscriptState, input: TranscriptInput)
     }
     case "local_turn_failed": {
       const p = state.pending;
-      if (!p || p.metadata.startedAt !== input.startedAt || hasVisibleBlocks(p.blocks)) return state;
-      return { ...state, pending: null, compactionStartedAt: state.compactionStartedAt === input.startedAt ? null : state.compactionStartedAt };
+      // A peer's streaming_started replaces even same-clock metadata.
+      // Only remove the untouched optimistic tail of the failed request.
+      const pending = p && p.metadata === input.metadata && !hasVisibleBlocks(p.blocks) ? null : p;
+      const compactionStartedAt = input.compaction && state.compactionStartedAt === input.metadata.startedAt ? null : state.compactionStartedAt;
+      return { ...state, pending, compactionStartedAt };
     }
     case "hydrate_cache":
       return state.loaded ? state : { ...input.state, fromCache: true, loaded: false };
