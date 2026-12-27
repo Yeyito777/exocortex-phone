@@ -6,7 +6,7 @@
 import { useEffect, useRef, useState } from "preact/hooks";
 import { findCommand } from "../../commands/registry";
 import type { App } from "../../state/app";
-import type { UserMsg } from "../../state/transcript/model";
+import type { Msg, UserMsg } from "../../state/transcript/model";
 import { useApp } from "../context";
 import { openActionSheet, openSheet, type SheetAction } from "../overlay/overlay";
 import { IconBackground, IconPencil, IconRewind } from "../icons";
@@ -25,13 +25,16 @@ export function openRewindSheet(app: App, convId: string, msg: UserMsg): void {
     return;
   }
   let busy = false;
-  openSheet((close) => <RewindSheet convId={convId} msg={msg} onDone={close} setBusy={(b) => { busy = b; }} />, {
+  const reviewed = app.transcripts.get(convId).current.messages;
+  openSheet((close) => <RewindSheet convId={convId} msg={msg} reviewed={reviewed} onDone={close} setBusy={(b) => { busy = b; }} />, {
     title: "Edit sent message",
     canClose: () => !busy,
   });
 }
 
-function RewindSheet({ convId, msg, onDone, setBusy }: { convId: string; msg: UserMsg; onDone: () => void; setBusy(b: boolean): void }) {
+function RewindSheet({ convId, msg, reviewed, onDone, setBusy }: {
+  convId: string; msg: UserMsg; reviewed: readonly Msg[]; onDone: () => void; setBusy(b: boolean): void;
+}) {
   const app = useApp();
   const parts = useRef(app.turns.editableParts(msg)).current;
   const [text, setText] = useState(parts.text);
@@ -48,7 +51,7 @@ function RewindSheet({ convId, msg, onDone, setBusy }: { convId: string; msg: Us
     setBusyState(true);
     setError(null);
     try {
-      await app.turns.rewind(convId, msg, text);
+      await app.turns.rewind(convId, msg, text, reviewed);
       setBusy(false);
       onDone();
       app.ui.toast("Rewound. Your edited message is in the draft.");

@@ -175,6 +175,47 @@ try {
   ]);
   assert.deepEqual(errors, []);
   console.log("Delivery choices send only the original draft, even if the reply finished.");
+
+  // A peer's entire turn can start and end under the sheet. Rewind would
+  // erase that unseen turn even though the selected message is unchanged.
+  await page.evaluate(() => {
+    const w = window as any;
+    const app = w.__exoApp as App;
+    app.sidebar.queue.value = [];
+    app.drafts.clear("b");
+    const store = app.transcripts.get("b");
+    store.loading.value = false;
+    w.unwinds = 0;
+    app.client.request = async cmd => {
+      if (cmd.type === "unwind_conversation") w.unwinds++;
+      throw Error("unexpected request");
+    };
+    store.dispatch({
+      type: "conversation_loaded", convId: "b", provider: "anthropic", model: "m", effort: "low", fastMode: false,
+      entries: [{ type: "user", text: "Question to edit", unwindFingerprint: "original" }],
+      contextTokens: 1, toolOutputsIncluded: false,
+    });
+  });
+  await page.getByLabel("Conversation menu").tap();
+  await page.locator(".action-item", { hasText: /^Edit…/ }).tap();
+  await page.locator(".action-item", { hasText: "Question to edit" }).tap();
+  const edited = page.getByLabel("Edited message");
+  await edited.fill("unsent edit");
+  await page.evaluate(() => {
+    const app = (window as any).__exoApp as App;
+    app.handleEvent({
+      type: "history_updated", convId: "b", contextTokens: 1, toolOutputsIncluded: false,
+      entries: [{ type: "user", text: "Question to edit", unwindFingerprint: "original" },
+        { type: "user", text: "peer prompt" }, { type: "ai", metadata: null, blocks: [{ type: "text", text: "peer answer" }] }],
+    });
+  });
+  await page.locator(".rewind-confirm").tap();
+  await page.locator(".sheet-form .sheet-error").waitFor();
+  assert.equal(await page.evaluate(() => (window as any).unwinds), 0);
+  assert.match(await page.locator(".sheet-form .sheet-error").innerText(), /conversation changed/i);
+  assert.equal(await edited.inputValue(), "unsent edit");
+  assert.deepEqual(errors, []);
+  console.log("Rewind preserved the peer turn that finished under the editor.");
 } finally {
   await browser.close();
 }

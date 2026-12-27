@@ -14,7 +14,8 @@ import { outstandingToolCallIds } from "../daemon/protocol/messages";
 import { uuid } from "../util/id";
 import type { App } from "./app";
 import { fromImageAttachments, splitEnvelopes, type ComposerAttachment } from "./attachments";
-import type { UserMsg } from "./transcript/model";
+import { sameAssistantWork } from "./transcript/elided";
+import type { Msg, UserMsg } from "./transcript/model";
 import { storageId } from "./drafts";
 
 export const STOP_TIMEOUT_MS = 12_000;
@@ -26,6 +27,7 @@ export const TURN_TEXT = {
   imagesMissing: "Original image bytes are unavailable; rewind was not performed.",
   notRewindable: "This message cannot safely be rewound. Reload its complete history or stop generation first.",
   draftNotSaved: "Your draft could not be saved, so the rewind was not performed. Try again.",
+  historyChanged: "The conversation changed. Review it before rewinding.",
 } as const;
 
 /** Events that describe the suffix a pending rewind is deleting (TUI EVENTS_SUPERSEDED_BY_PENDING_UNWIND, minus loads). */
@@ -50,6 +52,20 @@ interface ToolTarget {
 }
 
 export type RewindCheck = { ok: true; userMessageIndex: number } | { ok: false; reason: string };
+
+/** Rewind deletes the whole suffix. Older pages, local notices and
+ * fetching the hidden work of the same response don't change that suffix. */
+function sameSuffix(target: UserMsg, reviewed: readonly Msg[], current: readonly Msg[]): boolean {
+  if (reviewed === current) return true;
+  const suffix = (rows: readonly Msg[]) => rows.slice(rows.indexOf(target)).filter(m => m.kind !== "system" || !m.local);
+  const before = suffix(reviewed), after = suffix(current);
+  if (before[0] !== target || after[0] !== target || before.length !== after.length) return false;
+  return before.every((m, i) => {
+    const row = after[i]!;
+    return m === row || (m.kind === "assistant" && row.kind === "assistant" && m.key === row.key
+      && m.blocks.length === row.blocks.length && sameAssistantWork(m, row));
+  });
+}
 
 export class TurnOps {
   /** Conversations whose Stop is in flight: one slot each, so stopping a subagent never blocks the open chat's Stop. */
@@ -188,15 +204,18 @@ export class TurnOps {
    * PAR-267: protect the edit in the draft, then unwind. Throws a user-facing
    * error (nothing was unwound) or resolves when the daemon applied it.
    */
-  async rewind(convId: string, msg: UserMsg, editedText: string): Promise<void> {
+  async rewind(convId: string, msg: UserMsg, editedText: string, reviewed: readonly Msg[] = this.app.transcripts.peek(convId)?.current.messages ?? []): Promise<void> {
     const check = this.canRewind(convId, msg);
     if (!check.ok) throw new Error(check.reason);
     const images = msg.images ?? [];
     if (images.some((img) => !img.base64)) throw new Error(TURN_TEXT.imagesMissing);
     const { drafts, attachments, persist } = this.app;
     if (!drafts.isLoaded || attachments.loadState.peek() !== "ok") throw new Error(TURN_TEXT.draftNotSaved);
-    const lastRow = () => this.app.transcripts.peek(convId)?.current.messages.findLast(m => m.kind !== "system" || !m.local)?.key;
-    const tail = lastRow();
+    const requireReviewed = () => {
+      const current = this.app.transcripts.peek(convId)?.current.messages;
+      if (!current || !sameSuffix(msg, reviewed, current)) throw new Error(TURN_TEXT.historyChanged);
+    };
+    requireReviewed();
     drafts.requireRestoreRoom(convId, editedText);
     const edit = this.editableParts(msg);
     const before = { text: drafts.get(convId), restoredFrom: drafts.restoredFrom(convId) };
@@ -223,7 +242,8 @@ export class TurnOps {
           // An unwind would stop it. Keep receiving events until this point.
           const fresh = this.checkTarget(convId, msg);
           if (!fresh.ok) throw new Error(fresh.reason);
-          if (fresh.userMessageIndex !== check.userMessageIndex || lastRow() !== tail) throw new Error(TURN_TEXT.notRewindable);
+          if (fresh.userMessageIndex !== check.userMessageIndex) throw new Error(TURN_TEXT.notRewindable);
+          requireReviewed();
           if (drafts.get(convId) !== prepared || edit.attachments.some(a => !attachments.get(convId).includes(a))) {
             throw new Error(TURN_TEXT.draftNotSaved);
           }

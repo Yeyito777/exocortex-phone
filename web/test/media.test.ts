@@ -1253,6 +1253,53 @@ describe("turns", () => {
     });
   }
 
+  test("paging in earlier history under the rewind editor preserves the reviewed suffix", async () => {
+    const { app, daemon } = await ready({ entries: [USER("one", 10), AI("reply", 11)],
+      extra: { historyStartIndex: 2, historyStartUserIndex: 1, historyTotalEntries: 4, hasOlderHistory: true },
+    });
+    const store = app.transcripts.get("c1");
+    const reviewed = store.current.messages;
+    store.dispatch({ type: "conversation_history_loaded", convId: "c1", entries: [USER("earlier", 1), AI("old", 2)],
+      historyStartIndex: 0, historyStartUserIndex: 0, historyEndIndex: 2, historyTotalEntries: 4, hasOlderHistory: false });
+    daemon.on("unwind_conversation", (cmd, d) => d.reply(cmd, { type: "error", message: "received" }));
+    await expect(app.turns.rewind("c1", reviewed[0] as UserMsg, "edited", reviewed)).rejects.toThrow("received");
+    expect(daemon.received.find(c => c.type === "unwind_conversation")).toMatchObject({ userMessageIndex: 1 });
+  });
+
+  for (const change of ["reply", "middle", "loaded work"] as const) {
+    test(`rewind checks the reviewed suffix behind a blocked upload (${change})`, async () => {
+      const folded: DisplayEntry = { type: "ai", metadata: null, blocks: [
+        { type: "tool_call", toolName: "bash", toolCallId: "t", input: {}, summary: "", elided: { entry: 1, block: 0 } },
+      ] };
+      const entries = [USER("one", 10), folded, USER("middle", 20), AI("reply", 21)];
+      const { app, bridge, daemon } = await ready({ entries });
+      const target = app.transcripts.peek("c1")!.current.messages[0] as UserMsg;
+      let release!: () => void;
+      bridge.handlers["channel.write"] = ({ data }) => {
+        if (data.includes("list_tasks")) return new Promise<void>(resolve => { release = resolve; });
+      };
+      app.client.send({ type: "list_tasks" });
+      daemon.on("unwind_conversation", (cmd, d) => d.reply(cmd, { type: "error", message: "received" }));
+      const attempt = app.turns.rewind("c1", target, "edited").catch((e: Error) => e);
+      await until(() => !!release && bridge.storage.has("drafts/c1"));
+      if (change === "loaded work") {
+        app.transcripts.get("c1").dispatch({ type: "display_blocks_loaded", convId: "c1", ranges: [{ entry: 1, start: 0, blocks: [
+          { type: "tool_call", toolName: "bash", toolCallId: "t", input: { command: "ls" }, summary: "ls" },
+        ] }] });
+      } else {
+        app.handleEvent({
+          type: "history_updated", convId: "c1", entries: entries.map((m, i) =>
+            change === "reply" && i === 3 ? AI("peer response", 21) : change === "middle" && i === 2 ? USER("peer edit", 20) : m),
+          contextTokens: 1, toolOutputsIncluded: false,
+        });
+      }
+      release();
+      await attempt;
+      expect(daemon.types().filter(t => t === "unwind_conversation")).toHaveLength(change === "loaded work" ? 1 : 0);
+      if (change !== "loaded work") expect(app.drafts.get("c1")).toBe("");
+    });
+  }
+
   test("rewind cannot cut history after a queued edit was replaced in storage", async () => {
     const { app, bridge, daemon } = await ready({ entries: [USER("one", 10), AI("a", 11)] });
     const target = app.transcripts.peek("c1")!.current.messages[0] as UserMsg;
