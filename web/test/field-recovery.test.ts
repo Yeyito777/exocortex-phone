@@ -769,8 +769,8 @@ for (const queued of [false, true]) {
     const first = await waiting("sign-in", true);
     first.app.sidebar.upsert(summary("c1", { ownerChat: true, streaming: queued }));
     first.app.daemon.authByProvider.value = { anthropic: true };
-    await until(() => transmissions(first.daemon).length === 1);
-    const cmd = transmissions(first.daemon)[0]!;
+    await until(() => transmissions(first.daemon).length === 2);
+    const cmd = transmissions(first.daemon).find(c => c.convId === "c1")!;
     expect(cmd.type).toBe(queued ? "queue_message" : "send_message");
     const stored = await first.close();
     const { app, daemon, close } = await phone(stored);
@@ -778,6 +778,7 @@ for (const queued of [false, true]) {
     expect(kept()).toHaveLength(3);
     expect(kept()[0]?.unconfirmed).toBe(queued ? "queue" : "direct");
     expect(kept()[1]?.unconfirmed).toBeUndefined();
+    expect(kept()[2]?.unconfirmed).toBe("direct");
     const proof = cmd.type === "queue_message" ? { queueId: cmd.queueId } : { directSendId: cmd.directSendId };
     const at = cmd.type === "send_message" ? cmd.startedAt! : 10;
     app.handleEvent({ type: "user_message", convId: "c2", startedAt: at, text: cmd.text, ...proof });
@@ -936,8 +937,8 @@ test("one unreadable held record survives retry while the other copies stay inde
 test("a receipt that beats a protected read removes just its waiting handoff on Retry", async () => {
   const first = await waiting("sign-in", true);
   first.app.daemon.authByProvider.value = { anthropic: true };
-  await until(() => transmissions(first.daemon).length === 1);
-  const cmd = transmissions(first.daemon)[0]!;
+  await until(() => transmissions(first.daemon).length === 2);
+  const cmd = transmissions(first.daemon).find(c => c.convId === "c1")!;
   if (cmd.type !== "send_message" || !cmd.directSendId) throw Error("expected a direct send");
   const saved = await first.close();
   const { app, bridge, close } = await phone(saved, undefined, b => {
@@ -1844,3 +1845,35 @@ test("after native handoff a Chat queue entry still requires confirmed removal",
   expect(app.drafts.get("c1")).toBe("");
   expect(app.attachments.get("c1")).toEqual([]);
 });
+
+for (const delay of ["save", "receipt"] as const) {
+  test(`a stalled reconnect ${delay} holds later taps only in its own chat`, async () => {
+    const { app, bridge, daemon } = await waiting("link", true);
+    const gate = Promise.withResolvers<void>();
+    let blocked = false;
+    bridge.handlers["storage.set"] = async ({ key, value }) => {
+      if (delay === "save" && key.startsWith("chat/heldSends/") && JSON.parse(value).convId === "c1" && JSON.parse(value).attempt) {
+        blocked = true;
+        await gate.promise;
+      }
+    };
+    for (const method of ["send_message", "queue_message"]) daemon.on(method, (cmd, d) => {
+      if (cmd.type !== "send_message" && cmd.type !== "queue_message") return;
+      if (cmd.convId === "c1" && delay === "receipt") {
+        blocked = true;
+        void gate.promise.then(() => d.reply(cmd, { type: "ack" }));
+      } else d.reply(cmd, { type: "ack" });
+    });
+    bridge.setSSH({ state: "connected" });
+    await until(() => blocked);
+    try {
+      await app.client.probe();
+      expect(transmissions(daemon).filter(c => c.convId === "c2").map(c => c.text)).toEqual(["third"]);
+      expect(transmissions(daemon).some(c => c.text === "second")).toBe(false);
+    } finally {
+      gate.resolve();
+    }
+    await until(() => transmissions(daemon).length === 3);
+    expect(transmissions(daemon).filter(c => c.convId === "c1").map(c => c.text.split("\n")[0])).toEqual(["dictated", "second"]);
+  });
+}

@@ -711,7 +711,7 @@ export class App {
   /** Work that only exists in this page, even for a manual reload. */
   private reloadBlocker(): string | null {
     if (this.ui.composerComposing.peek()) return "Waiting for keyboard input to finish.";
-    if (this.heldSends.peek().length || this.flushing || this.composer.submitting.peek().size) return "Waiting for pending messages to finish sending.";
+    if (this.heldSends.peek().length || this.flushing.size || this.composer.submitting.peek().size) return "Waiting for pending messages to finish sending.";
     if (this.voice.busy || this.voice.jobs.peek().size) return "Waiting for voice recording or transcription to finish.";
     if (this.turns.rewinding.peek()) return "Waiting for conversation rewind to finish.";
     if (this.queueOps.pullingBack) return "Waiting for a queued message to return to its draft.";
@@ -1844,7 +1844,7 @@ export class App {
       void this.client.status.value;
       void this.daemon.authByProvider.value;
       void this.sidebar.conversations.value;
-      if (this.heldSends.value.length) queueMicrotask(() => void this.flushHeldSends());
+      if (this.heldSends.value.length) queueMicrotask(() => this.flushHeldSends());
     });
     return true;
   }
@@ -1859,48 +1859,56 @@ export class App {
   private retryHeldWrite(): void {
     if (!this.blockedHolds.peek().size) return;
     this.blockedHolds.value = new Set();
-    void this.flushHeldSends();
+    this.flushHeldSends();
   }
 
-  private flushing = false;
-  /** Send in order within each chat. Sign-in elsewhere must not block a ready chat. */
-  private async flushHeldSends(): Promise<void> {
-    if (this.flushing) return;
-    this.flushing = true;
-    try {
-      while (this.client.status.peek() === "ready") {
-        const held = this.heldSends.peek();
-        const blocked = new Set(held.filter(send => this.blockedHolds.peek().has(send.id)).map(send => send.convId));
-        const scope = this.chatRecovery.scope();
-        const preparing = new Set(this.preparingChats.peek().filter(h => h.scope === scope).map(h => h.convId));
-        const next = held.find(send => !blocked.has(send.convId) && !preparing.has(send.convId) && !this.signedOutProvider(send.convId));
-        if (!next) break;
-        // The receipt must be durable before native can see this send. Keep
-        // the bubble in the backlog so a newer tap cannot overtake it, and
-        // leave the channel free for pings while protected storage waits.
-        const connection = this.client.connections.peek();
-        const epoch = this.client.deliveryEpoch;
-        const queued = this.isStreaming(next.convId);
-        const attempt = this.newChatAttempt(queued);
-        const saved = await this.chatRecovery.protect(next, attempt);
-        if (!saved || this.client.status.peek() !== "ready" || connection !== this.client.connections.peek()
-          || this.chatRecovery.scope() !== next.scope || this.signedOutProvider(next.convId)
-          || queued !== this.isStreaming(next.convId)) {
-          void this.chatRecovery.protect(next);
-          if (saved) continue;
-          this.blockedHolds.value = new Set(this.blockedHolds.peek()).add(next.id);
-          if (!blocked.size) this.ui.toast("Message waiting. Protected storage is unavailable.", "warning", 6000);
-          continue;
-        }
-        this.waitingSends.value = this.waitingSends.peek().filter((send) => send !== next);
-        await this.deliverNow({
-          convId: next.convId, body: next.text, images: next.images,
-          origin: { ...next.origin, protectedChat: { ...next, attempt, epoch } }, reply: next.replyTo,
-        });
+  private readonly flushing = new Set<string>();
+
+  /** Preserve order within a chat. Two chats can progress independently
+   * without serializing the whole offline photo backlog into memory. */
+  private flushHeldSends(): void {
+    if (this.client.status.peek() !== "ready" || this.flushing.size >= 2) return;
+    const scope = this.chatRecovery.scope();
+    const blocked = new Set(this.preparingChats.peek().filter(h => h.scope === scope).map(h => h.convId));
+    for (const next of this.heldSends.peek()) {
+      if (this.flushing.has(next.convId) || blocked.has(next.convId) || this.signedOutProvider(next.convId)) continue;
+      if (this.blockedHolds.peek().has(next.id)) {
+        blocked.add(next.convId);
+        continue;
       }
-    } finally {
-      this.flushing = false;
+      this.flushing.add(next.convId);
+      void this.flushHeldSend(next).finally(() => {
+        this.flushing.delete(next.convId);
+        this.flushHeldSends();
+      });
+      if (this.flushing.size >= 2) break;
     }
+  }
+
+  private async flushHeldSend(next: HeldSend): Promise<void> {
+    // The receipt must be durable before native can see this send. Keep
+    // the bubble in the backlog so a newer tap cannot overtake it, and
+    // leave the channel free for pings while protected storage waits.
+    const connection = this.client.connections.peek();
+    const epoch = this.client.deliveryEpoch;
+    const queued = this.isStreaming(next.convId);
+    const attempt = this.newChatAttempt(queued);
+    const saved = await this.chatRecovery.protect(next, attempt);
+    if (!saved || this.client.status.peek() !== "ready" || connection !== this.client.connections.peek()
+      || this.chatRecovery.scope() !== next.scope || this.signedOutProvider(next.convId)
+      || queued !== this.isStreaming(next.convId)) {
+      void this.chatRecovery.protect(next);
+      if (saved) return;
+      const alreadyBlocked = this.blockedHolds.peek().size;
+      this.blockedHolds.value = new Set(this.blockedHolds.peek()).add(next.id);
+      if (!alreadyBlocked) this.ui.toast("Message waiting. Protected storage is unavailable.", "warning", 6000);
+      return;
+    }
+    this.waitingSends.value = this.waitingSends.peek().filter((send) => send !== next);
+    await this.deliverNow({
+      convId: next.convId, body: next.text, images: next.images,
+      origin: { ...next.origin, protectedChat: { ...next, attempt, epoch } }, reply: next.replyTo,
+    });
   }
 
   /** Restore the original message only to an empty composer. Keep the bubble until the next send or a receipt. */
