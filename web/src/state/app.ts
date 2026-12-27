@@ -131,6 +131,8 @@ export interface SendOrigin {
   restoreAttachments?: readonly ComposerAttachment[];
   /** Sent from the chat view: shown as delivered at once; a refusal stays on its bubble. */
   fromChat?: boolean;
+  /** A cancelled selection, even with the reply bar empty again, supersedes this target. */
+  replyVersion?: number;
   /** Already consumed its draft and reply when the message was held. */
   fromHeld?: HeldSend & { attempt: HeldAttempt; epoch?: string };
 }
@@ -217,6 +219,7 @@ export class App {
   private readonly creating = new Map<string, FollowUp[]>();
   /** His next chat message's reply target, per conversation (`↩ Replying: …` above the composer). */
   readonly chatReplies = signal<ReadonlyMap<string, MessageQuote>>(new Map());
+  private readonly replyVersions = new Map<string, number>();
   private heldWatch: (() => void) | null = null;
   private readonly blockedHolds = signal<ReadonlySet<string>>(new Set());
   /** Whether the owner is at this phone, for the daemon's phone push (state/presence.ts). */
@@ -1146,7 +1149,8 @@ export class App {
     // Explicit submission images go on the wire before the composer tray.
     // Include them once in every recovery path, in that same order.
     const restoreAttachments = d.images?.length ? [...fromImageAttachments(d.images), ...attachments] : attachments;
-    const origin = { ...d.origin, draftId, fromChat, restoreAttachments };
+    const origin = { ...d.origin, draftId, fromChat, restoreAttachments,
+      ...(reply && d.convId ? { replyVersion: this.replyVersion(d.convId) } : {}) };
     const waiting = d.convId && this.creating.get(d.convId);
     if (waiting) {
       const confirmed = await new Promise<boolean>(resolve => {
@@ -1156,7 +1160,7 @@ export class App {
     }
     if (prepare && !await prepare()) {
       this.restoreDraft(draftId, origin.restoreText ?? d.body, restoreAttachments);
-      if (reply && d.convId && !d.idle) this.restoreReply(d.convId, reply);
+      if (reply && d.convId && !d.idle) this.returnReply(d.convId, reply, origin.replyVersion);
       return false;
     }
     return this.deliverNow({ ...d, origin, body, reply, ...(images.length ? { images } : {}) });
@@ -1433,7 +1437,8 @@ export class App {
   private clearRestore(draftId: string, receipt: RestoredPrompt, event?: Event): void {
     this.drafts.clear(draftId);
     for (const id of receipt.files) this.attachments.remove(draftId, id);
-    const reply = this.restoredReplies.get(receipt);
+    const reply = this.restoredReplies.get(receipt)
+      ?? ("messageKey" in receipt ? this.drafts.replyForReceipt(draftId, receipt.messageKey) : undefined);
     if (reply) {
       // A snapshot after a disconnect recreates the queued row. Preserve
       // its original excerpt even when the target is on an older page.
@@ -1444,7 +1449,7 @@ export class App {
       // A scheduled quote was left selected during save. New photos can
       // still be using it even when no new text invalidated the receipt.
       const inUse = reply.selected && (this.attachments.get(draftId).length || this.attachments.importingFor(draftId).peek());
-      if (!inUse && this.chatReplies.peek().get(draftId) === reply.quote) this.clearReply(draftId);
+      if (!inUse && "messageKey" in receipt) this.settleReply(draftId, reply.quote, receipt.messageKey);
     }
     if (this.composer.error(draftId) === receipt.error) this.composer.setError(draftId, null);
   }
@@ -1471,11 +1476,16 @@ export class App {
     return true;
   }
 
+  replyVersion(convId: string): number {
+    return this.replyVersions.get(convId) ?? 0;
+  }
+
   /** Drop his reply in `convId` (the reply bar's ×). */
   clearReply(convId: string): void {
     if (!this.chatReplies.peek().has(convId)) return;
     const next = new Map(this.chatReplies.peek());
     next.delete(convId);
+    this.replyVersions.set(convId, this.replyVersion(convId) + 1);
     this.drafts.setReturnedReply(convId);
     this.chatReplies.value = next;
   }
@@ -1493,6 +1503,28 @@ export class App {
     const next = new Map(this.chatReplies.peek());
     next.set(convId, reply);
     this.chatReplies.value = next;
+  }
+
+  /** Restore the original selection with the returned draft. Ordinary
+   * selections remain in memory, including a replacement made meanwhile. */
+  returnReply(convId: string, quote: MessageQuote, version?: number, receipt?: string): boolean {
+    if (version !== undefined && version !== this.replyVersion(convId)) return false;
+    const selected = this.chatReplies.peek().get(convId);
+    if (selected && selected !== quote) return false;
+    if (!selected) this.restoreReply(convId, quote);
+    const scope = this.chatRecovery.scope();
+    if (scope) this.drafts.setReturnedReply(convId, {
+      scope, quote, ...(receipt ? { receipt, ...(selected ? { selected: true as const } : {}) } : {}),
+    });
+    return true;
+  }
+
+  /** A receipt can beat the startup read or Retry. Retire its stored
+   * quote even before the reply bar has been hydrated. */
+  private settleReply(id: string, quote: MessageQuote, receipt: string): void {
+    const saved = this.drafts.replyForReceipt(id, receipt);
+    if (this.chatReplies.peek().get(id) === (saved?.quote ?? quote)) this.clearReply(id);
+    else if (saved) this.drafts.setReturnedReply(id);
   }
 
   /**
@@ -1523,7 +1555,6 @@ export class App {
           reason: "Protected storage is unavailable." }, origin, held.id);
       } else {
         this.failSend(draft, origin.restoreText ?? text, "Message not sent. Protected storage is unavailable.", { send: origin, reply, err: null });
-        if (reply) this.drafts.setReturnedReply(convId, { scope, quote: reply });
         this.chatRecovery.retire(held.id);
       }
       return false;
@@ -1611,7 +1642,7 @@ export class App {
         this.attachments.restore(draftId, send.restoreAttachments);
         if (f.unconfirmed) f.restoredFiles = send.restoreAttachments.map(a => a.id);
       }
-      if (f.replyTo) this.restoreReply(f.convId, f.replyTo);
+      if (f.replyTo) this.returnReply(f.convId, f.replyTo, send.replyVersion, f.unconfirmed ? f.id : undefined);
     }
     const { images, ...rest } = f;
     const heldId = send.fromHeld?.id ?? withheldId;
@@ -1643,7 +1674,7 @@ export class App {
       if (f.restored && this.drafts.restoredFrom(f.convId) === f.id) {
         this.drafts.clear(f.convId);
         for (const id of f.restoredFiles ?? []) this.attachments.remove(f.convId, id);
-        if (f.replyTo && this.chatReplies.peek().get(f.convId) === f.replyTo) this.clearReply(f.convId);
+        if (f.replyTo) this.settleReply(f.convId, f.replyTo, f.id);
       }
       this.removeFailedPhotos(f);
       return false;
@@ -1749,11 +1780,12 @@ export class App {
     const automatic = proof && uncertainDelivery(err) && !this.drafts.get(draftId);
     const selected = !!reply && this.chatReplies.peek().get(draftId) === reply;
     this.restoreDraft(draftId, text, send?.restoreAttachments);
-    if (reply) this.restoreReply(draftId, reply);
+    const returned = reply && this.returnReply(draftId, reply, send?.replyVersion,
+      automatic && "messageKey" in proof ? proof.messageKey : undefined);
     if (automatic) {
       const receipt = { ...proof, files: send?.restoreAttachments?.map(a => a.id) ?? [], error: message };
       this.drafts.set(draftId, this.drafts.get(draftId), receipt);
-      if (reply) this.restoredReplies.set(receipt, { quote: reply, selected });
+      if (reply && returned) this.restoredReplies.set(receipt, { quote: reply, selected });
     }
     this.composer.setError(draftId, message);
     if (draftId !== this.currentDraftId()) this.ui.toast(message, "error");

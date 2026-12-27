@@ -193,7 +193,7 @@ export class ChatRecovery {
     });
   }
 
-  /** Only a quote from an explicit return survives another relaunch. */
+  /** Restore recovered quotes only for their own daemon and chat. */
   restoreQuotes(): void {
     const { drafts, chatReplies } = this.app;
     const scope = this.scope();
@@ -228,10 +228,7 @@ export class ChatRecovery {
     try {
       drafts.recover(convId, text);
       if (files.length) attachments.set(convId, files);
-      if (replyTo) {
-        this.app.restoreReply(convId, replyTo);
-        drafts.setReturnedReply(convId, { scope: row.scope, quote: replyTo });
-      }
+      if (replyTo) this.app.returnReply(convId, replyTo);
       const saved = await persist.flushDrafts(keys);
       const unchanged = drafts.get(convId) === text && chatReplies.peek().get(convId) === replyTo
         && (files.length ? attachments.get(convId) === files : !attachments.get(convId).length);

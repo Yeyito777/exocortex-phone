@@ -20,8 +20,8 @@ export interface Draft {
   updatedAt: number;
   /** Reconnect can undo an automatic restore until the first edit. */
   restoredFrom?: string | RestoredPrompt;
-  /** Only for a held or queued message explicitly returned to the composer. */
-  returnedReply?: { scope: string; quote: MessageQuote };
+  /** A recovered reply. A late receipt can retire only its own copy. */
+  returnedReply?: { scope: string; quote: MessageQuote; receipt?: string; selected?: true };
 }
 
 export function newDraftId(folderId: string | null | undefined): string {
@@ -151,10 +151,16 @@ export class DraftStore {
 
   returnedReplies() { return this.replies.entries(); }
 
+  replyForReceipt(id: string, receipt: string) {
+    const returned = this.replies.get(id);
+    return returned?.receipt === receipt ? returned : undefined;
+  }
+
   setReturnedReply(id: string, reply?: Draft["returnedReply"]): void {
     if (reply) this.replies.set(id, reply);
     else if (!this.replies.delete(id)) return;
-    this.save(id);
+    if (this.isLoaded) this.save(id);
+    else this.dirtyBeforeLoad.add(id);
   }
 
   private save(id: string): void {

@@ -264,28 +264,19 @@ export class QueueOps {
   async pullBack(q: QueuedMessageInfo): Promise<boolean> {
     this.pulls++;
     const scope = this.app.chatRecovery.scope();
-    // A reply picked and then cancelled during the unqueue is deliberate
-    // too. Looking only at the empty reply bar after the ack misses it.
-    let keepSelection = false;
-    const stop = q.replyTo ? effect(() => {
-      if (this.app.chatReplies.value.has(q.convId)) keepSelection = true;
-    }) : undefined;
+    const version = this.app.replyVersion(q.convId);
     try {
       // The same update can retire the reply and its target.
       const reply = this.replyFor(q);
       const { text, files } = splitEnvelopes(q.text);
       if (!await this.remove(q, text)) return false;
       this.app.restoreDraft(q.convId, text, [...files, ...fromImageAttachments(q.images ?? [])]);
-      if (reply && !keepSelection && scope === this.app.chatRecovery.scope()) {
-        this.app.restoreReply(q.convId, reply);
-        if (scope) this.app.drafts.setReturnedReply(q.convId, { scope, quote: reply });
-      }
+      if (reply && scope === this.app.chatRecovery.scope()) this.app.returnReply(q.convId, reply, version);
       // This may now be the only copy. Dispatch both writes together,
       // ordered behind earlier saves and retained for retry on failure.
       void this.app.persist.flushDrafts([`drafts/${storageId(q.convId)}`, this.app.attachments.storageKey(q.convId)]);
       return true;
     } finally {
-      stop?.();
       this.pulls--;
     }
   }

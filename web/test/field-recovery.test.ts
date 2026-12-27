@@ -770,3 +770,75 @@ test("an independent photo-only pullback leaves the older text receipt effective
   expect(app.drafts.get("c1")).toBe("");
   expect(app.attachments.get("c1")).toMatchObject([{ base64: image.base64 }]);
 });
+
+for (const action of ["direct", "queue"] as const) {
+  test(`a refused reply keeps its original target after relaunch for ${action}`, async () => {
+    const { app, daemon, close } = await phone();
+    app.sidebar.upsert(summary("c1", { ownerChat: true, streaming: action === "queue" }));
+    app.chatReplies.value = new Map([["c1", quote]]);
+    daemon.on(action === "queue" ? "queue_message" : "send_message", (cmd, d) => d.reply(cmd, { type: "error", message: "refused" }));
+    expect(await app.submit("edited")).toBe(false);
+    expect(app.chatReplies.peek().get("c1")).toEqual(quote);
+    const cold = await phone(await close());
+    expect(cold.app.drafts.get("c1")).toBe("edited");
+    expect(cold.app.chatReplies.peek().get("c1")).toEqual(quote);
+    expect(transmissions(cold.daemon)).toEqual([]);
+  });
+}
+
+for (const chat of [true, false]) {
+  for (const select of ["original", "cancelled", "same target"] as const) {
+    test(`a late ${chat ? "Chat" : "Messages"} receipt after reload only drops its own reply (${select})`, async () => {
+      const { app, close, echo, daemon } = await lostReceipt("missed", { chat, quoted: true });
+      expect(app.chatReplies.peek().get("c1")).toEqual(quote);
+      if (select !== "original") app.clearReply("c1");
+      const fresh = { ...quote };
+      if (select === "same target") app.restoreReply("c1", fresh);
+      app.handleEvent(echo);
+      expect(app.drafts.get("c1")).toBe("");
+      expect(app.chatReplies.peek().get("c1")).toBe(select === "same target" ? fresh : undefined);
+      expect(transmissions(daemon)).toEqual([]);
+      expect((await phone(await close())).app.chatReplies.peek().has("c1")).toBe(false);
+    });
+  }
+}
+
+for (const chat of [true, false]) {
+  test(`a deliberate cancellation before a ${chat ? "Chat" : "Messages"} refusal wins over restoring an old reply`, async () => {
+    const { app, daemon, close } = await phone();
+    if (!chat) app.setView("messages");
+    app.chatReplies.value = new Map([["c1", quote]]);
+    const pending = app.submit("keep");
+    await until(() => transmissions(daemon).length === 1);
+    app.restoreReply("c1", { ...quote, id: "other" });
+    app.clearReply("c1");
+    daemon.reply(transmissions(daemon)[0]!, { type: "error", message: "refused" });
+    expect(await pending).toBe(false);
+    expect(app.drafts.get("c1")).toBe("keep");
+    expect(app.chatReplies.peek().has("c1")).toBe(false);
+    const cold = await phone(await close());
+    expect(cold.app.drafts.get("c1")).toBe("keep");
+    expect(cold.app.chatReplies.peek().has("c1")).toBe(false);
+  });
+}
+
+for (const attached of [true, false]) {
+  test(`a late scheduled receipt after relaunch respects ${attached ? "a new photo using the reply" : "an empty composer"}`, async () => {
+    const { app, bridge, daemon, close } = await phone();
+    app.restoreReply("c1", quote);
+    const pending = app.submit("/queue answer");
+    await until(() => transmissions(daemon).length === 1);
+    const cmd = transmissions(daemon)[0]!;
+    if (cmd.type !== "queue_message" || !cmd.queueId) throw Error("expected a queue id");
+    bridge.dropSSH();
+    expect(await pending).toBe(false);
+    const cold = await phone(await close());
+    expect(cold.app.chatReplies.peek().get("c1")).toEqual(quote);
+    if (attached) cold.app.attachments.set("c1", [image]);
+    cold.app.handleEvent({ type: "user_message", convId: "c1", text: "answer", queueId: cmd.queueId, startedAt: 9 });
+    expect(cold.app.drafts.get("c1")).toBe("");
+    expect(cold.app.chatReplies.peek().get("c1")).toEqual(attached ? quote : undefined);
+    expect(cold.app.attachments.get("c1")).toEqual(attached ? [image] : []);
+    expect(transmissions(cold.daemon)).toEqual([]);
+  });
+}
