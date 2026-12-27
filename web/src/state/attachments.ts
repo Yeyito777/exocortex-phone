@@ -153,9 +153,9 @@ export function textOverBudget(text: string): boolean {
 }
 
 /** Encoded size of a submission (text + attachments), for the 12 MB budget. */
-export function submissionBytes(text: string, attachments: readonly ComposerAttachment[]): number {
+export function submissionBytes(text: string, attachments: readonly { sizeBytes: number }[]): number {
   let n = new TextEncoder().encode(text).length;
-  for (const a of attachments) n += a.kind === "image" ? a.sizeBytes : a.sizeBytes;
+  for (const a of attachments) n += a.sizeBytes;
   return n;
 }
 

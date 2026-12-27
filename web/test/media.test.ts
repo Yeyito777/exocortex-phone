@@ -7,7 +7,7 @@ import { queueTimingOptions } from "../src/state/queue-ops";
 import { chatMessageId, PROVIDER_IDS } from "../src/daemon/protocol/messages";
 import { LONG_CHRONO_SLEEP_THRESHOLD_MS } from "../src/daemon/protocol/chrono";
 import {
-  AttachmentStore, ATTACH_ERRORS, MAX_DOCUMENT_TEXT, fileEnvelope, fromMediaFile, resolveText, splitEnvelopes, type FileItem,
+  AttachmentStore, ATTACH_ERRORS, MAX_DOCUMENT_TEXT, MAX_MESSAGE_BYTES, fileEnvelope, fromMediaFile, resolveText, splitEnvelopes, type FileItem,
 } from "../src/state/attachments";
 import type { UserMsg } from "../src/state/transcript/model";
 import { TURN_TEXT } from "../src/state/turns";
@@ -262,6 +262,20 @@ describe("attachments", () => {
     });
     expect(await app.submit("look")).toBe(true);
     expect(app.attachments.get("c1")).toHaveLength(0);
+  });
+
+  test("the message budget includes explicitly supplied photos alongside draft attachments", async () => {
+    const { app, daemon } = await ready();
+    daemon.on("send_message", (cmd, d) => d.reply(cmd, { type: "ack" }));
+    const image = { ...IMG, sizeBytes: MAX_MESSAGE_BYTES / 3 };
+    const item = fromMediaFile({ ...image, mimeType: image.mediaType, name: "photo.png" });
+    app.attachments.set("c1", [item]);
+    app.drafts.set("c1", "look");
+    expect(await app.submit("look", { images: [image, image] })).toBe(false);
+    expect(daemon.types()).not.toContain("send_message");
+    expect(app.attachments.errorFor("c1").peek()).toBe(ATTACH_ERRORS.budget);
+    expect(app.drafts.get("c1")).toBe("look");
+    expect(app.attachments.get("c1")).toEqual([item]);
   });
 
   test("attachments only (no text) can be sent; commands refuse attachments", async () => {
@@ -569,6 +583,33 @@ describe("queue", () => {
       expect(app.drafts.get("c1")).toBe("my draft");
     });
   }
+
+  test("a queue edit counts photo bytes and UTF-8 before sending", async () => {
+    const { app, daemon } = await ready();
+    const images = Array.from({ length: 3 }, () => ({ ...IMG, sizeBytes: (MAX_MESSAGE_BYTES - 3) / 3 }));
+    const original = { ...entry("q"), text: "abc", images };
+    app.handleEvent({ type: "queue_updated", messages: [original] });
+    daemon.on("update_queued_message", (cmd, d) => d.reply(cmd, { type: "ack" }));
+    await expect(app.queueOps.update(original, "雪!", "next-turn", images)).rejects.toThrow(ATTACH_ERRORS.budget);
+    expect(daemon.types()).not.toContain("update_queued_message");
+    expect(app.queueOps.entry(original.id)).toEqual(original);
+    await app.queueOps.update(original, "雪", "next-turn", images);
+    await app.queueOps.update(original, "雪!", "next-turn", images.slice(1));
+    expect(daemon.types().filter(t => t === "update_queued_message")).toHaveLength(2);
+  });
+
+  test("a peer's larger queued message can change timing or shrink but cannot grow", async () => {
+    const { app, daemon } = await ready();
+    const images = Array.from({ length: 3 }, () => ({ ...IMG, sizeBytes: MAX_MESSAGE_BYTES / 3 }));
+    const original = { ...entry("big"), text: "abc", images };
+    app.handleEvent({ type: "queue_updated", messages: [original] });
+    daemon.on("update_queued_message", (cmd, d) => d.reply(cmd, { type: "ack" }));
+    await app.queueOps.update(original, "abc", "next-turn", images);
+    await app.queueOps.update(original, "ab", original.timing, images);
+    await expect(app.queueOps.update(original, "abcd", original.timing, images)).rejects.toThrow(ATTACH_ERRORS.budget);
+    await expect(app.queueOps.update(original, "雪", original.timing, images)).rejects.toThrow(ATTACH_ERRORS.budget);
+    expect(daemon.types().filter(t => t === "update_queued_message")).toHaveLength(2);
+  });
 
   for (const direction of ["up", "down"] as const) {
     test(`move ${direction} names the moving item first and the reviewed neighbour second`, async () => {

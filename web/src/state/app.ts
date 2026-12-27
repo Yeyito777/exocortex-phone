@@ -1086,12 +1086,13 @@ export class App {
       return false;
     }
     const attachments = this.attachments.get(draftId);
-    if (attachments.length + (d.images?.length ?? 0) > MAX_ATTACHMENTS) {
+    const items = d.images?.length ? [...attachments, ...d.images] : attachments;
+    if (items.length > MAX_ATTACHMENTS) {
       this.attachments.errorFor(draftId).value = ATTACH_ERRORS.tooMany;
       return false;
     }
     if (this.attachments.importingFor(draftId).peek() > 0) return false;
-    if (attachments.length && submissionBytes(d.body, attachments) > MAX_MESSAGE_BYTES) {
+    if (items.length && submissionBytes(d.body, items) > MAX_MESSAGE_BYTES) {
       this.attachments.errorFor(draftId).value = ATTACH_ERRORS.budget;
       return false;
     }

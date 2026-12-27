@@ -15,7 +15,7 @@ import type { ProviderId, ImageAttachment, MessageQuote, QueuedCommandInvocation
 import { showNotice } from "../commands/run";
 import { newConversationId, uuid } from "../util/id";
 import type { App, SendOrigin } from "./app";
-import { fromImageAttachments, splitEnvelopes } from "./attachments";
+import { ATTACH_ERRORS, MAX_MESSAGE_BYTES, fromImageAttachments, splitEnvelopes, submissionBytes } from "./attachments";
 import { quoteFor } from "./chat-reply";
 import { storageId } from "./drafts";
 import { hasReceipt } from "./receipts";
@@ -191,6 +191,11 @@ export class QueueOps {
   async update(original: QueuedMessageInfo, text: string, timing: QueueTiming, images?: ImageAttachment[]): Promise<void> {
     const queueId = original.id;
     this.requireCurrent(original);
+    // A peer may have queued a larger entry. Keep timing changes and
+    // reductions available without allowing a new oversized submission.
+    const bytes = submissionBytes(text, images ?? []);
+    if (bytes > MAX_MESSAGE_BYTES && bytes >= submissionBytes(original.text, original.images ?? [])
+      && !sameQueuedContent(original, { ...original, text, images })) throw new Error(ATTACH_ERRORS.budget);
     this.setError(queueId, null);
     if (original.source === "global-idle") timing = "message-end";
     else if (timing === "steer") timing = !original.automation ? this.timingFor(original.convId, timing) : "next-turn";
