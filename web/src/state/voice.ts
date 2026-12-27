@@ -204,14 +204,21 @@ export class VoiceStore {
     return `voice/${keySegment(draftId)}`;
   }
 
-  private writeSaved(draftId: string, sv: SavedVoice | null): void {
+  private async writeSaved(draftId: string, sv: SavedVoice | null): Promise<void> {
     const map = new Map(this.saved.peek());
     if (sv) map.set(draftId, sv);
     else map.delete(draftId);
     this.saved.value = map;
     // Written at once (not debounced): this is the only record of the audio.
-    if (sv) void this.app.persist.setJSON(this.key(draftId), sv);
-    else void this.app.persist.remove(this.key(draftId));
+    const key = this.key(draftId);
+    if (sv) return this.app.persist.setJSON(key, sv);
+    // The shell can silently fail to unlink the manifest. Leave an
+    // empty list first so a relaunch cannot offer already deleted audio.
+    const retired: SavedVoice = { v: 1, draftId, segments: [], updatedAt: Date.now() };
+    await this.app.persist.setJSON(key, retired);
+    // The same draft can start another recording during that write.
+    if (this.saved.peek().has(draftId) || this.live.peek()?.storage.draftId === draftId) return;
+    await this.app.persist.remove(key);
   }
 
   private persistLive(): void {
@@ -651,17 +658,19 @@ export class VoiceStore {
       this.undoInsert.delete(draftId);
       const jobs = new Map(this.jobs.peek());
       jobs.delete(draftId);
-      batch(() => {
+      const retiring = batch(() => {
         this.jobs.value = jobs;
-        this.writeSaved(sv.draftId, null);
+        const cleanup = this.writeSaved(sv.draftId, null);
         if (!this.live.peek()) {
           this.elapsedMs.value = 0;
           this.samples.value = new Array(WAVEFORM_SAMPLES).fill(0);
         }
         this.inserted.value = { draftId, seq: (this.inserted.peek()?.seq ?? 0) + 1 };
+        return cleanup;
       });
-      for (const s of sv.segments) void this.app.bridge.call("audio.delete", { recordingId: s.recordingId }).catch(() => {});
       this.app.notifyHaptic("success");
+      await retiring;
+      for (const s of sv.segments) void this.app.bridge.call("audio.delete", { recordingId: s.recordingId }).catch(() => {});
     } catch (e) {
       const msg = e instanceof Error ? e.message : String(e);
       // The daemon reports silence as an error ("…returned an empty result").

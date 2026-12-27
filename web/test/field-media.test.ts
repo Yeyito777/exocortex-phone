@@ -1118,3 +1118,71 @@ test("cancelling dictation cannot remove an identical caption restored by a late
   expect(JSON.parse(bridge.storage.get("drafts/c1")!).text).toBe("same words");
   expect(voice.savedFor("c1")).toBeDefined();
 });
+
+for (const action of ["discard", "insert", "cancel"] as const) {
+  test(`a refused manifest deletion cannot revive a clip whose audio was already cleared (${action})`, async () => {
+    const { app, daemon, voice, bridge } = await ready();
+    daemon.on("transcribe_audio", (cmd, d) => d.reply(cmd, { type: "transcription_result", text: "voice" }));
+    await voice.start("c1");
+    if (action !== "cancel") await voice.suspend();
+    await app.flush();
+    expect(bridge.storage.has("voice/c1")).toBe(true);
+    bridge.handlers["storage.remove"] = ({ key }) => {
+      if (key !== "voice/c1") return;
+      // Storage.remove can also report success when removal failed.
+      if (action === "insert") return null;
+      throw Error("locked");
+    };
+    if (action === "insert") await voice.finish("c1");
+    else if (action === "cancel") await voice.cancel("c1");
+    else voice.discard("c1");
+    await app.flush();
+    expect(bridge.recordings.size).toBe(0);
+    expect(voice.savedFor("c1")).toBeUndefined();
+    const coldBridge = new FakeBridge();
+    for (const [key, value] of bridge.storage) coldBridge.storage.set(key, value);
+    await coldBridge.start();
+    const cold = new App(coldBridge);
+    try {
+      await cold.loadDraftStorage();
+      await cold.voice.load();
+      expect(cold.drafts.get("c1")).toBe(action === "insert" ? "voice" : "");
+      expect(cold.voice.savedFor("c1")).toBeUndefined();
+    } finally {
+      cold.dispose();
+    }
+  });
+}
+
+test("a late empty recording manifest cannot delete the next clip", async () => {
+  const { app, bridge, voice } = await ready();
+  await voice.start("c1");
+  await voice.suspend();
+  await app.flush();
+  let release!: () => void;
+  bridge.handlers["storage.set"] = ({ key, value }) => {
+    if (key === "voice/c1" && !JSON.parse(value).segments.length) return new Promise<void>(done => { release = done; });
+  };
+  voice.discard("c1");
+  await until(() => !!release);
+  await voice.start("c1");
+  const id = bridge.recordingId!;
+  await voice.suspend();
+  delete bridge.handlers["storage.set"];
+  release();
+  await app.flush();
+  expect(JSON.parse(bridge.storage.get("voice/c1")!).segments).toMatchObject([{ recordingId: id }]);
+  expect(bridge.recordings.has(id)).toBe(true);
+});
+
+test("a discarded recording can still be removed on a full device", async () => {
+  const { app, bridge, voice } = await ready();
+  await voice.start("c1");
+  await voice.suspend();
+  await app.flush();
+  bridge.handlers["storage.set"] = bridge.handlers["storage.setMany"] = () => { throw Error("full"); };
+  voice.discard("c1");
+  await app.flush();
+  expect(bridge.storage.has("voice/c1")).toBe(false);
+  expect(bridge.recordings.size).toBe(0);
+});
