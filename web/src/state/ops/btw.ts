@@ -286,7 +286,9 @@ export class BtwStore {
     if (btwBusy(panel) || this.replay.pendingQuestion(convId)) return BTW_BUSY;
     if (panel) {
       const turnId = this.deps.uuid();
-      if (!this.mutate({ type: "btw_followup", convId, sessionId: panel.sessionId, turnId, query: q, startedAt: now })) return BTW_OFFLINE;
+      if (!this.mutate({
+        type: "btw_followup", convId, sessionId: panel.sessionId, expectedTurnId: panel.turns.at(-1)?.id, turnId, query: q, startedAt: now,
+      })) return BTW_OFFLINE;
       this.set(convId, appendFollowup(panel, turnId, q, now));
       return null;
     }
@@ -318,7 +320,7 @@ export class BtwStore {
     return true;
   }
 
-  private canAsk(request: Exclude<BtwMutation, { type: "btw_close" }>, previous?: string): boolean {
+  private canAsk(request: Exclude<BtwMutation, { type: "btw_close" }>): boolean {
     this.unwritten.delete(request);
     if (this.replay.pendingQuestion(request.convId) !== request) return false;
     // A snapshot may replace the optimistic question. Allow the original
@@ -328,7 +330,7 @@ export class BtwStore {
       if (!panel || panel.sessionId === request.sessionId) return true;
     } else if (panel?.sessionId === request.sessionId) {
       const last = panel.turns.at(-1)?.id;
-      if (last === request.turnId || (!btwBusy(panel) && last === previous)) return true;
+      if (last === request.turnId || (!btwBusy(panel) && last === request.expectedTurnId)) return true;
     }
     this.replay.forget(request);
     this.restore(request, "This aside changed before the question was sent.");
@@ -342,8 +344,7 @@ export class BtwStore {
     if (request.type === "btw_close") {
       this.deps.send(request);
     } else {
-      const previous = this.peek(cmd.convId)?.turns.at(-1)?.id;
-      if (!this.deps.send(request, () => this.canAsk(request, previous))) return false;
+      if (!this.deps.send(request, () => this.canAsk(request))) return false;
       this.unwritten.add(request);
     }
     this.replay.record(request);

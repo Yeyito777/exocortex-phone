@@ -236,6 +236,15 @@ test("end aside is bound to the reviewed turn and late refusals cannot settle a 
   app.handleEvent(refused);
   begin();
   app.handleEvent({ type: "btw_followup_started", ...base, turnId: "two", query: "second", startedAt: 3 });
+  app.handleEvent({ type: "btw_finished", ...base, turnId: "two", endedAt: 4 });
+  expect(btw.ask("a", "third")).toBeNull();
+  await app.client.probe();
+  const followup = daemon.received.find(c => c.type === "btw_followup")!;
+  expect(followup).toMatchObject({ sessionId: "s", expectedTurnId: "two" });
+  daemon.reply(followup, { type: "btw_mutation_settled", ...base, mutation: "followup", turnId: followup.turnId, refusal: "Question changed." });
+  await app.client.probe();
+  expect(btw.draft("a").peek()).toBe("third");
+  btw.draft("a").value = "";
   expect(btw.close("a")).toBe(true);
   await app.client.probe();
   const second = closes()[1]!;
@@ -308,6 +317,7 @@ for (const changed of [true, false]) {
     await app.client.probe();
     const sent = daemon.received.filter(c => c.type === "btw_followup");
     expect(sent).toHaveLength(changed ? 0 : 1);
+    if (!changed) expect(sent[0]).toMatchObject({ sessionId: "s", expectedTurnId: "s" });
     expect(btw.draft("a").peek()).toBe(changed ? "my question" : "");
     expect(btw.peek("a")?.turns.map(t => t.query)).toEqual(changed ? ["first", "peer"] : ["first"]);
   });
