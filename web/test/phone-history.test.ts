@@ -280,6 +280,48 @@ test("Load all & search stops on an ignored page with no cursor progress", async
   expect(store.current.window.hasOlder).toBe(true);
 });
 
+for (const source of ["open", "older", "pushed"] as const) {
+  test(`a delayed ${source} page cannot restore trimmed history at a reused cursor`, async () => {
+    const { app, daemon, loads } = await setup();
+    app.start();
+    await until(() => app.client.status.peek() === "ready");
+    app.openConversation("a");
+    await until(() => loads().length === 1);
+    const store = app.transcripts.get("a");
+    const cursor = { historyStartIndex: 1, historyStartUserIndex: 1, historyTotalEntries: 2, hasOlderHistory: true };
+    if (source !== "open") {
+      daemon.reply(loads()[0]!, page([original], { ...cursor, ...(source === "pushed" ? { initialBackfillReqId: "pushed" } : {}) }));
+      await until(() => store.current.loaded);
+      if (source === "older") {
+        app.loadOlder("a");
+        await until(() => daemon.types().includes("load_conversation_history"));
+      }
+    }
+    const old = store.historyReqId;
+    const previous = { type: "conversation_history_loaded", convId: "a", historyTotalEntries: 2,
+      entries: [{ type: "user", text: "deleted" }], historyStartIndex: 0, historyStartUserIndex: 0, historyEndIndex: 1, hasOlderHistory: false } as const;
+    app.handleEvent({ type: "history_updated", convId: "a", entries: [fresh], resetHistoryWindow: true,
+      ...cursor, contextTokens: 12, toolOutputsIncluded: false });
+    if (source === "open") daemon.reply(loads()[0]!, page([original], cursor));
+    else daemon.push({ ...previous, entries: [...previous.entries], reqId: old! });
+    daemon.push({ type: "conversation_updated", summary: summary("b", { title: "barrier" }) });
+    await until(() => app.sidebar.conversations.peek().get("b")?.title === "barrier");
+    expect(store.current.messages).toMatchObject([{ text: "new question" }]);
+    if (source === "open") {
+      await until(() => loads().length === 2);
+      daemon.reply(loads()[1]!, page([fresh], cursor));
+      await until(() => !store.loading.peek());
+    }
+    expect(store.loadingOlder.peek()).toBe(false);
+    app.loadOlder("a");
+    const reqId = store.historyReqId;
+    expect(reqId).toBeTruthy();
+    daemon.push({ ...previous, entries: [{ type: "user", text: "survived" }], reqId: reqId! });
+    await until(() => !store.loadingOlder.peek());
+    expect(store.current.messages).toMatchObject([{ text: "survived" }, { text: "new question" }]);
+  });
+}
+
 test("a reset discards a split prefix even when the entry number is unchanged", () => {
   const store = new TranscriptStore("a");
   store.dispatch(page([original], { historyStartIndex: 1, historyStartBlockIndex: 1, hasOlderHistory: true }));

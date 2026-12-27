@@ -710,7 +710,7 @@ export class App {
         if (!store) return;
         // An A → B → A switch can have two opens in flight. An older page
         // cannot finish the latest spinner or replace its render-only preview.
-        if (e.reqId && store.loadReqId && e.reqId !== store.loadReqId) return;
+        if (e.reqId && store.loadReqId && (e.reqId !== store.loadReqId || !store.loading.peek())) return;
         dlog("[app] conversation_loaded", e.reqId, "latest", store.loadReqId, "entries", e.entries.length);
         store.dispatch(e);
         store.loading.value = false;
@@ -727,7 +727,7 @@ export class App {
       }
       case "conversation_history_loaded": {
         const store = this.transcripts.peek(e.convId);
-        if (!store || (e.reqId && e.reqId !== store.historyReqId)) return;
+        if (!store || !store.loadingOlder.peek() || (e.reqId && e.reqId !== store.historyReqId)) return;
         store.dispatch(e);
         store.loadingOlder.value = false;
         store.historyReqId = null;
@@ -802,6 +802,17 @@ export class App {
         }
         if (TRANSCRIPT_EVENTS.has(e.type) && convId) {
           const store = this.transcripts.route(e as Event & { convId?: string });
+          if (store && e.type === "history_updated" && e.resetHistoryWindow) {
+            // A trim invalidates absolute cursors, even when the new window
+            // starts at exactly the same entry and block as the old one.
+            store.historyReqId = null;
+            store.loadingOlder.value = false;
+            store.olderError.value = null;
+            if (store.loading.peek()) {
+              if (this.ui.openConvId.peek() === convId) this.requestLoad(convId);
+              else store.loading.value = false;
+            }
+          }
           if (store && (e.type === "message_complete" || e.type === "streaming_stopped" || e.type === "history_updated")) {
             this.transcripts.saveSoon(convId);
           }
@@ -937,14 +948,14 @@ export class App {
       // An open subscribes on the daemon. Recheck both the first write and
       // any full-page retry after a bad delta, even after A → B → A.
       beforeWrite: () => {
-        if (this.ui.openConvId.peek() !== convId || store.loadReqId !== reqId || this.transcripts.peek(convId) !== store) {
+        if (this.ui.openConvId.peek() !== convId || store.loadReqId !== reqId || !store.loading.peek() || this.transcripts.peek(convId) !== store) {
           throw new Error("Conversation load superseded.");
         }
       },
     };
     const req = ctx ? ctx.request(cmd, options) : this.client.request(cmd, options);
     req.catch((err: unknown) => {
-      if (store.loadReqId !== reqId) return;
+      if (store.loadReqId !== reqId || !store.loading.peek()) return;
       store.preview.value = null;
       store.loading.value = false;
       if (this.ui.openConvId.peek() !== convId) return;
@@ -968,7 +979,12 @@ export class App {
       ...(s.window.startBlockIndex > 0 ? { beforeBlockIndex: s.window.startBlockIndex } : {}),
       turns: source === "initial-backfill" ? INITIAL_BACKFILL_TURNS : OLDER_PAGE_TURNS,
       ...(this.foldedLoads() ? { folded: true } : {}),
-    }, { accept: (e) => e.type === "conversation_history_loaded" }).catch((err: unknown) => {
+    }, {
+      accept: (e) => e.type === "conversation_history_loaded" && e.convId === convId,
+      beforeWrite: () => {
+        if (store.historyReqId !== reqId) throw new Error("Earlier history request superseded.");
+      },
+    }).catch((err: unknown) => {
       if (store.historyReqId !== reqId) return;
       store.historyReqId = null;
       store.loadingOlder.value = false;
