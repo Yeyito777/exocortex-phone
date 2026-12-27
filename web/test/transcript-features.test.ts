@@ -160,6 +160,15 @@ describe("metadata footer (PAR-116–119)", () => {
 describe("file envelopes (PAR-114)", () => {
   const b64 = (s: string) => Buffer.from(s, "utf8").toString("base64");
   const env1 = `<exocortex_file name_base64="${b64("Résumé.pdf")}" size_bytes="48211" truncated="true">\n[Attached file: Résumé.pdf]\nLine one\nLine two\n[Content truncated by the phone client.]\n</exocortex_file>`;
+  test("bracketed file names and embedded end tags keep extracted text inside the chip", () => {
+    const name = "queries[0].xml";
+    const body = "\ninline </exocortex_file> example\n</exocortex_file>\nmore text\n";
+    const doc = `<exocortex_file name_base64="${b64(name)}" size_bytes="85" truncated="false">\n[Attached file: ${name}]\n${body}\n</exocortex_file>`;
+    const parts = splitUserText(`review\n\n${doc}\n\n${env1}`);
+    expect(parts).toHaveLength(3);
+    expect(parts[1]).toEqual({ kind: "file", name, sizeBytes: 85, truncated: false, body });
+    expect(plainUserText(doc)).toBe("[file: queries[0].xml]");
+  });
   test("parsed into chips with name, size, truncation and the extracted body", () => {
     const parts = splitUserText(`Please read this\n\n${env1}`);
     expect(parts).toEqual([
@@ -167,6 +176,7 @@ describe("file envelopes (PAR-114)", () => {
       { kind: "file", name: "Résumé.pdf", sizeBytes: 48211, truncated: true, body: "Line one\nLine two\n[Content truncated by the phone client.]" },
     ]);
     expect(plainUserText(`x ${env1}`)).toBe("x\n\n[file: Résumé.pdf]");
+    expect(plainUserText(`before ${env1} after`)).toBe("before\n\n[file: Résumé.pdf]\n\nafter");
     expect(formatBytes(48211)).toBe("48.2 KB");
     expect(formatBytes(999)).toBe("999 bytes");
   });

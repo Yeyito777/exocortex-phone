@@ -19,6 +19,7 @@ import type { Bridge, MediaFile } from "../bridge/types";
 import type { ImageAttachment } from "../daemon/types";
 import type { ImageMediaType } from "../daemon/protocol/messages";
 import { uuid } from "../util/id";
+import { trailingDocuments } from "../util/file-envelopes";
 import type { DraftLoadState } from "./drafts";
 import { keySegment, type Persist } from "./persist";
 
@@ -122,20 +123,26 @@ export function fromImageAttachments(images: readonly ImageAttachment[], startIn
   }));
 }
 
-const ENVELOPE_RE = /\n*<exocortex_file name_base64="([^"]*)" size_bytes="(\d+)" truncated="(true|false)">\n\[Attached file: [^\n]*\]\n([\s\S]*?)\n<\/exocortex_file>/g;
+const ENVELOPE_RE = /<exocortex_file name_base64="([^"]*)" size_bytes="(\d+)" truncated="(true|false)">\n\[Attached file: [^\n]*\]\n([\s\S]*?)\n<\/exocortex_file>/g;
 
 /** Split a sent message back into typed text and document attachments. */
 export function splitEnvelopes(text: string): { text: string; files: FileItem[] } {
   const files: FileItem[] = [];
-  const stripped = text.replace(ENVELOPE_RE, (_m, b64: string, size: string, truncated: string, body: string) => {
+  if (!text.includes("<exocortex_file ")) return { text, files };
+  let stripped = "", cursor = 0;
+  for (const m of trailingDocuments(text) ?? text.matchAll(ENVELOPE_RE)) {
+    const [, b64 = "", size, truncated, body = ""] = m;
+    let start = m.index;
+    while (start > cursor && text[start - 1] === "\n") start--;
+    stripped += text.slice(cursor, start);
+    cursor = m.index + m[0].length;
     let name = "file";
     try { name = fromUtf8Base64(b64); } catch { /* keep default */ }
     const isTruncated = truncated === "true";
     const content = isTruncated && body.endsWith(TRUNCATION_NOTE) ? body.slice(0, -TRUNCATION_NOTE.length) : body;
     files.push({ id: uuid(), kind: "file", name, text: content, sizeBytes: Number(size), truncated: isTruncated });
-    return "";
-  });
-  return { text: files.length ? stripped.trim() : text, files };
+  }
+  return { text: files.length ? (stripped + text.slice(cursor)).trim() : text, files };
 }
 
 /** A UTF-16 code unit needs at most three UTF-8 bytes. Check the length
