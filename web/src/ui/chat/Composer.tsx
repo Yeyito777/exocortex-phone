@@ -138,6 +138,15 @@ export function Composer({ draftId, convId }: { draftId: string; convId: string 
   useEffect(() => { if (!pickerOpen) setShowMacros(false); }, [pickerOpen]);
   useEffect(() => { if (env) editor.current?.repaint(); }, [env]);
 
+  // Replacing the focused editor on navigation can skip blur. An IME
+  // selection also stays active through pauses in typing, until commit.
+  useLayoutEffect(() => () => { app.ui.composerFocused.value = false; }, [app]);
+  useLayoutEffect(() => {
+    if (!edit.composing) return;
+    app.ui.composerComposing.value = true;
+    return () => { app.ui.composerComposing.value = false; };
+  }, [app, edit.composing]);
+
   // Picking a message to reply to puts him in the composer.
   const replyId = convId ? app.chatReplies.value.get(convId)?.id ?? null : null;
   const lastReply = useRef(replyId);

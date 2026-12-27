@@ -46,6 +46,7 @@ export class UiStore {
   /** Touches currently down anywhere (used to defer reloads / layout jumps). */
   readonly touching = signal(false);
   readonly composerFocused = signal(false);
+  readonly composerComposing = signal(false);
   readonly keyboard = signal({ visible: false, height: 0, duration: 0.25, curve: "ease" });
   /** Overlay sheets (OverlayHost) and the image viewer report themselves separately. */
   readonly sheetsOpen = signal(false);

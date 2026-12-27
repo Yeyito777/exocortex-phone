@@ -50,14 +50,30 @@ try {
   const editor = page.locator(".composer-grow textarea");
   const held = () => page.evaluate(() => ((window as any).__exoApp as App).heldSends.peek().map(h => [h.convId, h.text, h.replyTo?.id ?? null]));
   const session = await page.context().newCDPSession(page);
+  // A long pause in the keyboard's candidate list is still active typing.
+  // Drive the same staged-update check used by the native event handler.
+  const immediateApply = () => page.evaluate(async () => {
+    const app = (window as any).__exoApp as App;
+    const bridge = app.bridge as FakeBridge;
+    const count = () => bridge.calls.filter(c => c.method === "updates.apply").length;
+    const before = count();
+    app.lastTypedAt = Date.now() - 5000;
+    app.updates.staged.value = { version: "test", applyImmediately: true };
+    await app.updates.apply(true);
+    app.updates.staged.value = null;
+    return count() > before;
+  });
   await editor.focus();
   await session.send("Input.imeSetComposition", { text: "に", selectionStart: 1, selectionEnd: 1 });
   await page.locator(".composer .send").waitFor();
   assert.equal(await page.locator(".composer .send").isDisabled(), true, "tap must wait for the IME commit");
   await page.keyboard.press("Control+Enter");
   assert.deepEqual(await held(), [], "the shortcut must not submit unfinished marked text");
+  assert.equal(await immediateApply(), false, "a reload would lose the keyboard's uncommitted selection");
   await page.keyboard.insertText("日");
   assert.equal(await editor.inputValue(), "日");
+  await page.locator(".composer .send:enabled").waitFor();
+  assert.equal(await immediateApply(), true, "after commit the saved text can be reloaded");
   await page.keyboard.press("Control+Enter");
   assert.deepEqual(await held(), [["c1", "日", null]]);
   assert.equal(await editor.inputValue(), "");
@@ -313,11 +329,13 @@ try {
 
   // The first frame of a newly mounted editor is already editable. Paste
   // there, before passive effects, while the saved draft is still intact.
+  await editor.focus();
   const firstFrame = await page.evaluate(async () => {
     const app = (window as any).__exoApp as App;
     app.openConversation("c2");
     await new Promise<void>(resolve => requestAnimationFrame(() => resolve()));
     const el = document.querySelector<HTMLTextAreaElement>(".composer-grow textarea")!;
+    if (app.ui.composerFocused.peek() !== (el === document.activeElement)) throw Error("The previous editor still owns focus");
     el.focus();
     const onOpen = el.value;
     el.setSelectionRange(el.value.length, el.value.length);

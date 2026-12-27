@@ -621,6 +621,7 @@ export class App {
 
   /** Work that only exists in this page, even for a manual reload. */
   private reloadBlocker(): string | null {
+    if (this.ui.composerComposing.peek()) return "Waiting for keyboard input to finish.";
     if (this.heldSends.peek().length || this.flushing || this.composer.submitting.peek().size) return "Waiting for pending messages to finish sending.";
     if (this.voice.busy || this.voice.jobs.peek().size) return "Waiting for voice recording or transcription to finish.";
     if (this.turns.rewinding.peek()) return "Waiting for conversation rewind to finish.";
