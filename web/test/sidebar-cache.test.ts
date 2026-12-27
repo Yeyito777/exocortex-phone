@@ -62,3 +62,11 @@ test("stored form round-trips, compressed", async () => {
   expect(back.rows).toEqual(rows);
   expect(await unpackRows(text)).toBe(text);
 });
+
+test("an offline fallback with a damaged stored row or folder keeps the first paint", async () => {
+  for (const [row, folders] of [['{"id":"a",broken}', '[]'], ['{"id":"a"}', '['], ['{"id":"a"}', '{}']] as const) {
+    const cache = new SidebarCache();
+    await cache.restore(Promise.resolve(encodeRows("host|k", new Map([["a", row]]), folders)));
+    expect(cache.parsed()).toBeNull();
+  }
+});

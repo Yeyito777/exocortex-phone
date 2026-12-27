@@ -205,7 +205,14 @@ export class SidebarCache {
   /** The held list parsed (a cached sidebar for when no live list is in yet). */
   parsed(): { conversations: unknown[]; folders: unknown[] } | null {
     if (this.foldersJson === null || !this.rows.size) return null;
-    return { conversations: JSON.parse(`[${[...this.rows.values()].join(",")}]`), folders: JSON.parse(this.foldersJson) };
+    // decodeRows reads only the id prefix. An unreadable offline copy
+    // should leave the smaller first-paint cache on screen.
+    try {
+      const folders = JSON.parse(this.foldersJson);
+      if (!Array.isArray(folders) || folders.some(f => typeof f?.id !== "string")) return null;
+      const conversations = JSON.parse(`[${[...this.rows.values()].join(",")}]`);
+      return { conversations, folders };
+    } catch { return null; }
   }
 
   private precomputed: { revision: number; snapshot: Snapshot; digest: Promise<SidebarDigest> } | null = null;
