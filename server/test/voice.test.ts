@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
-import { readdir, rm, stat } from "node:fs/promises";
+import { mkdir, readdir, readFile, rm, stat, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { startServer } from "../src/app.ts";
 import { Store } from "../src/store.ts";
@@ -27,7 +27,7 @@ class FakeDaemon implements VoiceDaemon {
   queueErrors: Error[] = [];
   transcribed = 0;
   queued: { queueId: string; convId: string; text: string; automated?: boolean }[] = [];
-  async transcribe(): Promise<string> {
+  async transcribe(_audio: Uint8Array, _signal?: AbortSignal): Promise<string> {
     this.transcribed++;
     const next = this.transcripts.shift() ?? "hello there";
     if (next instanceof Error) throw next;
@@ -82,6 +82,118 @@ describe("wavDataBytes", () => {
 });
 
 describe("delivery", () => {
+  for (const stage of ["transcribe", "queue refusal", "queue success", "notice"] as const) {
+    test(`discard wins over an in-flight ${stage} and its late completion`, async () => {
+      const started = Promise.withResolvers<void>();
+      const resumed = Promise.withResolvers<void>();
+      daemon.transcribe = async () => {
+        if (stage === "notice") throw Error("offline");
+        if (stage === "transcribe") {
+          started.resolve();
+          await resumed.promise;
+        }
+        return "synthetic words";
+      };
+      daemon.queue = async message => {
+        if (stage !== "transcribe") {
+          started.resolve();
+          await resumed.promise;
+        }
+        if (stage === "queue refusal") throw Error("rejected");
+        daemon.queued.push(message);
+      };
+      await boot(undefined, stage === "notice" ? 0 : 60_000);
+      await inbox.receive("held", wav(9000), META);
+      await started.promise;
+      try {
+        await inbox.discard("held");
+      } finally {
+        resumed.resolve();
+      }
+      await inbox.idle();
+      if (stage === "transcribe") expect(daemon.queued).toEqual([]);
+      expect(inbox.status("held")).toBeNull();
+      expect(await readdir(join(dir, "voice"))).toEqual(["held.discarded"]);
+      inbox.stop();
+      await boot();
+      expect(inbox.status("held")).toBeNull();
+      expect(await inbox.receive("held", wav(9000), META)).toBeNull();
+    });
+  }
+
+  test("discard aborts the active daemon request and lets other recordings proceed", async () => {
+    const started = Promise.withResolvers<AbortSignal | undefined>();
+    const failed = Promise.withResolvers<string>();
+    let first = true;
+    daemon.transcribe = async (_audio, signal) => {
+      if (!first) return "second";
+      first = false;
+      started.resolve(signal);
+      signal?.addEventListener("abort", () => failed.reject(Error("discarded")), { once: true });
+      return failed.promise;
+    };
+    await boot();
+    await inbox.receive("cancel", wav(9000), META);
+    const signal = await started.promise;
+    try {
+      await inbox.receive("continue", wav(9000), META);
+      await inbox.discard("cancel");
+      expect(signal?.aborted).toBe(true);
+    } finally {
+      failed.resolve("late answer");
+    }
+    await inbox.idle();
+    expect(daemon.queued.map(m => m.queueId)).toEqual(["action-voice-continue"]);
+    expect(inbox.status("cancel")).toBeNull();
+  });
+
+  test("discard while the worker is busy with the previous clip cannot resurrect the next clip", async () => {
+    await boot();
+    inbox.stop();
+    await inbox.receive("first", wav(9000), META);
+    await inbox.receive("second", wav(9000), { ...META, createdAt: 2_000 });
+    const started = Promise.withResolvers<void>();
+    const resumed = Promise.withResolvers<string>();
+    daemon.transcribe = async () => {
+      started.resolve();
+      return resumed.promise;
+    };
+    await boot(undefined, 60_000);
+    await started.promise;
+    try {
+      await inbox.discard("second");
+    } finally {
+      resumed.resolve("first");
+    }
+    await inbox.idle();
+    expect(inbox.status("second")).toBeNull();
+    expect(daemon.queued.map(m => m.queueId)).toEqual(["action-voice-first"]);
+  });
+
+  test("simultaneous PUTs for a recording share the first durable upload", async () => {
+    await boot();
+    inbox.stop();
+    const uploads = await Promise.allSettled(Array.from({ length: 4 }, (_, i) => inbox.receive("once", wav(9_000 + i), META)));
+    expect(uploads.map(r => r.status)).toEqual(Array(4).fill("fulfilled"));
+    expect((await stat(join(dir, "voice", "once.wav"))).size).toBe(wav(9_000).length);
+    await boot();
+    await settled("once", "delivered");
+    expect(daemon.transcribed).toBe(1);
+    expect(daemon.queued).toHaveLength(1);
+  });
+
+  test("an undurable upload is never advertised as pending or acknowledged to a retry", async () => {
+    await boot();
+    const blocked = join(dir, "voice", "bad.json.tmp");
+    await mkdir(blocked);
+    await expect(inbox.receive("bad", wav(9000), META)).rejects.toThrow();
+    expect(inbox.status("bad")).toBeNull();
+    await rm(blocked, { recursive: true });
+    await inbox.receive("bad", wav(9000), META);
+    await settled("bad", "delivered");
+    expect(daemon.transcribed).toBe(1);
+  });
+
   test("transcribes, queues an owner message with the marker, then drops the audio", async () => {
     await boot();
     expect(await inbox.receive("a1", wav(9000), META)).toEqual({ state: "pending" });
@@ -197,9 +309,45 @@ describe("delivery", () => {
     daemon.transcripts = ["  "];
     await inbox.receive("a1", wav(9000), META);
     await settled("a1", "no_speech");
+    // A failed disk write can leave partial audio or a transcript in a temp file.
+    await writeFile(join(dir, "voice", "a1.wav.tmp"), wav(9000));
+    await writeFile(join(dir, "voice", "a1.json.tmp"), "partial transcript");
     await inbox.discard("a1");
     expect(inbox.status("a1")).toBeNull();
+    expect(await readdir(join(dir, "voice"))).toEqual(["a1.discarded"]);
+    expect(await readFile(join(dir, "voice", "a1.discarded"), "utf8")).toBe("1000");
+  });
+
+  test("a restart after marking but before removing the recording still cancels delivery", async () => {
+    await boot();
+    inbox.stop();
+    await inbox.receive("deleted", wav(9000), META);
+    await writeFile(join(dir, "voice", "deleted.discarded"), "1000");
+    await boot();
+    await inbox.idle();
+    expect(inbox.status("deleted")).toBeNull();
+    expect(await inbox.receive("deleted", wav(9000), { ...META, retry: true })).toBeNull();
+    expect(daemon.transcribed).toBe(0);
+    expect(await readdir(join(dir, "voice"))).toEqual(["deleted.discarded"]);
+    inbox.stop();
+    await boot(() => 31 * 24 * 60 * 60_000);
     expect(await readdir(join(dir, "voice"))).toEqual([]);
+    await inbox.receive("deleted", wav(9000), META);
+    await settled("deleted", "delivered");
+  });
+
+  test("discard wins over a simultaneous upload and is still honored after restart", async () => {
+    await boot();
+    const put = inbox.receive("deleted", wav(9000), META);
+    await Promise.all([put, inbox.discard("deleted"), inbox.discard("deleted")]);
+    await inbox.idle();
+    inbox.stop();
+    await boot();
+    expect(await inbox.receive("deleted", wav(9000), META)).toBeNull();
+    expect(inbox.status("deleted")).toBeNull();
+    expect(daemon.transcribed).toBe(0);
+    expect(daemon.queued).toEqual([]);
+    expect(await readdir(join(dir, "voice"))).toEqual(["deleted.discarded"]);
   });
 });
 
@@ -261,6 +409,18 @@ describe("routes", () => {
     expect((await rawRequest(port, "GET /v1/voice/none HTTP/1.1\r\nHost: x\r\n\r\n")).status).toBe(404);
     expect((await rawRequest(port, "GET /v1/voice/NOT..OK HTTP/1.1\r\nHost: x\r\n\r\n")).status).toBe(400);
     expect((await put(port, "/v1/voice/abc-2", new Uint8Array(0))).status).toBe(400);
+  });
+
+  test("DELETE arriving before the PUT body prevents a late upload or retry", async () => {
+    const port = await serve();
+    const url = "/v1/voice/late";
+    expect((await rawRequest(port, `DELETE ${url} HTTP/1.1\r\nHost: x\r\n\r\n`)).status).toBe(200);
+    expect((await put(port, url, wav(9000))).status).toBe(410);
+    expect((await put(port, url + "?retry=1", wav(9000))).status).toBe(410);
+    expect((await rawRequest(port, `GET ${url} HTTP/1.1\r\nHost: x\r\n\r\n`)).status).toBe(404);
+    await inbox.idle();
+    expect(daemon.queued).toEqual([]);
+    expect(daemon.transcribed).toBe(0);
   });
 
   test("a five-minute recording fits; the voice limit applies only to this route", async () => {
@@ -326,6 +486,21 @@ describe("daemon wire", () => {
     });
     return { seen, endpoint: { host: "127.0.0.1", port: server.port }, stop: () => server.stop(true) };
   }
+
+  test("queue aborted before connect never writes, and later clips still go out", async () => {
+    const d = await fakeDaemonServer((cmd, write) => write({ type: "ack", reqId: cmd.reqId }));
+    try {
+      const client = tcpVoiceDaemon(d.endpoint);
+      const controller = new AbortController();
+      const first = client.queue({ queueId: "cancelled", convId: "conv", text: "discarded" }, controller.signal);
+      controller.abort(Error("discarded"));
+      await expect(first).rejects.toThrow("discarded");
+      await client.queue({ queueId: "ok", convId: "conv", text: "retained" });
+      expect(d.seen.map(m => m.queueId)).toEqual(["ok"]);
+    } finally {
+      d.stop();
+    }
+  });
 
   test("transcribe ignores broadcasts and the ack; queue is the owner's unless automated", async () => {
     const d = await fakeDaemonServer((cmd, write) => {

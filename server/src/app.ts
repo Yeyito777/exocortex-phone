@@ -74,11 +74,12 @@ async function voiceRoute(req: Request, voice: VoiceInbox | undefined): Promise<
     }
     case "PUT": {
       if (req.body.length === 0) return jsonResponse(400, { error: "empty_body" });
-      return jsonResponse(200, await voice.receive(id, req.body, {
+      const status = await voice.receive(id, req.body, {
         createdAt: intParam(req.query, "createdAt", Date.now(), 0, Number.MAX_SAFE_INTEGER),
         durationMs: intParam(req.query, "durationMs", 0, 0, Number.MAX_SAFE_INTEGER),
         retry: req.query.get("retry") === "1",
-      }));
+      });
+      return status ? jsonResponse(200, status) : jsonResponse(410, { error: "discarded" });
     }
     case "DELETE":
       await voice.discard(id);

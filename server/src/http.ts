@@ -48,6 +48,7 @@ const REASONS: Record<number, string> = {
   404: "Not Found",
   405: "Method Not Allowed",
   408: "Request Timeout",
+  410: "Gone",
   411: "Length Required",
   413: "Content Too Large",
   431: "Request Header Fields Too Large",

@@ -37,12 +37,18 @@ phone keeps its recording.
 
 ## Never losing a recording
 
-- The phone deletes its copy only when whale answers `delivered`, which means a
-  non-empty transcript went out (PAR-248).
+- The phone deletes its copy automatically only when whale answers `delivered`,
+  which means a non-empty transcript went out (PAR-248).
 - `PUT` is idempotent by recording id; a retry of something whale holds changes
   nothing. `retry=1` puts a recording that ended without a transcript through again.
 - `no_speech`, `too_short` and `failed` stop and wait for the owner: a notification,
   then Retry or Discard in Settings → Local storage (`actionVoice.*`).
+- Discard removes the local copy. When SSH is connected the phone also requests
+  deletion from whale. If whale receives that request it cancels further work and
+  removes the audio and transcript. Like delivered receipts, discarded ids and
+  their dates are pruned on startup after 30 days. A late `PUT` for one of these
+  ids returns 410, even with `retry=1`. This cannot withdraw a message already
+  handed to the daemon.
 - Whale retries transcription and queue errors with a backoff (5 s up to 1 h) for
   seven days, and after five tries tells the target conversation once, tagged
   automated. It keeps the transcript between a good transcription and a confirmed
