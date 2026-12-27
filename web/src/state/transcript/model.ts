@@ -86,6 +86,8 @@ export interface HistoryWindow {
   startIndex: number;
   startBlockIndex: number;
   startUserIndex: number;
+  /** Some legacy partial snapshots have no absolute user offset. */
+  unknownUserOffset?: boolean;
   total: number;
   hasOlder: boolean;
 }

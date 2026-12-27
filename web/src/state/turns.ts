@@ -15,7 +15,7 @@ import { uuid } from "../util/id";
 import type { App } from "./app";
 import { fromImageAttachments, splitEnvelopes, type ComposerAttachment } from "./attachments";
 import { sameAssistantWork } from "./transcript/elided";
-import type { Msg, UserMsg } from "./transcript/model";
+import type { Msg, TranscriptState, UserMsg } from "./transcript/model";
 import { queuePreconditions, sameQueuedContent } from "./queue-ops";
 import { storageId } from "./drafts";
 
@@ -84,7 +84,28 @@ function lastReviewedUser(reviewed: readonly Msg[], target: UserMsg, index: numb
     index++;
     last = row;
   }
+  return reviewedUser(last, index);
+}
+
+function reviewedUser(last: UserMsg, index: number) {
   return { index, startedAt: last.metadata?.startedAt, messageId: last.metadata?.messageId, fingerprint: last.unwindFingerprint };
+}
+
+/** Don't guess a prompt from the sidebar or a folded page ending in an
+ * unindexed live echo. Missing rows (e.g. deduplicated older prompts)
+ * also make a user count based on the displayed entries ambiguous. */
+function latestPrompt(s: TranscriptState) {
+  if (!s.loaded || s.needsReload || s.window.unknownUserOffset) return;
+  let entry = s.window.startIndex, index = s.window.startUserIndex;
+  let last: UserMsg | undefined;
+  for (const row of s.messages) {
+    if (row.idx !== undefined && row.idx !== entry++) return;
+    if (row.kind !== "user") continue;
+    if (row.idx === undefined || row.optimistic) return;
+    last = row;
+    index++;
+  }
+  if (last && entry === s.window.total) return reviewedUser(last, index - 1);
 }
 
 export class TurnOps {
@@ -372,17 +393,19 @@ export class TurnOps {
   /** A command can sit behind a large channel write while another client
    * changes or replaces its target. Deferred /queue commands intentionally
    * operate on whatever history exists when they eventually run. */
-  private checkBeforeWrite(convId: string) {
+  private reviewTurn(convId: string) {
     const store = this.app.transcripts.get(convId);
     const { turnRevision, current: { pending } } = store;
     const count = this.app.sidebar.conversations.peek().get(convId)?.messageCount;
-    return () => {
+    const expectedLastUser = latestPrompt(store.current);
+    const beforeWrite = () => {
       const summary = this.app.sidebar.conversations.peek().get(convId);
       if (store !== this.app.transcripts.peek(convId) || store.turnRevision !== turnRevision
         || store.current.pending !== pending || summary?.streaming || summary?.messageCount !== count) {
         throw new Error("The conversation changed. Review it and try again.");
       }
     };
+    return { expectedLastUser, beforeWrite };
   }
 
   /** `/replay` (PAR-270): accepted by a `streaming_started` with our startedAt. */
@@ -403,10 +426,10 @@ export class TurnOps {
     const model = this.app.sidebar.conversations.value.get(convId)?.model;
     store.dispatch({ type: "local_turn_start", startedAt, ...(model ? { model } : {}), compaction });
     const metadata = store.current.pending!.metadata;
-    const beforeWrite = this.checkBeforeWrite(convId);
+    const { expectedLastUser, beforeWrite } = this.reviewTurn(convId);
     this.app.haptic("light");
     try {
-      await this.app.client.request({ type, convId, startedAt }, {
+      await this.app.client.request({ type, convId, startedAt, expectedLastUser }, {
         beforeWrite,
         accept: (e) => e.type === "ack",
         resolveOn: (e) => e.type === "streaming_started" && e.convId === convId && e.startedAt === startedAt,
@@ -420,8 +443,9 @@ export class TurnOps {
   /** `/trim <mode> <count>` (PAR-272). */
   async trim(convIdIn: string | null, mode: TrimMode, count: number): Promise<void> {
     const convId = this.guard(convIdIn, "trim");
-    await this.app.client.request({ type: "trim_conversation", convId, mode, count }, {
-      beforeWrite: this.checkBeforeWrite(convId), accept: (e) => e.type === "ack",
+    const { expectedLastUser, beforeWrite } = this.reviewTurn(convId);
+    await this.app.client.request({ type: "trim_conversation", convId, mode, count, expectedLastUser }, {
+      beforeWrite, accept: (e) => e.type === "ack",
     });
     this.app.haptic("light");
   }

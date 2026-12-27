@@ -704,6 +704,7 @@ function windowFrom(ev: { historyStartIndex?: number; historyStartBlockIndex?: n
     startIndex: ev.historyStartIndex ?? 0,
     startBlockIndex: ev.historyStartBlockIndex ?? 0,
     startUserIndex: ev.historyStartUserIndex ?? 0,
+    ...(ev.historyStartUserIndex === undefined && (ev.historyStartIndex || ev.hasOlderHistory) ? { unknownUserOffset: true } : {}),
     total: ev.historyTotalEntries ?? (ev.historyStartIndex ?? 0) + nonInstr,
     hasOlder: ev.hasOlderHistory ?? false,
   };

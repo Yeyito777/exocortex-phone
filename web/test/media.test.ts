@@ -1605,9 +1605,56 @@ describe("turns", () => {
     expect(app.drafts.get("c1")).toBe("keep me");
   });
 
-  for (const [text, type] of [
+  const immediateCommands = [
     ["/replay", "replay_conversation"], ["/compact", "compact_conversation"], ["/trim messages 1", "trim_conversation"],
-  ] as const) {
+  ] as const;
+
+  for (const [text, type] of immediateCommands) {
+    test(`${text} names the latest reviewed prompt and preserves the draft on refusal`, async () => {
+      const entries: DisplayEntry[] = [
+        { type: "system_instructions", text: "instructions" }, USER("first", 10), AI("a", 11),
+        USER("latest", 20, { metadata: { startedAt: 20, endedAt: 20, model: "m", tokens: 0, messageId: "last" } }), AI("b", 21),
+      ];
+      const { app, daemon } = await ready({ entries, extra: {
+        historyStartIndex: 14, historyStartUserIndex: 6, historyTotalEntries: 18, hasOlderHistory: true,
+      } });
+      daemon.on(type, (cmd, d) => d.reply(cmd, { type: "error", message: "A newer message arrived." }));
+      app.drafts.set("c1", text);
+      expect(await app.submit(text)).toBe(false);
+      const sent = daemon.received.filter(c => c.type === type);
+      expect(sent).toHaveLength(1);
+      expect(sent[0]).toMatchObject({ expectedLastUser: { index: 7, startedAt: 20, messageId: "last", fingerprint: "fp-20" } });
+      expect(app.drafts.get("c1")).toBe(text);
+      expect(app.transcripts.get("c1").current.pending).toBeNull();
+      expect(app.transcripts.get("c1").current.compactionStartedAt).toBeNull();
+    });
+  }
+
+  for (const mode of ["legacy", "hidden", "live", "unknown offset", "deduplicated", "older page"] as const) {
+    test(`immediate commands only name a known absolute last prompt (${mode})`, async () => {
+      const entries: DisplayEntry[] = [AI("answer", 11)];
+      if (mode !== "hidden" && mode !== "older page") entries.unshift({ type: "user", text: "prompt" });
+      if (mode === "deduplicated") entries.unshift(USER("other", 3), USER("same clock", 3));
+      const partial = mode === "unknown offset" || mode === "hidden" || mode === "older page";
+      const { app, daemon } = await ready({ entries, extra: partial ? {
+        historyStartIndex: 5, historyTotalEntries: 5 + entries.length, hasOlderHistory: true,
+        ...(mode !== "unknown offset" ? { historyStartUserIndex: 3 } : {}),
+      } : {} });
+      if (mode === "live") app.handleEvent({ type: "user_message", convId: "c1", text: "live", startedAt: 12, messageId: "live-id" });
+      if (mode === "older page") {
+        app.transcripts.get("c1").dispatch({ type: "conversation_history_loaded", convId: "c1", entries: [USER("latest", 10)],
+          historyStartIndex: 4, historyStartUserIndex: 2, historyEndIndex: 5, historyTotalEntries: 6, hasOlderHistory: true });
+      }
+      daemon.on("trim_conversation", (cmd, d) => d.reply(cmd, { type: "ack" }));
+      expect(await app.submit("/trim thinking 1")).toBe(true);
+      const sent = daemon.received.find(c => c.type === "trim_conversation");
+      if (mode === "legacy") expect(sent).toMatchObject({ expectedLastUser: { index: 0 } });
+      else if (mode === "older page") expect(sent).toMatchObject({ expectedLastUser: { index: 2, startedAt: 10, fingerprint: "fp-10" } });
+      else expect(sent).not.toHaveProperty("expectedLastUser");
+    });
+  }
+
+  for (const [text, type] of immediateCommands) {
     for (const changed of [true, false]) {
       test(`${text} behind an upload when a peer ${changed ? "replaced the history" : "renamed the chat"}`, async () => {
         const { app, bridge, daemon } = await ready({ entries: [USER("first", 10), AI("a", 11)],
