@@ -695,7 +695,8 @@ export class App {
       this.reconcileMessages(e);
     }
     this.turns.observeStops(e);
-    if (this.turns.suppresses(e)) return;
+    const rewind = this.turns.observeRewind(e);
+    if (rewind === "suppress") return;
     const convId = (e as { convId?: string }).convId;
     // Completion notifications need the previous state even when the same
     // chat has already started or finished streaming in this delivery.
@@ -714,7 +715,13 @@ export class App {
         if (!store) return;
         // An A → B → A switch can have two opens in flight. An older page
         // cannot finish the latest spinner or replace its render-only preview.
-        if (e.reqId && store.loadReqId && (e.reqId !== store.loadReqId || !store.loading.peek())) return;
+        if (rewind === "legacy-load") {
+          // Older daemons answer a rewind with a replacement opening page.
+          store.loadReqId = e.reqId!;
+          store.historyReqId = null;
+          store.loadingOlder.value = false;
+          store.olderError.value = null;
+        } else if (e.reqId && store.loadReqId && (e.reqId !== store.loadReqId || !store.loading.peek())) return;
         this.ops.btw.apply(e);
         dlog("[app] conversation_loaded", e.reqId, "latest", store.loadReqId, "entries", e.entries.length);
         store.dispatch(e);

@@ -1645,6 +1645,31 @@ describe("turns", () => {
     expect(bridge.calls.some(c => c.method === "updates.apply")).toBe(true);
   });
 
+  for (const receipt of ["targeted", "legacy", "refused"] as const) {
+    test(`a peer prompt after a ${receipt} rewind reply in the same native batch stays visible`, async () => {
+      const { app, daemon } = await ready({ entries: [USER("cut", 10), AI("answer", 11)] });
+      const store = app.transcripts.peek("c1")!;
+      const target = store.current.messages[0] as UserMsg;
+      daemon.on("unwind_conversation", (cmd, d) => {
+        if (cmd.type !== "unwind_conversation") return;
+        const answer: Event = receipt === "legacy" ? loaded("c1", [], { reqId: cmd.reqId })
+          : receipt === "refused" ? { type: "error", reqId: cmd.reqId, convId: "c1", message: "stale" }
+          : { type: "conversation_unwound", reqId: cmd.reqId, status: "applied", operationId: cmd.operationId!,
+              convId: "c1", userMessageIndex: 0, historyTotalEntries: 0, contextTokens: 0, summary: summary("c1") };
+        d.push(answer,
+          { type: "user_message", convId: "c1", text: "peer", startedAt: 50 },
+          { type: "streaming_started", convId: "c1", provider: "anthropic", model: "m", startedAt: 50, streamTurnId: "next" });
+      });
+      const attempt = app.turns.rewind("c1", target, "edit");
+      if (receipt === "refused") await expect(attempt).rejects.toThrow("stale");
+      else await attempt;
+      expect(store.current.messages.filter(m => m.kind === "user").map(m => m.text)).toEqual(
+        receipt === "refused" ? ["cut", "peer"] : ["peer"]);
+      expect(store.current.pending?.metadata.streamTurnId).toBe("next");
+      expect(app.drafts.get("c1")).toBe("edit");
+    });
+  }
+
   test("a refused rewind reloads a turn hidden while the request was in flight", async () => {
     const entries = [USER("one", 10), AI("a", 11)];
     const { app, daemon } = await ready({ entries });

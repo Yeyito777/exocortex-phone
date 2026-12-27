@@ -45,6 +45,7 @@ export interface PendingRewind {
   operationId: string;
   sent: boolean;
   suppressed: boolean;
+  answered?: boolean;
 }
 
 interface ToolTarget {
@@ -327,7 +328,7 @@ export class TurnOps {
         ...(msg.metadata?.startedAt !== undefined ? { expectedStartedAt: msg.metadata.startedAt } : {}),
       }, {
         timeoutMs: UNWIND_TIMEOUT_MS,
-        accept: (e) => e.type === "conversation_unwound" || e.type === "conversation_loaded",
+        accept: (e) => (e.type === "conversation_unwound" || e.type === "conversation_loaded") && e.convId === convId,
         beforeWrite: () => {
           // A peer can start a turn during the save or behind a slow upload.
           // An unwind would stop it. Keep receiving events until this point.
@@ -360,14 +361,22 @@ export class TurnOps {
     }
   }
 
-  /** Only the suffix of an unwind handed off to native can be superseded. */
-  suppresses(e: Event): boolean {
+  /** State sees a whole native batch before the request promise settles.
+   * Events after our receipt already belong to the post-rewind history. */
+  observeRewind(e: Event): "suppress" | "legacy-load" | undefined {
     const p = this.rewinding.peek();
-    if (!p?.sent || !SUPERSEDED_BY_UNWIND.has(e.type)) return false;
+    if (!p?.sent || p.answered) return;
     const { convId, reqId } = e as { convId?: string; reqId?: string };
-    if (convId !== p.convId || reqId === p.reqId) return false;
+    if (reqId === p.reqId) {
+      if (e.type === "error" || (convId === p.convId && (e.type === "conversation_unwound" || e.type === "conversation_loaded"))) {
+        p.answered = true;
+        if (e.type === "conversation_loaded") return "legacy-load";
+      }
+      return;
+    }
+    if (convId !== p.convId || !SUPERSEDED_BY_UNWIND.has(e.type)) return;
     p.suppressed = true;
-    return true;
+    return "suppress";
   }
 
   isRewinding(convId: string | null): boolean {
