@@ -21,7 +21,7 @@ import type {
 } from "../daemon/types";
 import { AttachmentStore, ATTACH_ERRORS, MAX_ATTACHMENTS, MAX_MESSAGE_BYTES, fromImageAttachments, resolveText, submissionBytes, toImageAttachments, type ComposerAttachment } from "./attachments";
 import { DaemonInfoStore, type DaemonInfoSnapshot } from "./daemon-info";
-import { DraftStore, newDraftId, type DraftLoadState, type RestoredPrompt } from "./drafts";
+import { DraftStore, newDraftId, storageId, type DraftLoadState, type RestoredPrompt } from "./drafts";
 import { ImageStore } from "./images";
 import { FAILED_IMAGES_PREFIX, FAILED_SENDS_KEY, keySegment, Persist } from "./persist";
 import { ScratchpadStore } from "./scratchpad";
@@ -115,6 +115,8 @@ interface ProtectedChat extends ChatSubmission {
   epoch?: string;
   /** A ready send paints immediately, then checks this connection after saving. */
   readyOn?: number;
+  /** Already protected ahead of a settings request. */
+  prepared?: HeldSend;
 }
 
 interface FollowUp {
@@ -223,9 +225,10 @@ export class App {
   private readonly waitingSends = signal<readonly HeldSend[]>([]);
   /** A connection or sign-in can return while the first copy is being saved. */
   private readonly savingHolds = new Set<HeldSend>();
+  private readonly preparingChats = signal<readonly (HeldSend & { done: Promise<void> })[]>([]);
   readonly heldSends = computed(() => {
     const scope = this.chatRecovery.scope();
-    return this.waitingSends.value.filter(send => send.scope === scope);
+    return [...this.waitingSends.value, ...this.preparingChats.value].filter(send => send.scope === scope);
   });
   /** Sends from an optimistic new chat wait for its creation receipt. */
   private readonly creating = new Map<string, FollowUp[]>();
@@ -1172,12 +1175,69 @@ export class App {
       });
       if (!confirmed) return false; // newConversation recovered it with the draft
     }
+    const delivery = { ...d, origin, body, reply, ...(images.length ? { images } : {}) };
+    if (fromChat && d.convId && this.client.status.peek() === "ready") {
+      const scope = this.chatRecovery.scope();
+      if (scope && (prepare || this.preparingChats.peek().some(h => h.scope === scope && h.convId === d.convId))) {
+        return this.prepareChat(delivery, d.convId, scope, prepare);
+      }
+    }
     if (prepare && !await prepare()) {
       this.restoreDraft(draftId, origin.restoreText ?? d.body, restoreAttachments);
       if (reply && d.convId && !d.idle) this.returnReply(d.convId, reply, origin.replyVersion);
       return false;
     }
-    return this.deliverNow({ ...d, origin, body, reply, ...(images.length ? { images } : {}) });
+    return this.deliverNow(delivery);
+  }
+
+  /** Settings can take a round trip before a Chat submission knows whether
+   * to start or join a turn. Protect both possible receipts in one save.
+   * Later taps in this chat wait for the settings in their original order. */
+  private async prepareChat(d: Delivery, convId: string, scope: string, prepare?: () => Promise<boolean>): Promise<boolean> {
+    const { origin, body: text, images, reply: replyTo } = d;
+    const draft = origin.draftId ?? convId;
+    const prior = this.preparingChats.peek().findLast(h => h.scope === scope && h.convId === convId);
+    let finish!: () => void;
+    const done = new Promise<void>(resolve => { finish = resolve; });
+    const id = uuid().toLowerCase();
+    const at = Date.now();
+    const chat: HeldSend = { id, at, scope, convId, text, images, replyTo, origin,
+      order: this.chatRecovery.nextOrder(), waitingFor: "link" };
+    const attempt = { startedAt: at, id: this.client.directSendIds ? uuid().toLowerCase() : undefined, queueIfBusy: uuid().toLowerCase() };
+    const readyOn = this.client.connections.peek();
+    const epoch = this.client.deliveryEpoch;
+    const current = () => this.client.connections.peek() === readyOn && this.client.status.peek() === "ready" && this.chatRecovery.scope() === scope;
+    this.chatRecovery.reserve(id, draft);
+    this.preparingChats.value = [...this.preparingChats.peek(), { ...chat, done }];
+    try {
+      const saved = await this.chatRecovery.protect(chat, attempt);
+      if (saved) this.chatRecovery.release(id);
+      if (prior) await prior.done;
+      if (!saved) return this.chatNotSaved(chat);
+      const prepared = current() && (!prepare || await prepare());
+      if (!prepared || !current()) {
+        if (this.chatRecovery.scope() !== scope || this.draftOccupied(draft, convId)
+          || !this.drafts.isLoaded || this.attachments.loadState.peek() !== "ok") {
+          this.chatRecovery.keep(id, "unsent");
+          return false;
+        }
+        this.restoreDraft(draft, origin.restoreText ?? text, origin.restoreAttachments);
+        if (replyTo) this.returnReply(convId, replyTo, origin.replyVersion);
+        const keys = [`drafts/${storageId(draft)}`, this.attachments.storageKey(draft)];
+        void this.persist.flushDrafts(keys).then(saved => { if (saved) this.chatRecovery.retire(id); });
+        return false;
+      }
+      this.clearFailedSends(convId);
+      if (!this.signedOutProvider(convId) && this.waitingSends.peek().some(h => h.scope === scope && h.convId === convId)) {
+        return this.enqueueHeld(chat);
+      }
+      const protectedChat: ProtectedChat = { ...chat, readyOn, epoch, prepared: chat,
+        attempt: this.isStreaming(convId) ? { id: attempt.queueIfBusy } : attempt };
+      return this.deliverNow({ ...d, origin: { ...origin, protectedChat } });
+    } finally {
+      this.preparingChats.value = this.preparingChats.peek().filter(h => h.id !== id);
+      finish();
+    }
   }
 
   private deliverNow({ convId, body, timing, images, origin, idle, reply }: Delivery): Promise<boolean> {
@@ -1575,8 +1635,10 @@ export class App {
   /** Wait for storage outside the channel writer so other chats and pings
    * can still proceed. Never convert a refused ready send into a live retry. */
   private async saveReadyChat(send: ProtectedChat): Promise<boolean> {
-    if (!await this.chatRecovery.protect(send, send.attempt)) return this.chatNotSaved(send);
-    this.chatRecovery.release(send.id);
+    if (!send.prepared) {
+      if (!await this.chatRecovery.protect(send, send.attempt)) return this.chatNotSaved(send);
+      this.chatRecovery.release(send.id);
+    }
     this.requireChatConnection(send);
     return true;
   }
@@ -1588,12 +1650,17 @@ export class App {
     if (this.signedOutProvider(send.convId)) throw Error("The provider signed out.");
   }
 
+  private draftOccupied(draft: string, convId: string): boolean {
+    return !!this.drafts.get(draft) || this.attachments.get(draft).length > 0 || this.attachments.importingFor(draft).peek() > 0
+      || this.chatReplies.peek().has(convId) || this.voice.phaseFor(draft) !== "idle"
+      || (this.ui.openConvId.peek() === convId && this.ui.composerComposing.peek());
+  }
+
   private chatNotSaved(send: ChatSubmission): false {
     const { id, convId, scope, origin, text, images, replyTo: reply, at } = send;
     const draft = origin.draftId ?? convId;
-    if (this.chatRecovery.scope() !== scope) this.chatRecovery.keep(id);
-    else if (this.drafts.get(draft) || this.attachments.get(draft).length || this.attachments.importingFor(draft).peek()
-      || this.chatReplies.peek().has(convId) || this.voice.phaseFor(draft) !== "idle") {
+    if (this.chatRecovery.scope() !== scope) this.chatRecovery.keep(id, "unsent");
+    else if (this.draftOccupied(draft, convId)) {
       // Archive separately, leaving the old disk draft in place until safe.
       this.recordFailedSend({ id, at, convId, text, images, replyTo: reply,
         reason: "Protected storage is unavailable." }, origin, id);
@@ -1610,6 +1677,7 @@ export class App {
    * leave the outage out.
    */
   private async holdSend(convId: string, text: string, images: ImageAttachment[] | undefined, origin: SendOrigin, waitingFor: HeldSend["waitingFor"], reply?: MessageQuote): Promise<boolean> {
+    if (origin.protectedChat?.prepared) return this.enqueueHeld({ ...origin.protectedChat.prepared, waitingFor });
     const id = uuid().toLowerCase();
     const draft = origin.draftId ?? convId;
     this.chatRecovery.reserve(id, draft);
@@ -1626,10 +1694,14 @@ export class App {
     try {
       if (!await this.chatRecovery.protect(held)) return this.chatNotSaved(held);
       this.chatRecovery.release(id);
-      this.waitingSends.value = [...this.waitingSends.peek(), held];
+      return this.enqueueHeld(held);
     } finally {
       this.savingHolds.delete(held);
     }
+  }
+
+  private enqueueHeld(held: HeldSend): true {
+    this.waitingSends.value = [...this.waitingSends.peek(), held];
     this.haptic("light");
     // Retried when the link, a sign-in or a conversation's model changes.
     this.heldWatch ??= effect(() => {
@@ -1663,7 +1735,9 @@ export class App {
       while (this.client.status.peek() === "ready") {
         const held = this.heldSends.peek();
         const blocked = new Set(held.filter(send => this.blockedHolds.peek().has(send.id)).map(send => send.convId));
-        const next = held.find(send => !blocked.has(send.convId) && !this.signedOutProvider(send.convId));
+        const scope = this.chatRecovery.scope();
+        const preparing = new Set(this.preparingChats.peek().filter(h => h.scope === scope).map(h => h.convId));
+        const next = held.find(send => !blocked.has(send.convId) && !preparing.has(send.convId) && !this.signedOutProvider(send.convId));
         if (!next) break;
         // The receipt must be durable before native can see this send. Keep
         // the bubble in the backlog so a newer tap cannot overtake it, and

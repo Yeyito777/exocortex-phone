@@ -11,7 +11,12 @@ import { storageId, type DraftLoadState } from "./drafts";
 import { HELD_SENDS_PREFIX, keySegment } from "./persist";
 import { messageKey, someReceipt } from "./receipts";
 
-export type HeldAttempt = { id: string; startedAt?: undefined } | { id?: string; startedAt: number };
+export type HeldAttempt = { id: string; startedAt?: undefined } | {
+  id?: string;
+  startedAt: number;
+  /** The turn can start or end while inline model settings are applied. */
+  queueIfBusy?: string;
+};
 
 interface StoredSend {
   v: 1;
@@ -33,9 +38,11 @@ export type KeptSend = StoredSend & FailedSend;
 const keyFor = (id: string) => HELD_SENDS_PREFIX + keySegment(id);
 export const daemonScope = (ssh: SSHState) => JSON.stringify([ssh.host, ssh.hostKeyFingerprint]);
 
-function proof(row: StoredSend): string | undefined {
+function proofs(row: StoredSend): string[] {
   const p = row.attempt;
-  if (p?.id) return messageKey(row.convId, p.id, p.startedAt);
+  const keys = p?.id ? [messageKey(row.convId, p.id, p.startedAt)] : [];
+  if (p?.startedAt !== undefined && p.queueIfBusy) keys.push(messageKey(row.convId, p.queueIfBusy));
+  return keys;
 }
 
 function bubble(row: StoredSend): KeptSend {
@@ -144,11 +151,17 @@ export class ChatRecovery {
     void this.app.bridge.call("storage.remove", { key }).catch(() => {});
   }
 
-  /** The channel changed during handoff. Leave the original on its
-   * daemon's side of the switch, without ever putting it back in the queue. */
-  keep(id: string): void {
-    const row = this.copies.get(id);
-    if (row) this.saved.value = [...this.saved.peek(), bubble(row)];
+  /** Keep the original with its own daemon, outside the live backlog.
+   * Failed preparation never handed a prompt to the channel. */
+  keep(id: string, status?: "unsent"): void {
+    let row = this.copies.get(id);
+    if (!row) return;
+    if (status === "unsent" && row.attempt) {
+      row = { ...row, attempt: undefined };
+      this.copies.set(id, row);
+      void this.app.persist.setJSON(keyFor(id), row);
+    }
+    this.saved.value = [...this.saved.peek(), bubble(row)];
   }
 
   retire(id?: string, confirmed = false): void {
@@ -191,8 +204,7 @@ export class ChatRecovery {
       }
       const kept = next.filter(row => {
         if (!this.copies.has(row.id)) return false;
-        const receipt = proof(row);
-        if (!receipt || !this.early.has(row.scope + receipt)) return true;
+        if (!proofs(row).some(key => this.early.has(row.scope + key))) return true;
         this.remove(row.id, true);
         return false;
       });
@@ -209,8 +221,7 @@ export class ChatRecovery {
     const waiting = this.loadState.peek() !== "ok";
     const pending = new Map<string, KeptSend>();
     for (const row of this.rows.peek()) {
-      const key = proof(row);
-      if (key) pending.set(key, row);
+      for (const key of proofs(row)) pending.set(key, row);
     }
     if (!waiting && !pending.size) return;
     someReceipt(event, (convId, id, at) => {

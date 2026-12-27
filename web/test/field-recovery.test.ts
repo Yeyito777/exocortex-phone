@@ -5,6 +5,7 @@ import { App } from "../src/state/app";
 import type { Event } from "../src/daemon/types";
 import { FakeDaemon, summary } from "./fake-daemon";
 import { until } from "./helpers";
+import { PROVIDERS } from "./providers";
 
 let running: App | null = null;
 afterEach(() => { running?.dispose(); running = null; });
@@ -62,6 +63,200 @@ async function readyChat(queued: boolean) {
   app.chatReplies.value = new Map([["c1", quote]]);
   await app.flush();
   return first;
+}
+
+const modified = "dictated /effort medium";
+
+async function submittingModifier() {
+  const first = await readyChat(false);
+  const { app, daemon } = first;
+  app.daemon.providers.value = PROVIDERS;
+  app.drafts.set("c1", modified);
+  await app.flush();
+  const submit = app.submit(modified);
+  await until(() => daemon.types().includes("set_effort"));
+  return { ...first, submit, setting: daemon.received.find(cmd => cmd.type === "set_effort")! };
+}
+
+for (const newer of ["photo", "quote", "voice"] as const) {
+  test(`a newer ${newer} owns the composer before any text when a modifier is refused`, async () => {
+    const { app, daemon, setting, submit } = await submittingModifier();
+    const next = { ...image, id: "new" };
+    if (newer === "photo") app.attachments.set("c1", [next]);
+    if (newer === "quote") app.restoreReply("c1", { ...quote, id: "new" });
+    if (newer === "voice") await app.voice.start("c1");
+    daemon.reply(setting, { type: "error", message: "refused" });
+    expect(await submit).toBe(false);
+    expect(app.drafts.get("c1")).toBe("");
+    expect(app.chatReplies.peek().get("c1")?.id).toBe(newer === "quote" ? "new" : undefined);
+    expect(app.attachments.get("c1")).toEqual(newer === "photo" ? [next] : []);
+    const kept = app.chatRecovery.rows.peek()[0]!;
+    expect(kept.original).toBe(modified);
+    expect(kept.unconfirmed).toBeUndefined();
+    if (newer === "voice") await app.voice.cancel("c1");
+    if (newer === "quote") app.clearReply("c1");
+    if (newer === "photo") app.attachments.clear("c1");
+    await app.chatRecovery.returnToDraft(kept);
+    expect(app.drafts.get("c1")).toBe(modified);
+    expect(app.chatReplies.peek().get("c1")).toEqual(quote);
+    expect(app.attachments.get("c1")).toEqual([image, file]);
+    expect(transmissions(daemon)).toEqual([]);
+    expect(daemon.types().filter(t => t === "set_effort")).toHaveLength(1);
+  });
+}
+
+test("a refused modifier preserves a newer unrelated quote, caption and photo", async () => {
+  const { app, daemon, setting, submit, close } = await submittingModifier();
+  app.drafts.set("c1", "next");
+  const newer = { ...image, id: "newer", base64: "BAUG" };
+  app.attachments.set("c1", [newer]);
+  const target = { ...quote, id: "another" };
+  app.restoreReply("c1", target);
+  daemon.reply(setting, { type: "error", message: "refused" });
+  expect(await submit).toBe(false);
+  expect(app.chatReplies.peek().get("c1")).toEqual(target);
+  expect(app.drafts.get("c1")).toBe("next");
+  expect(app.attachments.get("c1")).toEqual([newer]);
+  expect(transmissions(daemon)).toEqual([]);
+  expect(app.chatRecovery.rows.peek()).toHaveLength(1);
+  expect(app.chatRecovery.rows.peek()[0]?.unconfirmed).toBeUndefined();
+  const cold = await phone(await close());
+  expect(cold.app.chatRecovery.rows.peek()).toMatchObject([{ original: modified, attachments: [image, file], replyTo: quote }]);
+  expect(cold.app.chatRecovery.rows.peek()[0]?.unconfirmed).toBeUndefined();
+  expect(cold.app.drafts.get("c1")).toBe("next");
+  expect(cold.app.attachments.get("c1")).toEqual([newer]);
+});
+
+test("a prepared Chat held after sign-out follows later reconnect once and does not repeat settings", async () => {
+  const { app, bridge, daemon, setting, submit } = await submittingModifier();
+  app.daemon.authByProvider.value = { anthropic: false };
+  daemon.reply(setting, { type: "ack" });
+  expect(await submit).toBe(true);
+  expect(transmissions(daemon)).toEqual([]);
+  bridge.dropSSH();
+  await until(() => app.client.status.peek() === "offline");
+  daemon.on("send_message", (cmd, d) => d.reply(cmd, { type: "ack" }));
+  bridge.setSSH({ state: "connected" });
+  await until(() => app.client.status.peek() === "ready");
+  app.daemon.authByProvider.value = { anthropic: true };
+  await until(() => app.heldSends.peek().length === 0);
+  await app.client.probe();
+  expect(transmissions(daemon)).toMatchObject([{ convId: "c1", replyTo: quote.id }]);
+  expect(daemon.types().filter(t => t === "set_effort")).toHaveLength(1);
+  expect(app.failedSends.peek()).toEqual([]);
+});
+
+test("a refused backup behind a modifier cannot let the next tap overtake it", async () => {
+  const { app, bridge, daemon, setting, submit } = await submittingModifier();
+  for (const method of ["send_message", "queue_message"]) daemon.on(method, (cmd, d) => d.reply(cmd, { type: "ack" }));
+  let refused = false;
+  bridge.handlers["storage.set"] = ({ key, value }) => {
+    if (key.startsWith("chat/heldSends/") && JSON.parse(value).text === "second") {
+      refused = true;
+      throw Error("locked");
+    }
+  };
+  const second = app.submit("second");
+  const third = app.submit("third");
+  await until(() => refused);
+  await app.client.probe();
+  expect(transmissions(daemon)).toEqual([]);
+  daemon.reply(setting, { type: "ack" });
+  expect(await Promise.all([submit, second, third])).toEqual([true, false, true]);
+  expect(transmissions(daemon).map(c => c.text.split("\n")[0])).toEqual(["dictated", "third"]);
+  expect(app.drafts.get("c1")).toBe("second");
+});
+
+test("relaunch during a modifier keeps both the original Chat and newer work without applying or sending either", async () => {
+  const { app, daemon, close, submit } = await submittingModifier();
+  app.drafts.set("c1", "newer");
+  app.attachments.set("c1", [{ ...image, id: "new" }]);
+  const saved = await close();
+  await submit;
+  expect(transmissions(daemon)).toEqual([]);
+  const cold = await phone(saved);
+  expect(cold.app.chatRecovery.rows.peek()).toMatchObject([{ original: modified, replyTo: quote, attachments: [image, file] }]);
+  expect(cold.app.drafts.get("c1")).toBe("newer");
+  expect(cold.app.attachments.get("c1").map(a => a.id)).toEqual(["new"]);
+  expect(transmissions(cold.daemon)).toEqual([]);
+  expect(cold.daemon.types()).not.toContain("set_effort");
+});
+
+test("a pending modifier holds only later taps in that same Chat", async () => {
+  const { app, daemon, submit, setting } = await submittingModifier();
+  for (const method of ["send_message", "queue_message"]) daemon.on(method, (cmd, d) => d.reply(cmd, { type: "ack" }));
+  const second = app.submit("second");
+  app.openConversation("c2");
+  app.setView("chat");
+  expect(await app.submit("other")).toBe(true);
+  expect(transmissions(daemon)).toMatchObject([{ convId: "c2", text: "other" }]);
+  daemon.reply(setting, { type: "ack" });
+  expect(await Promise.all([submit, second])).toEqual([true, true]);
+  expect(transmissions(daemon).map(c => c.text.split("\n")[0])).toEqual(["other", "dictated", "second"]);
+  expect(transmissions(daemon)[1]).toMatchObject({ convId: "c1", type: "send_message", replyTo: quote.id });
+  expect(transmissions(daemon)[2]).toMatchObject({ convId: "c1", type: "queue_message" });
+});
+
+for (const queued of [false, true]) {
+  test(`one saved Chat copy covers a modifier followed by a ${queued ? "queue" : "direct"} receipt`, async () => {
+    const { app, bridge, daemon, submit, setting, close } = await submittingModifier();
+    expect(copies(bridge)).toHaveLength(1);
+    const stored = bridge.storage.get(copies(bridge)[0]!);
+    app.sidebar.upsert(summary("c1", { ownerChat: true, streaming: queued }));
+    daemon.reply(setting, { type: "ack" });
+    await until(() => transmissions(daemon).length > 0);
+    const cmd = transmissions(daemon)[0]!;
+    expect(cmd.type).toBe(queued ? "queue_message" : "send_message");
+    expect(bridge.storage.get(copies(bridge)[0]!)).toBe(stored);
+    const saved = await close();
+    await submit;
+    const cold = await phone(saved);
+    const proof = cmd.type === "queue_message" ? { queueId: cmd.queueId } : { directSendId: cmd.directSendId };
+    const at = cmd.type === "send_message" ? cmd.startedAt! : 10;
+    cold.app.handleEvent({ type: "user_message", convId: "c2", startedAt: at, text: cmd.text, ...proof });
+    expect(cold.app.chatRecovery.rows.peek()).toHaveLength(1);
+    cold.app.handleEvent({ type: "user_message", convId: "c1", startedAt: at, text: cmd.text, ...proof });
+    expect(cold.app.chatRecovery.rows.peek()).toEqual([]);
+    expect(transmissions(cold.daemon)).toEqual([]);
+    expect(cold.daemon.types()).not.toContain("set_effort");
+  });
+}
+
+for (const change of ["refused", "lost", "different daemon", "sign-out"] as const) {
+  test(`a modifier with ${change} cannot deliver Chat across a changed scope`, async () => {
+    const { app, bridge, daemon, setting, submit, close } = await submittingModifier();
+    if (change === "refused") daemon.reply(setting, { type: "error", message: "refused" });
+    else if (change === "sign-out") {
+      app.daemon.authByProvider.value = { anthropic: false };
+      daemon.reply(setting, { type: "ack" });
+    } else {
+      bridge.dropSSH();
+      if (change === "different daemon") bridge.setSSH({ state: "connected", hostKeyFingerprint: "SHA256:other" });
+    }
+    expect(await submit).toBe(change === "sign-out");
+    expect(transmissions(daemon)).toEqual([]);
+    if (change === "sign-out") expect(app.heldSends.peek()).toMatchObject([{ waitingFor: "sign-in", text: expect.stringContaining("dictated") }]);
+    else if (change === "different daemon") {
+      expect(app.drafts.get("c1")).toBe("");
+      expect(app.attachments.get("c1")).toEqual([]);
+      expect(app.chatReplies.peek().get("c1")).toBeUndefined();
+      expect(app.chatRecovery.rows.peek()).toEqual([]);
+    } else {
+      expect(app.drafts.get("c1")).toBe(modified);
+      expect(app.attachments.get("c1")).toEqual([image, file]);
+      expect(app.chatReplies.peek().get("c1")).toEqual(quote);
+    }
+    await app.flush();
+    const cold = await phone(await close());
+    if (change === "sign-out" || change === "different daemon") {
+      expect(cold.app.chatRecovery.rows.peek()).toMatchObject([{ original: modified, replyTo: quote, attachments: [image, file] }]);
+    } else {
+      expect(cold.app.chatRecovery.rows.peek()).toEqual([]);
+      expect(cold.app.drafts.get("c1")).toBe(modified);
+    }
+    expect(transmissions(cold.daemon)).toEqual([]);
+    expect(cold.daemon.types()).not.toContain("set_effort");
+  });
 }
 
 for (const queued of [false, true]) {
