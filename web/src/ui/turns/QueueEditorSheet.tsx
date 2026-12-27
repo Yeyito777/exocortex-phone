@@ -4,13 +4,14 @@
  * `images`, so entries with images are editable, unlike the old app).
  */
 import { useComputed } from "@preact/signals";
-import { useEffect, useRef, useState } from "preact/hooks";
+import { useRef, useState } from "preact/hooks";
 import type { ImageAttachment, QueueTiming } from "../../daemon/types";
 import { QUEUE_CHANGED, queueTimingOptions, sameQueuedContent } from "../../state/queue-ops";
 import { QUEUE_CHOICES } from "../chat/queue-labels";
 import { useApp } from "../context";
 import { IconClose } from "../icons";
 import { openSheet } from "../overlay/overlay";
+import { useSheetEditor } from "./useSheetEditor";
 import "./turns.css";
 
 export function openQueueEditor(queueId: string, chat: boolean): void {
@@ -30,8 +31,7 @@ function QueueEditor({ queueId, chat, onDone, setBusy }: { queueId: string; chat
   const [images, setImages] = useState<ImageAttachment[]>(entry?.images ?? []);
   const [busy, setBusyState] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  const ta = useRef<HTMLTextAreaElement>(null);
-  useEffect(() => { setTimeout(() => ta.current?.focus({ preventScroll: true }), 320); }, []);
+  const ta = useSheetEditor();
   const gone = !entry;
   const q = initial.current;
   const provider = useComputed(() => q && app.generation.forConversation(q.convId).provider).value;

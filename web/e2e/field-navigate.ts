@@ -113,13 +113,18 @@ try {
     }, height);
     await page.waitForFunction(h => getComputedStyle(document.querySelector(".sheet")!).bottom === h + "px", height);
   };
-  await page.setViewportSize({ width: 844, height: 390 });
+  const landscape = async () => {
+    await page.setViewportSize({ width: 844, height: 390 });
+    await page.evaluate(() => {
+      const root = document.documentElement.style;
+      root.setProperty("--sat", "0px");
+      root.setProperty("--sab", "21px");
+      root.setProperty("--sal", "59px");
+      root.setProperty("--sar", "59px");
+    });
+  };
+  await landscape();
   await page.evaluate(() => {
-    const root = document.documentElement.style;
-    root.setProperty("--sat", "0px");
-    root.setProperty("--sab", "21px");
-    root.setProperty("--sal", "59px");
-    root.setProperty("--sar", "59px");
     const store = ((window as any).__exoApp as App).transcripts.get("a");
     store.state.value = { ...store.current, window: { ...store.current.window, hasOlder: true, startIndex: 30 } };
   });
@@ -230,6 +235,46 @@ try {
   const iconLeft = await edit.locator(".action-icon").evaluate(el => el.getBoundingClientRect().left);
   await edit.tap();
   const queued = page.getByLabel("Queued message text");
+  // The keyboard and larger text can hide the caret without another
+  // keypress. Check both the outer sheet and the editor's own scroll.
+  const checkEditor = async (field: typeof queued, save: typeof queued, line: number) => {
+    const text = Array.from({ length: 25 }, (_, i) => "row " + i).join("\n");
+    await field.fill(text);
+    await field.evaluate((el: HTMLTextAreaElement, line) => {
+      const pos = el.value.indexOf("row " + line) + ("row " + line).length;
+      el.setSelectionRange(pos, pos);
+      el.scrollTop = (line + 1) * parseFloat(getComputedStyle(el).lineHeight) + 20 - el.clientHeight;
+    }, line);
+    for (const [height, textSize] of [[216, 0], [253, 0], [253, 6]] as const) {
+      await page.evaluate(textSize => ((window as any).__exoApp as App).settings.update({ textSize }), textSize);
+      await page.waitForFunction(large => document.documentElement.classList.contains("text-large") === large, textSize === 6);
+      await keyboard(height);
+      await page.waitForFunction(({ line, height }) => {
+        const el = document.querySelector<HTMLTextAreaElement>(".sheet-textarea")!;
+        const body = el.closest(".sheet-body")!.getBoundingClientRect();
+        const r = el.getBoundingClientRect();
+        const css = getComputedStyle(el);
+        const pad = parseFloat(css.paddingTop);
+        const row = (el.scrollHeight - pad - parseFloat(css.paddingBottom)) / 25;
+        const y = pad + line * row - el.scrollTop;
+        return el === document.activeElement && r.height >= 44 && r.top >= body.top - 1 && r.bottom <= body.bottom + 1
+          && r.bottom <= innerHeight - height && y >= -1 && y + row <= el.clientHeight + 1;
+      }, { line, height });
+    }
+    assert.equal(await field.inputValue(), text);
+    await page.evaluate(() => ((window as any).__exoApp as App).settings.update({ textSize: 0 }));
+    await page.waitForFunction(() => !document.documentElement.classList.contains("text-large")
+      && document.querySelector(".sheet-textarea")!.getBoundingClientRect().height >= 70);
+    await save.scrollIntoViewIfNeeded();
+    assert.ok(await save.evaluate(el => {
+      const r = el.getBoundingClientRect();
+      return el.contains(document.elementFromPoint(r.left + r.width / 2, r.top + r.height / 2));
+    }));
+    await keyboard(0);
+  };
+  await page.emulateMedia({ reducedMotion: "reduce" });
+  await checkEditor(queued, page.locator(".sheet-form .btn.primary"), 24);
+  await page.emulateMedia({ reducedMotion: "no-preference" });
   await queued.fill("edited");
   const edges = await queued.evaluate(el => {
     const r = el.getBoundingClientRect();
@@ -386,6 +431,8 @@ try {
   await page.locator(".action-item", { hasText: /^Edit…/ }).tap();
   await page.locator(".action-item", { hasText: "Question to edit" }).tap();
   const edited = page.getByLabel("Edited message");
+  await landscape();
+  await checkEditor(edited, page.locator(".rewind-confirm"), 11);
   await edited.fill("unsent edit");
   await page.evaluate(() => {
     const app = (window as any).__exoApp as App;

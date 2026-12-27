@@ -3,7 +3,7 @@
  * `MessageRewindSheet.swift`) and the TUI-style "Edit…" picker over
  * instructions, sent messages and queued items.
  */
-import { useEffect, useRef, useState } from "preact/hooks";
+import { useRef, useState } from "preact/hooks";
 import { findCommand } from "../../commands/registry";
 import type { App } from "../../state/app";
 import type { RewindReview } from "../../state/turns";
@@ -15,6 +15,7 @@ import { registerChatMenuActions } from "../chat/menu";
 import { orderQueued } from "./QueuedRow";
 import { queueLabel } from "../../state/queue-ops";
 import { splitEnvelopes } from "../../state/attachments";
+import { useSheetEditor } from "./useSheetEditor";
 import "./turns.css";
 
 export const REWIND_EXPLAINER = "Rewind removes this message and everything after it from canonical history. Your edited message returns to this chat’s draft; it is not sent automatically.";
@@ -41,8 +42,7 @@ function RewindSheet({ convId, msg, reviewed, onDone, setBusy }: {
   const [text, setText] = useState(parts.text);
   const [busy, setBusyState] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  const ta = useRef<HTMLTextAreaElement>(null);
-  useEffect(() => { setTimeout(() => ta.current?.focus({ preventScroll: true }), 320); }, []);
+  const ta = useSheetEditor();
   const images = parts.attachments.filter((a) => a.kind === "image").length;
   const files = parts.attachments.filter((a) => a.kind === "file").length;
   const streaming = app.isStreaming(convId);
