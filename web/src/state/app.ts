@@ -1102,9 +1102,15 @@ export class App {
    * draft's explicit overrides (PAR-277), then the test/e2e pick
    * (`ui.newChatModel`, AGENTS.md: cheapest model).
    */
-  newChatOverrides(draftId: string): DraftConfig {
+  captureNewChat(draftId: string): { overrides: DraftConfig; consume: () => void } {
     const pick = this.ui.newChatModel.value;
-    return { ...this.generation.wireOverrides(draftId), ...(pick ? { provider: pick.provider, model: pick.model, ...(pick.effort ? { effort: pick.effort } : {}) } : {}) };
+    const selected = this.generation.configs.peek().get(draftId);
+    const overrides = { ...this.generation.wireOverrides(draftId), ...(pick ? { provider: pick.provider, model: pick.model, ...(pick.effort ? { effort: pick.effort } : {}) } : {}) };
+    // Configs are immutable. Only consume the particular selection sent:
+    // a newer edit (or a late load from storage) belongs to the next chat.
+    return { overrides, consume: () => {
+      if (selected && this.generation.configs.peek().get(draftId) === selected) this.generation.setDraftConfig(draftId, {});
+    } };
   }
 
   /**
@@ -1113,11 +1119,13 @@ export class App {
    */
   async createConversation(draftId: string, extra: { title?: string; goalObjective?: string; goalMaxTimeMs?: number } = {}): Promise<string> {
     const convId = newConversationId();
+    const navigation = this.ui.navigationRevision;
+    const { overrides, consume } = this.captureNewChat(draftId);
     await this.client.request<ConversationCreatedEvent>({
-      type: "new_conversation", convId, folderId: this.ui.newChatFolderId.value, ...this.newChatOverrides(draftId), ...extra,
+      type: "new_conversation", convId, folderId: this.ui.newChatFolderId.value, ...overrides, ...extra,
     }, { accept: (e) => e.type === "conversation_created" });
-    this.generation.setDraftConfig(draftId, {});
-    if (this.ui.openConvId.value === null && this.currentDraftId() === draftId) this.openConversation(convId);
+    consume();
+    if (navigation === this.ui.navigationRevision && this.ui.openConvId.value === null && this.currentDraftId() === draftId) this.openConversation(convId);
     return convId;
   }
 
@@ -1217,7 +1225,7 @@ export class App {
     // A prewarmed draft already reserved its conversation id.
     const convId = this.prewarm.takeDraftId(draftId) ?? newConversationId();
     // Only explicit overrides go on the wire; the daemon applies its own defaults (PAR-277).
-    const overrides = this.newChatOverrides(draftId);
+    const { overrides, consume } = this.captureNewChat(draftId);
     const resolved = this.generation.forDraft(draftId);
     const defaults = { ...resolved, ...overrides };
     const now = Date.now();
@@ -1254,8 +1262,7 @@ export class App {
       }, { accept: (e) => e.type === "conversation_created", beforeWrite: () => { handedOff = true; } });
       store.dispatch({ type: "local_send_accepted", startedAt });
       this.sidebar.patch(convId, { provider: created.provider, model: created.model, effort: created.effort, fastMode: created.fastMode });
-      // The draft's overrides now live on the conversation; the next new chat inherits again.
-      this.generation.setDraftConfig(draftId, {});
+      consume();
       if (this.ui.openConvId.value !== convId) this.client.send({ type: "unsubscribe", convId });
       confirmed = true;
       return true;

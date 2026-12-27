@@ -188,6 +188,49 @@ describe("drafts keep only explicit overrides (PAR-277, 280, 192)", () => {
     expect(["provider", "model", "effort", "fastMode"].some((k) => k in blank)).toBe(false);
   });
 
+  for (const kind of ["prompt", "empty", "idle"] as const) {
+    test(`a slow ${kind} creation acknowledgement leaves the next draft's options intact`, async () => {
+      const { app, daemon, bridge } = await ready();
+      app.openConversation(null);
+      const draft = app.currentDraftId();
+      app.generation.setDraftConfig(draft, { effort: "low" });
+      const pending = kind === "empty" ? app.createConversation(draft) : app.submit(kind === "idle" ? "/queue 1m later" : "first");
+      const type = kind === "idle" ? "queue_message" : "new_conversation";
+      await until(() => daemon.types().includes(type));
+      const cmd = daemon.received.find(c => c.type === type)!;
+      expect(cmd).toMatchObject({ effort: "low" });
+      app.openConversation(null);
+      const next = { effort: "medium" as const, fastMode: true };
+      app.generation.setDraftConfig(draft, next);
+      daemon.reply(cmd, kind === "idle" ? { type: "ack" } : {
+        type: "conversation_created", convId: (cmd as { convId: string }).convId,
+        provider: "anthropic", model: "claude-haiku-5-5", effort: "low", fastMode: false,
+      });
+      expect(await pending).toBeTruthy();
+      expect(app.generation.wireOverrides(draft)).toEqual(next);
+      expect(app.ui.openConvId.peek()).toBeNull();
+      await app.flush();
+      expect(JSON.parse(bridge.storage.get("draftcfg/draft.root")!)).toMatchObject(next);
+    });
+  }
+
+  for (const leave of [true, false]) {
+    test(`/instructions finishes in its new chat ${leave ? "without reopening it over the sidebar" : "and opens it if still here"}`, async () => {
+      const { app, daemon } = await ready();
+      app.openConversation(null);
+      const pending = app.submit("/instructions Test response");
+      await until(() => daemon.types().includes("new_conversation"));
+      const cmd = daemon.received.find(c => c.type === "new_conversation")!;
+      const id = (cmd as { convId: string }).convId;
+      if (leave) app.setPage("sidebar");
+      daemon.reply(cmd, { type: "conversation_created", convId: id, provider: "anthropic", model: "m", effort: "low", fastMode: false });
+      expect(await pending).toBe(true);
+      expect(sent(daemon, "set_system_instructions")[0]).toMatchObject({ convId: id, text: "Test response" });
+      expect(app.ui.page.peek()).toBe(leave ? "sidebar" : "chat");
+      expect(app.ui.openConvId.peek()).toBe(leave ? null : id);
+    });
+  }
+
   test("draft configs persist sparsely with schemaVersion 2; legacy forced Astra migrates to inherit", async () => {
     const { bridge, app } = await ready();
     app.generation.setDraftConfig("draft:f1", { effort: "max" });

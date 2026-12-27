@@ -222,6 +222,7 @@ export class QueueOps {
     const { app } = this;
     const newChat = !opts.convId;
     const draftId = opts.origin?.draftId ?? app.currentDraftId();
+    const creation = newChat ? app.captureNewChat(draftId) : null;
     const convId = opts.convId ?? newConversationId();
     const queueId = uuid().toLowerCase();
     const target = newChat ? "new-conversation" as const : "conversation" as const;
@@ -235,7 +236,7 @@ export class QueueOps {
     try {
       await app.client.request({
         type: "queue_message", queueId, convId, text: opts.text, timing: "message-end", source: "global-idle", target, waitTarget: opts.waitTarget,
-        ...(newChat ? { folderId: app.ui.newChatFolderId.value, ...app.newChatOverrides(draftId) } : {}),
+        ...(creation ? { folderId: app.ui.newChatFolderId.value, ...creation.overrides } : {}),
         ...(images ? { images } : {}), ...(opts.command ? { command: opts.command } : {}),
       }, {
         timeoutMs: QUEUE_TIMEOUT_MS,
@@ -248,7 +249,7 @@ export class QueueOps {
       app.failSend(draftId, opts.origin?.restoreText ?? opts.text, `Not queued: ${err instanceof Error ? err.message : String(err)}`);
       return false;
     }
-    if (newChat) app.generation.setDraftConfig(draftId, {});
+    creation?.consume();
     const t = opts.waitTarget;
     showNotice(app, { convId: opts.convId, draftId }, `Queued: ${t.type === "global" ? "after all conversations are idle" : t.type === "delay" ? `in ${t.label}` : `after ${t.type === "folder" ? "📁 " : ""}${t.label}`}`);
     return true;
