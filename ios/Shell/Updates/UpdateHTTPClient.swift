@@ -63,18 +63,30 @@ struct UpdateHTTPClient {
 
     /// A large body in chunks, so a slow link shows progress between them and
     /// a cancelled task stops at the next one.
-    func upload(_ method: String, _ path: String, body: Data, contentType: String, chunkBytes: Int, responseTimeout: Double = 20) async throws -> Response {
+    /// Check again inside the SSH payload callback, which can run on a queued
+    /// writer long after the file read or channel open.
+    func upload(_ method: String, _ path: String, body: Data, contentType: String, chunkBytes: Int,
+                responseTimeout: Double = 20, beforeWrite: @escaping @Sendable () throws -> Void) async throws -> Response {
+        try Task.checkCancellation()
+        try beforeWrite()
         let collector = HTTPResponseCollector(maxBytes: 64 * 1024)
         let channelId = try await ssh.openChannel(port: Self.port, owner: .shell) { _ in collector }
         let ssh = self.ssh
         do {
             let head = Self.head(method, path, contentType: contentType, contentLength: body.count)
-            try await ssh.write(channelId: channelId, provesLink: true) { head }
+            try Task.checkCancellation()
+            try await ssh.write(channelId: channelId, provesLink: true) {
+                try beforeWrite()
+                return head
+            }
             var offset = 0
             while offset < body.count {
                 try Task.checkCancellation()
                 let chunk = body.subdata(in: offset..<min(offset + chunkBytes, body.count))
-                try await ssh.write(channelId: channelId, provesLink: true) { chunk }
+                try await ssh.write(channelId: channelId, provesLink: true) {
+                    try beforeWrite()
+                    return chunk
+                }
                 offset += chunk.count
             }
             let raw = try await withTaskCancellationHandler {

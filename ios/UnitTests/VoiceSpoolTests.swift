@@ -82,6 +82,58 @@ final class VoiceSpoolTests: XCTestCase {
         XCTAssertEqual(try FileManager.default.contentsOfDirectory(atPath: dir.path), [])
     }
 
+    func testQueuedUploadStopsAfterDiscardEvenWithTheBytesAlreadyInMemory() throws {
+        try writeWav("clip", wav(pcmBytes: 32_000))
+        spool.add(id: "clip", createdAt: 1, durationMs: 1000)
+        let pending = try XCTUnwrap(spool.entries(activeId: nil).first)
+        let validate: @Sendable () throws -> Void = { [spool] in try spool.checkUpload(pending) }
+        XCTAssertNoThrow(try validate())
+        spool.remove("clip")
+        XCTAssertThrowsError(try validate()) { XCTAssertTrue($0 is CancellationError) }
+        XCTAssertNil(spool.current(pending))
+        XCTAssertEqual(try FileManager.default.contentsOfDirectory(atPath: dir.path), [])
+    }
+
+    func testDelayedStatusCannotReplaceANewerRetryOrResurrectRemovedAudio() throws {
+        try writeWav("clip", wav(pcmBytes: 32_000))
+        let uploaded = VoiceSpoolEntry(id: "clip", createdAt: 1, durationMs: 1000, state: .uploaded)
+        spool.save(uploaded)
+        XCTAssertEqual(spool.current(uploaded), uploaded)
+        XCTAssertThrowsError(try spool.checkUpload(uploaded))
+        var retry = uploaded
+        retry.state = .pending
+        retry.retry = true
+        spool.save(retry)
+        XCTAssertNil(spool.current(uploaded))
+        XCTAssertNoThrow(try spool.checkUpload(retry))
+        try FileManager.default.removeItem(at: spool.audioURL(retry.id))
+        XCTAssertNil(spool.current(retry))
+        XCTAssertThrowsError(try spool.checkUpload(retry))
+    }
+
+    func testSavedNotificationDoesNotInterruptAnUploadOrLoseItsFlag() throws {
+        try writeWav("clip", wav(pcmBytes: 32_000))
+        let pending = VoiceSpoolEntry(id: "clip", createdAt: 1, durationMs: 1000, state: .pending)
+        var notified = pending
+        notified.notified = true
+        spool.save(notified)
+        XCTAssertNoThrow(try spool.checkUpload(pending))
+        XCTAssertEqual(spool.current(pending), notified)
+    }
+
+    func testUploadCheckDoesNotRepairOrOverwriteUnreadableMetadata() throws {
+        try writeWav("clip", wav(pcmBytes: 32_000))
+        spool.add(id: "clip", createdAt: 1, durationMs: 1000)
+        let entry = try XCTUnwrap(spool.entries(activeId: nil).first)
+        let url = dir.appendingPathComponent("clip.delivery.json")
+        let unreadable = Data("partial".utf8)
+        try unreadable.write(to: url)
+        XCTAssertNil(spool.current(entry))
+        XCTAssertThrowsError(try spool.checkUpload(entry))
+        XCTAssertEqual(try Data(contentsOf: url), unreadable)
+        XCTAssertEqual(try Data(contentsOf: spool.audioURL("clip")), wav(pcmBytes: 32_000))
+    }
+
     func testOnlyDeliveredDeletesTheCopy() {
         XCTAssertEqual(VoiceServerAnswer.parse(status: 200, state: "delivered", error: nil), .delete)
         XCTAssertEqual(VoiceServerAnswer.parse(status: 200, state: "pending", error: "x"), .state(.uploaded, error: "x"))

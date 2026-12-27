@@ -55,6 +55,26 @@ struct VoiceSpool: Sendable {
     private func deliveryURL(_ id: String) -> URL { dir.appendingPathComponent("\(id).delivery.json") }
     func audioURL(_ id: String) -> URL { dir.appendingPathComponent("\(id).wav") }
 
+    private func saved(_ id: String) -> VoiceSpoolEntry? {
+        guard let data = try? Data(contentsOf: deliveryURL(id)) else { return nil }
+        return try? JSONDecoder().decode(VoiceSpoolEntry.self, from: data)
+    }
+
+    /// An upload or poll may predate a discard or retry. A concurrent Saved
+    /// notification is bookkeeping for this same attempt. Preserve its flag.
+    /// Check without recovering files or writing new metadata.
+    func current(_ entry: VoiceSpoolEntry) -> VoiceSpoolEntry? {
+        guard FileManager.default.fileExists(atPath: audioURL(entry.id).path),
+              let latest = saved(entry.id) else { return nil }
+        var expected = entry
+        expected.notified = latest.notified
+        return latest == expected ? latest : nil
+    }
+
+    func checkUpload(_ entry: VoiceSpoolEntry) throws {
+        guard entry.state == .pending, current(entry) != nil else { throw CancellationError() }
+    }
+
     func add(id: String, createdAt: Int, durationMs: Int) {
         save(VoiceSpoolEntry(id: id, createdAt: createdAt, durationMs: durationMs, state: .pending))
     }
@@ -78,7 +98,7 @@ struct VoiceSpool: Sendable {
         for name in names where name.hasSuffix(".wav") {
             let id = String(name.dropLast(4))
             guard id != activeId else { continue }
-            if let data = try? Data(contentsOf: deliveryURL(id)), let entry = try? JSONDecoder().decode(VoiceSpoolEntry.self, from: data) {
+            if let entry = saved(id) {
                 result.append(entry)
             } else if let entry = recover(id) {
                 save(entry)

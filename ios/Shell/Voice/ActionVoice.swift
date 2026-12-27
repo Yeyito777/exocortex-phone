@@ -261,7 +261,8 @@ final class ActionVoice {
             return
         }
         await endActivity(showing: .saved, for: 4)
-        for var entry in unsent where entry.notified != true {
+        for pending in unsent {
+            guard var entry = spool.current(pending), entry.notified != true else { continue }
             entry.notified = true
             spool.save(entry)
             notify(entry.id, "Saved. Not sent yet.")
@@ -301,19 +302,24 @@ final class ActionVoice {
     }
 
     private func deliver(_ entry: VoiceSpoolEntry, http: UpdateHTTPClient) async {
+        guard spool.current(entry) != nil else { return }
         let url = spool.audioURL(entry.id)
         do {
             let audio = try await Task.detached(priority: .userInitiated) { try Data(contentsOf: url, options: .mappedIfSafe) }.value
             let path = "/v1/voice/\(entry.id)?createdAt=\(entry.createdAt)&durationMs=\(entry.durationMs)\(entry.retry == true ? "&retry=1" : "")"
-            let response = try await http.upload("PUT", path, body: audio, contentType: AudioRecorder.mimeType, chunkBytes: Self.chunkBytes)
+            let response = try await http.upload("PUT", path, body: audio, contentType: AudioRecorder.mimeType, chunkBytes: Self.chunkBytes) { [spool] in
+                try spool.checkUpload(entry)
+            }
             apply(response, to: entry)
         } catch {
+            guard spool.current(entry) != nil else { return }
             log.error("upload failed: \(String(describing: error), privacy: .public)")
             report("voice_upload_failed", entry.id, String(describing: error))
         }
     }
 
     private func checkStatus(_ entry: VoiceSpoolEntry, http: UpdateHTTPClient) async {
+        guard spool.current(entry) != nil else { return }
         do {
             apply(try await http.get("/v1/voice/\(entry.id)", timeout: 10, maxBytes: 64 * 1024), to: entry)
         } catch {
@@ -322,6 +328,7 @@ final class ActionVoice {
     }
 
     private func apply(_ response: UpdateHTTPClient.Response, to entry: VoiceSpoolEntry) {
+        guard let entry = spool.current(entry) else { return }
         let body = (try? JSONValue.parse(response.body))?.objectValue
         let answer = VoiceServerAnswer.parse(status: response.status, state: body?["state"]?.stringValue, error: body?["error"]?.stringValue)
         switch answer {
