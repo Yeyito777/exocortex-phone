@@ -625,6 +625,28 @@ test("a reused user clock cannot keep the old prefix after an offline rewind", (
   expect(store.current.messages).toMatchObject([{ metadata: { messageId: "new" } }]);
 });
 
+for (const changed of ["input", "poster", "status", "presentation", "identical"] as const) {
+  test(`a reused provider call id cannot retain replaced work or attachments (${changed})`, () => {
+    const store = new TranscriptStore("a");
+    const row = (next: boolean): Extract<DisplayEntry, { type: "ai" }> => ({
+      type: "ai", metadata: null, blocks: [
+        { type: "tool_call", toolCallId: "call_1", toolName: "exo", summary: "message",
+          input: { message: next ? { text: changed === "input" ? "new" : "old", conversation: "other" }
+            : { conversation: "other", text: "old" } },
+          presentation: { detail: next && changed === "presentation" ? "new label" : "old label" } },
+        { type: "tool_result", toolName: "exo", toolCallId: "call_1", output: "", isError: next && changed === "status",
+          images: [{ id: next && changed === "poster" ? "new" : "old", mediaType: "image/png", width: 1, height: 1, sizeBytes: 1 }] },
+      ],
+    });
+    store.dispatch(page([fresh, row(false)]));
+    const old = store.current.messages[1];
+    store.dispatch(page([row(true)], { historyStartIndex: 1, historyTotalEntries: 2, hasOlderHistory: true }));
+    expect(store.current.messages.at(-1)).toMatchObject({ blocks: row(true).blocks });
+    if (changed === "identical") expect(store.current.messages.at(-1)).toBe(old);
+    if (changed !== "presentation") expect(store.current.window.startIndex).toBe(changed === "identical" ? 0 : 1);
+  });
+}
+
 for (const source of ["legacy call", "same-clock result", "matching call", "adjacent blocks"] as const) {
   test(`a split history update only joins compatible work (${source})`, () => {
     const store = new TranscriptStore("a");

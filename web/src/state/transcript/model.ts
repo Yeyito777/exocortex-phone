@@ -257,6 +257,26 @@ export function entriesToMsgs(entries: DisplayEntry[], startIndex: number, start
 
 // ── block helpers ───────────────────────────────────────────────────
 
+/** Compare JSON data without serializing large tool inputs or copying their
+ * text. The wire and cache need not preserve object key order. */
+export function sameWireValue(a: unknown, b: unknown): boolean {
+  if (a === b) return true;
+  const pending = [a, b];
+  while (pending.length) {
+    const right = pending.pop(), left = pending.pop();
+    if (!left || !right || typeof left !== "object" || typeof right !== "object"
+      || Array.isArray(left) !== Array.isArray(right)) return false;
+    const keys = Object.keys(left);
+    if (keys.length !== Object.keys(right).length) return false;
+    for (const k of keys) {
+      if (!Object.hasOwn(right, k)) return false;
+      const x = (left as Record<string, unknown>)[k], y = (right as Record<string, unknown>)[k];
+      if (x !== y) pending.push(x, y);
+    }
+  }
+  return true;
+}
+
 export function isVisibleBlock(b: Block): boolean {
   if (b.type === "text" || b.type === "thinking") return b.text.trim().length > 0;
   return true;

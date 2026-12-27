@@ -32,6 +32,7 @@ import {
   isStrictExtension,
   mergeSnapshot,
   nextKey,
+  sameWireValue,
   subtractCommitted,
   type AssistantMsg,
   type Msg,
@@ -641,11 +642,6 @@ function sameImages(a: ImageAttachment[] | undefined, b: ImageAttachment[] | und
   });
 }
 
-/** Compare the small optional annotations, never message text or photo bytes. */
-function sameAnnotation(a: unknown, b: unknown): boolean {
-  return a === b || (!!a && !!b && JSON.stringify(a) === JSON.stringify(b));
-}
-
 function sameMsg(a: Msg, b: Msg): boolean {
   if (a.kind !== b.kind) return false;
   switch (a.kind) {
@@ -658,16 +654,16 @@ function sameMsg(a: Msg, b: Msg): boolean {
       return a.text === bu.text && !!a.optimistic === !!bu.optimistic && sameImages(a.images, bu.images)
         && a.metadata?.directSendId === bu.metadata?.directSendId && a.metadata?.messageId === bu.metadata?.messageId
         && a.metadata?.queueEntryId === bu.metadata?.queueEntryId && a.metadata?.queuedAt === bu.metadata?.queuedAt
-        && sameAnnotation(a.metadata?.replyTo, bu.metadata?.replyTo) && sameAnnotation(a.automation, bu.automation)
+        && sameWireValue(a.metadata?.replyTo, bu.metadata?.replyTo) && sameWireValue(a.automation, bu.automation)
         && a.unwindFingerprint === bu.unwindFingerprint && a.contextCheckpoint?.editable === bu.contextCheckpoint?.editable
         && a.contextCheckpoint?.contextTokens === bu.contextCheckpoint?.contextTokens;
     }
     case "system": {
       const bs = b as SystemMsg;
       return a.text === bs.text && a.color === bs.color && a.metadata?.kind === bs.metadata?.kind
-        && sameAnnotation(a.metadata?.sent, bs.metadata?.sent)
-        && sameAnnotation(a.metadata?.reaction, bs.metadata?.reaction)
-        && sameAnnotation(a.metadata?.agentMessage, bs.metadata?.agentMessage);
+        && sameWireValue(a.metadata?.sent, bs.metadata?.sent)
+        && sameWireValue(a.metadata?.reaction, bs.metadata?.reaction)
+        && sameWireValue(a.metadata?.agentMessage, bs.metadata?.agentMessage);
     }
     case "instructions":
       return a.text === (b as typeof a).text;
@@ -685,11 +681,7 @@ function blocksSame(a: readonly Block[], b: readonly Block[]): boolean {
     const left = elidedRef(x), right = elidedRef(y);
     if (left?.entry !== right?.entry || left?.block !== right?.block || left?.end !== right?.end || left?.tool !== right?.tool) return false;
     if (x.type === "text" || x.type === "thinking") { if (x.text !== (y as typeof x).text) return false; }
-    else if (x.type === "tool_call") { if (x.toolCallId !== (y as typeof x).toolCallId || x.summary !== (y as typeof x).summary) return false; }
-    else if (x.type === "tool_result") {
-      const yr = y as typeof x;
-      if (x.toolCallId !== yr.toolCallId || x.output !== yr.output || x.isError !== yr.isError || (x.images?.length ?? 0) !== (yr.images?.length ?? 0)) return false;
-    }
+    else if (!sameWireValue(x, y)) return false;
   }
   return true;
 }

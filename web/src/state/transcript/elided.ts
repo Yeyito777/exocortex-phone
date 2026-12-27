@@ -10,7 +10,7 @@
  * the requests live in state/elided-loader.ts.
  */
 import type { Block, ElidedBlockRef } from "../../daemon/types";
-import type { AssistantMsg, Msg } from "./model";
+import { sameWireValue, type AssistantMsg, type Msg } from "./model";
 
 /** Most ranges one request names (the daemon accepts up to 1,000). */
 export const MAX_RANGES_PER_REQUEST = 500;
@@ -124,6 +124,14 @@ export function sameAssistantWork(old: AssistantMsg, next: AssistantMsg, source:
     if (left.type === "tool_call" || left.type === "tool_result") {
       const tool = right as typeof left;
       if (left.toolCallId !== tool.toolCallId || left.toolName !== tool.toolName) return false;
+      // A provider may reuse call ids. Only compare data that both pages
+      // reveal: folded calls omit input and compact results omit output.
+      if (left.type === "tool_call" && right.type === "tool_call") {
+        if (!left.elided && !right.elided && !sameWireValue(left.input, right.input)) return false;
+      } else if (left.type === "tool_result" && right.type === "tool_result") {
+        if (left.isError !== right.isError || (left.output && right.output && left.output !== right.output)) return false;
+        if ((left.images?.length || right.images?.length) && !sameWireValue(left.images, right.images)) return false;
+      }
       identified = true;
     } else if (source === "update" && left.type === "text") continue;
     else if (!elidedRef(left) && !elidedRef(right) && left.text !== (right as typeof left).text) return false;
