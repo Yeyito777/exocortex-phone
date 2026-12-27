@@ -4,7 +4,7 @@ import type { ResolvedGeneration } from "../../../state/generation";
 import { modelInfo } from "../../../state/models";
 import type { SheetAction } from "../../overlay/overlay";
 import { confirmAction } from "../../overlay/overlay";
-import { composerExtensions, extensionContentCount } from "../composer/slots";
+import { composerExtensions, extensionBusy, extensionContentCount } from "../composer/slots";
 import { lazy, openLazy } from "../../lazy";
 
 const sheet = lazy(() => import("./GenerationSheet"));
@@ -28,16 +28,27 @@ export function modelMenuAction(app: App, convId: string | null, draftId: string
 
 /** PAR-190: discard the draft's text and attachments (attachments via composer extensions). */
 export function discardDraftAction(app: App, draftId: string): SheetAction {
-  const empty = !app.drafts.get(draftId) && extensionContentCount(app, draftId) === 0;
+  const text = app.drafts.get(draftId);
+  const attachments = app.attachments.signalFor(draftId);
+  const files = attachments.peek();
+  const recording = app.voice.savedFor(draftId);
+  const busy = () => app.composer.submitting.peek().has(draftId) || extensionBusy(app, draftId);
+  const empty = !text && extensionContentCount(app, draftId) === 0;
   return {
     label: "Discard unsent draft",
     destructive: true,
-    disabled: empty || app.composer.submitting.value.has(draftId),
+    disabled: empty || busy(),
     run: () => confirmAction({
       title: "Discard this chat’s unsent text and attachments?",
       confirm: "Discard draft",
       run: () => {
-        if (app.composer.submitting.value.has(draftId)) return;
+        // The menu and confirmation can outlive an import, a recording,
+        // a late send refusal or even the chat they were opened from.
+        if (busy() || app.currentDraftId() !== draftId || app.drafts.get(draftId) !== text
+          || attachments.peek() !== files || app.voice.savedFor(draftId) !== recording) {
+          app.ui.toast("Draft changed. Review it before discarding.", "warning");
+          return;
+        }
         app.drafts.clear(draftId);
         app.composer.setError(draftId, null);
         for (const x of composerExtensions()) x.discard?.(app, draftId);

@@ -1,4 +1,4 @@
-/** Offline viewer retry. Run with EXO_FIELD_DIST pointing to a private Vite build. */
+/** Offline draft discard and viewer retry. Run with EXO_FIELD_DIST pointing to a private Vite build. */
 import assert from "node:assert/strict";
 import { chromium, devices } from "playwright-core";
 import type { FakeBridge } from "../src/bridge/fake";
@@ -58,6 +58,57 @@ try {
     });
   }, { state, sidebar: { v: 2, conversations: [summary("c1", { ownerChat: true })], folders: [] } });
   await page.goto("https://offline.test/?bridge=fake&safe=47,34");
+  const editor = page.locator(".composer-grow textarea");
+  const menu = page.getByRole("button", { name: "Conversation menu", exact: true });
+  const discard = page.getByRole("button", { name: "Discard unsent draft", exact: true });
+  const confirm = page.getByRole("button", { name: "Discard draft", exact: true });
+  const closed = () => page.locator(".action-list").first().waitFor({ state: "detached" });
+  await editor.fill("caption");
+  await page.evaluate(() => {
+    const app = (window as any).__exoApp as App;
+    const bridge = app.bridge as FakeBridge;
+    bridge.handlers["media.pickPhotos"] = () => new Promise(resolve => {
+      (window as any).finishPick = () => resolve({ files: [] });
+    });
+    void app.attachments.import("c1", "photos");
+  });
+  await menu.tap();
+  const disabledDuringImport = await discard.isDisabled();
+  await page.locator(".action-item.cancel").tap();
+  await closed();
+  await page.evaluate(() => (window as any).finishPick());
+
+  await menu.tap();
+  await discard.tap();
+  await confirm.waitFor();
+  // A pull-back or storage restore can complete under the confirmation.
+  await page.evaluate(() => {
+    const app = (window as any).__exoApp as App;
+    app.restoreDraft("c1", "earlier", [{ kind: "file", id: "new", name: "note.txt", text: "note", sizeBytes: 4, truncated: false }]);
+  });
+  await confirm.tap();
+  await closed();
+  assert.deepEqual({ disabledDuringImport, text: await editor.inputValue(), files: await page.locator(".att-remove").count() },
+    { disabledDuringImport: true, text: "earlier\ncaption", files: 1 });
+  // A live mic also owns the composer. Discarding a caption cannot
+  // silently cancel recording through the header menu.
+  await page.evaluate(() => ((window as any).__exoApp as App).voice.start("c1"));
+  await page.locator(".voice-strip.phase-recording").waitFor();
+  await menu.tap();
+  assert.ok(await discard.isDisabled());
+  await page.locator(".action-item.cancel").tap();
+  await closed();
+  await page.evaluate(() => ((window as any).__exoApp as App).voice.cancel("c1"));
+
+  // A fresh confirmation for the current draft still works.
+  await menu.tap();
+  await discard.tap();
+  await confirm.tap();
+  await closed();
+  assert.equal(await editor.inputValue(), "");
+  assert.equal(await page.locator(".att-remove").count(), 0);
+  console.log("Draft discard respects active imports and changes during confirmation.");
+
   await page.locator(".thumb").click();
   await page.getByRole("button", { name: "Retry", exact: true }).click();
   await page.waitForFunction(() => document.documentElement.dataset.requests === "2" ||
