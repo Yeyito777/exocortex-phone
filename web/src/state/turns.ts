@@ -197,6 +197,7 @@ export class TurnOps {
     if (!drafts.isLoaded || attachments.loadState.peek() !== "ok") throw new Error(TURN_TEXT.draftNotSaved);
     const lastRow = () => this.app.transcripts.peek(convId)?.current.messages.findLast(m => m.kind !== "system" || !m.local)?.key;
     const tail = lastRow();
+    drafts.requireRestoreRoom(convId, editedText);
     const edit = this.editableParts(msg);
     const before = { text: drafts.get(convId), restoredFrom: drafts.restoredFrom(convId) };
     const keys = [`drafts/${storageId(convId)}`, attachments.storageKey(convId)];

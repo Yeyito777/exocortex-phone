@@ -111,6 +111,14 @@ export class DraftStore {
     return this.restored.get(id);
   }
 
+  /** Refuse an irreversible rewind or unqueue if prepending its text
+   * would cause set() to clip the user's current draft. */
+  requireRestoreRoom(id: string, text: string): void {
+    const current = this.get(id);
+    const size = current && text && current !== text ? text.length + 1 + current.length : (current || text).length;
+    if (size > MAX_DRAFT_CHARS) throw new Error("Please shorten the draft or the message before restoring it.");
+  }
+
   set(id: string, text: string, restoredFrom?: Draft["restoredFrom"]): void {
     const s = this.signalFor(id);
     const value = text.length > MAX_DRAFT_CHARS ? text.slice(0, MAX_DRAFT_CHARS) : text;

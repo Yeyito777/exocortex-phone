@@ -766,6 +766,47 @@ for (const action of ["save", "cancel", "fail"] as const) {
   });
 }
 
+test("rewind refuses an edit that would erase the tail of the draft before daemon handoff", async () => {
+  const { app, daemon } = await ready();
+  const store = app.transcripts.peek("c1")!;
+  app.handleEvent({ type: "history_updated", convId: "c1", entries: [{
+    type: "user", text: "prompt", unwindFingerprint: "one", metadata: { startedAt: 10, endedAt: 10, model: "m", tokens: 0 },
+  }], historyTotalEntries: 1 } as Event);
+  const row = store.current.messages[0];
+  if (row?.kind !== "user") throw new Error("missing prompt");
+  daemon.on("unwind_conversation", (cmd, d) => d.reply(cmd, { type: "error", message: "unexpected unwind" }));
+  app.drafts.set("c1", "a".repeat(MAX_DRAFT_CHARS - 4) + "tail");
+  const error = await app.turns.rewind("c1", row, "edit").catch((e: Error) => e.message);
+  expect(daemon.types()).not.toContain("unwind_conversation");
+  expect(error).toContain("shorten");
+  expect(app.drafts.get("c1").endsWith("tail")).toBe(true);
+  app.drafts.clear("c1");
+});
+
+test("a queue pullback waiting behind an upload checks for enough room in the draft before removing anything", async () => {
+  const { app, bridge, daemon } = await ready();
+  const q = { id: "q", text: "queued", convId: "c1", timing: "message-end" as const, source: "daemon" as const, createdAt: 1 };
+  app.handleEvent({ type: "queue_updated", messages: [q] });
+  daemon.on("unqueue_message", (cmd, d) => d.reply(cmd, { type: "ack" }));
+  let release!: () => void;
+  bridge.handlers["channel.write"] = p => {
+    if (p.data.includes("list_tasks")) return new Promise<void>(resolve => { release = resolve; });
+  };
+  app.client.send({ type: "list_tasks" });
+  await until(() => !!release);
+  const pulling = app.queueOps.pullBack(q);
+  app.drafts.set("c1", "a".repeat(MAX_DRAFT_CHARS - 4) + "tail");
+  release();
+  const ok = await pulling;
+  expect(daemon.types()).not.toContain("unqueue_message");
+  expect(ok).toBe(false);
+  expect(app.queueOps.entry("q")).toBeDefined();
+  expect(app.drafts.get("c1").endsWith("tail")).toBe(true);
+  app.drafts.set("c1", "shorter");
+  expect(await app.queueOps.pullBack(q)).toBe(true);
+  expect(app.drafts.get("c1")).toBe("queued\nshorter");
+});
+
 test("a transcript too large for the remaining draft space keeps the recording and never inserts a fragment", async () => {
   const { app, voice, bridge, daemon } = await ready();
   const before = "a".repeat(MAX_DRAFT_CHARS - 3);

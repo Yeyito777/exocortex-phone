@@ -126,7 +126,7 @@ export class QueueOps {
   }
 
   /** `unqueue_message`; the row stays (marked) until the daemon acknowledges. */
-  async remove(original: QueuedMessageInfo): Promise<boolean> {
+  async remove(original: QueuedMessageInfo, pullBackText?: string): Promise<boolean> {
     const queueId = original.id;
     if (!sameQueuedContent(original, this.entry(queueId))) {
       this.app.ui.toast(QUEUE_CHANGED, "warning");
@@ -142,6 +142,7 @@ export class QueueOps {
       const receipt = await this.app.client.request({ type: "unqueue_message", queueId, requirePresent: true, ...guard }, {
         beforeWrite: () => {
           this.requireCurrent(original);
+          if (pullBackText !== undefined) this.app.drafts.requireRestoreRoom(original.convId, pullBackText);
           sent = true;
         },
         timeoutMs: QUEUE_TIMEOUT_MS,
@@ -217,8 +218,8 @@ export class QueueOps {
     try {
       // The same update can retire the reply and its target.
       const reply = this.replyFor(q);
-      if (!await this.remove(q)) return false;
       const { text, files } = splitEnvelopes(q.text);
+      if (!await this.remove(q, text)) return false;
       this.app.restoreDraft(q.convId, text, [...files, ...fromImageAttachments(q.images ?? [])]);
       if (reply) this.app.restoreReply(q.convId, reply);
       return true;
