@@ -7,6 +7,7 @@
  *   ui                    UiSnapshot (page, open chat, scroll anchors, expanded folders)
  *   drafts/<id>           Draft (per conversation; `draft.<folderId|root>` for unsent new chats)
  *   draftcfg/<id>         DraftConfig: sparse model/effort/speed overrides of a draft (same ids; schemaVersion 2)
+ *   chat/failedSends      Refused sends and unconfirmed delivery receipts, without images (F8)
  *   cache/sidebar         { savedAt, conversations, folders }
  *   cache/conv/<convId>   CachedTranscript (recently opened, bounded)
  *   cache/daemon          { tools, styles, providers, defaults }
@@ -30,7 +31,9 @@ export function keySegment(id: string): string {
 type ReadTiming = (t: { storageMs: number; parseMs: number; kb: Record<string, number> }) => void;
 
 type Producer = () => string | null;
-const isDraft = (key: string) => /^(drafts|attachments|draftcfg|voice)\//.test(key);
+/** A refusal bubble may be the only copy of the text after he types again. */
+export const FAILED_SENDS_KEY = "chat/failedSends";
+const isDraft = (key: string) => key === FAILED_SENDS_KEY || /^(drafts|attachments|draftcfg|voice)\//.test(key);
 
 export class Persist {
   private timers = new Map<string, ReturnType<typeof setTimeout>>();
@@ -85,8 +88,8 @@ export class Persist {
 
   private writeNow(key: string, value: string | null): Promise<void> {
     this.cancel(key);
-    // The recording index is written immediately, but a locked phone
-    // must retain it for the next flush just like a debounced draft.
+    // Voice and refused sends are written immediately, but a locked phone
+    // must retain them for the next flush just like a debounced draft.
     this.pendingValues.set(key, () => value);
     return this.flushKey(key);
   }

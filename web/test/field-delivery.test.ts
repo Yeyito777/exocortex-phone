@@ -381,3 +381,41 @@ for (const follow of ["", "second message"]) {
     expect(app.attachments.get(root)).toEqual([picture]);
   });
 }
+
+for (const saving of [true, false]) {
+  test(`a storage failure while ${saving ? "saving" : "retiring"} the only copy of a refused send blocks reload until retry`, async () => {
+    const { app, daemon, bridge } = await phone("active", undefined, true);
+    app.openConversation("c1");
+    await until(() => app.transcripts.peek("c1")?.current.loaded === true);
+    app.setView("chat");
+    const key = "chat/failedSends";
+    function block() {
+      bridge.handlers["storage.set"] = p => { if (p.key === key) throw new Error("full"); };
+      bridge.handlers["storage.setMany"] = p => { if (key in p.entries) throw new Error("full"); };
+    }
+    const sending = app.submit("first caption");
+    await until(() => daemon.types().includes("send_message"));
+    const cmd = daemon.received.find(c => c.type === "send_message")!;
+    if (saving) block();
+    app.drafts.set("c1", "second caption");
+    bridge.dropSSH();
+    expect(await sending).toBe(false);
+    expect(app.failedSends.peek()[0]).toMatchObject({ text: "first caption", restored: false });
+    if (!saving) {
+      await app.flush();
+      expect(JSON.parse(bridge.storage.get(key)!)).toHaveLength(1);
+      block();
+      app.handleEvent({ type: "user_message", convId: "c1", text: cmd.text, directSendId: cmd.directSendId, startedAt: cmd.startedAt } as Event);
+      expect(app.failedSends.peek()).toEqual([]);
+    }
+    const reloaded = () => bridge.calls.some(c => c.method === "updates.rollback");
+    await app.updates.rollback();
+    expect(reloaded()).toBe(false);
+    delete bridge.handlers["storage.set"];
+    delete bridge.handlers["storage.setMany"];
+    await app.updates.rollback();
+    expect(reloaded()).toBe(true);
+    expect(JSON.parse(bridge.storage.get(key)!)).toMatchObject(saving ? [{ text: "first caption" }] : []);
+    expect(JSON.parse(bridge.storage.get("drafts/c1")!).text).toBe("second caption");
+  });
+}

@@ -23,7 +23,7 @@ import { AttachmentStore, ATTACH_ERRORS, MAX_ATTACHMENTS, MAX_MESSAGE_BYTES, res
 import { DaemonInfoStore, type DaemonInfoSnapshot } from "./daemon-info";
 import { DraftStore, newDraftId } from "./drafts";
 import { ImageStore } from "./images";
-import { Persist } from "./persist";
+import { FAILED_SENDS_KEY, Persist } from "./persist";
 import { ScratchpadStore } from "./scratchpad";
 import { QueueOps } from "./queue-ops";
 import { SettingsStore } from "./settings";
@@ -107,8 +107,6 @@ interface FollowUp {
   resolve: (confirmed: boolean) => void;
 }
 
-/** Refused chat sends, kept across reloads (their bubbles stay where he sent them, F8). */
-const FAILED_SENDS_KEY = "chat/failedSends";
 const INITIAL_BACKFILL_TURNS = 10;
 
 /** The history viewport in terminal cells, as the daemon sizes windows (load_conversation viewport). */
