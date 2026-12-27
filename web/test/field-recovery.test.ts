@@ -842,3 +842,93 @@ for (const attached of [true, false]) {
     expect(transmissions(cold.daemon)).toEqual([]);
   });
 }
+
+async function quotedEdit() {
+  const p = await phone();
+  const { app, daemon } = p;
+  app.handleEvent({ type: "history_updated", convId: "c1", entries: [{
+    type: "user", text: "first", unwindFingerprint: "one",
+    metadata: { startedAt: 10, endedAt: 10, model: "m", tokens: 0, replyTo: quote },
+  }], historyTotalEntries: 1 } as Event);
+  const row = app.transcripts.peek("c1")!.current.messages[0];
+  if (row?.kind !== "user") throw new Error("missing prompt");
+  expect(row.metadata?.replyTo).toEqual(quote);
+  daemon.on("unwind_conversation", (cmd, d) => d.reply(cmd, {
+    type: "conversation_loaded", convId: "c1", provider: "anthropic", model: "m", effort: "low",
+    fastMode: false, entries: [], contextTokens: 0, toolOutputsIncluded: false,
+  }));
+  const review = app.turns.reviewRewind("c1");
+  return { ...p, edit: () => app.turns.rewind("c1", row, "edited", review) };
+}
+
+test("rewind saves the original reply with the edit before handoff, including after a storage retry", async () => {
+  const { app, daemon, bridge, close, edit } = await quotedEdit();
+  bridge.handlers["storage.setMany"] = ({ entries }) => {
+    if (entries["drafts/c1"]) throw Error("locked");
+  };
+  await expect(edit()).rejects.toThrow(/draft/i);
+  expect(daemon.types()).not.toContain("unwind_conversation");
+  expect(app.drafts.get("c1")).toBe("");
+  expect(app.chatReplies.peek().has("c1")).toBe(false);
+  delete bridge.handlers["storage.setMany"];
+  let atHandoff: string | undefined;
+  bridge.handlers["channel.write"] = ({ data }) => {
+    if (data.includes("unwind_conversation")) atHandoff = bridge.storage.get("drafts/c1");
+  };
+  await edit();
+  expect(JSON.parse(atHandoff!)).toMatchObject({ text: "edited", returnedReply: { quote } });
+  expect(app.chatReplies.peek().get("c1")).toEqual(quote);
+  const cold = await phone(await close());
+  expect(cold.app.drafts.get("c1")).toBe("edited");
+  expect(cold.app.chatReplies.peek().get("c1")).toEqual(quote);
+  expect(transmissions(cold.daemon)).toEqual([]);
+});
+
+for (const choice of ["cancel", "replace", "typed", "cancel at handoff"] as const) {
+  test(`rewind leaves a changed reply selection or existing unquoted draft alone (${choice})`, async () => {
+    const { app, bridge, close, edit } = await quotedEdit();
+    const next = { ...quote, id: "other" };
+    if (choice === "typed") app.drafts.set("c1", "newer");
+    if (choice === "cancel" || choice === "replace") app.restoreReply("c1", next);
+    if (choice === "cancel") app.clearReply("c1");
+    if (choice === "cancel at handoff") {
+      let release!: () => void;
+      bridge.handlers["channel.write"] = ({ data }) => {
+        if (data.includes("list_tasks")) return new Promise<void>(done => { release = done; });
+      };
+      app.client.send({ type: "list_tasks" });
+      await until(() => !!release);
+      const pending = edit();
+      await until(() => bridge.storage.has("drafts/c1") && !app.persist.isScheduled("drafts/c1"));
+      const recovered = app.chatReplies.peek().get("c1");
+      app.clearReply("c1");
+      release();
+      await pending;
+      expect(recovered).toEqual(quote);
+    } else await edit();
+    expect(app.chatReplies.peek().get("c1")).toBe(choice === "replace" ? next : undefined);
+    const cold = await phone(await close());
+    expect(cold.app.chatReplies.peek().has("c1")).toBe(false);
+    expect(cold.app.drafts.get("c1")).toBe(choice === "typed" ? "edited\nnewer" : "edited");
+  });
+}
+
+test("cancelling a returned quote during the rewind save never revives it on retry", async () => {
+  const { app, bridge, daemon, close, edit } = await quotedEdit();
+  let release!: () => void;
+  bridge.handlers["storage.setMany"] = ({ entries }) => {
+    if (entries["drafts/c1"]) return new Promise<void>(done => { release = done; });
+  };
+  const pending = edit();
+  await until(() => !!release);
+  app.clearReply("c1");
+  delete bridge.handlers["storage.setMany"];
+  release();
+  await expect(pending).rejects.toThrow(/draft/i);
+  expect(daemon.types()).not.toContain("unwind_conversation");
+  await edit();
+  expect(app.chatReplies.peek().has("c1")).toBe(false);
+  const cold = await phone(await close());
+  expect(cold.app.chatReplies.peek().has("c1")).toBe(false);
+  expect(cold.app.drafts.get("c1")).toBe("edited");
+});

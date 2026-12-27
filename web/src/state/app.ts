@@ -1481,11 +1481,11 @@ export class App {
   }
 
   /** Drop his reply in `convId` (the reply bar's ×). */
-  clearReply(convId: string): void {
+  clearReply(convId: string, mode: "clear" | "rollback" = "clear"): void {
     if (!this.chatReplies.peek().has(convId)) return;
     const next = new Map(this.chatReplies.peek());
     next.delete(convId);
-    this.replyVersions.set(convId, this.replyVersion(convId) + 1);
+    if (mode !== "rollback") this.replyVersions.set(convId, this.replyVersion(convId) + 1);
     this.drafts.setReturnedReply(convId);
     this.chatReplies.value = next;
   }

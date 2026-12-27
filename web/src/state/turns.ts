@@ -57,6 +57,7 @@ interface ToolTarget {
 export type RewindCheck = { ok: true; userMessageIndex: number } | { ok: false; reason: string };
 
 export interface RewindReview {
+  replyVersion: number;
   messages: readonly Msg[];
   queue: ReadonlyMap<string, QueuedMessageInfo>;
 }
@@ -275,7 +276,7 @@ export class TurnOps {
     for (const q of this.app.sidebar.queueByConv.peek().get(convId) ?? []) {
       if (!isQueuedObligation(q.automation)) queue.set(q.id, q);
     }
-    return { messages: this.app.transcripts.peek(convId)?.current.messages ?? [], queue };
+    return { messages: this.app.transcripts.peek(convId)?.current.messages ?? [], queue, replyVersion: this.app.replyVersion(convId) };
   }
 
   /** The text to edit: the message without its document envelopes (they come back as attachments). */
@@ -306,12 +307,18 @@ export class TurnOps {
     drafts.requireRestoreRoom(convId, editedText);
     const edit = this.editableParts(msg);
     const before = { text: drafts.get(convId), restoredFrom: drafts.restoredFrom(convId) };
+    // A reply belongs to the edited prompt. Do not retarget an existing
+    // draft or a reply chosen while the edit sheet was open.
+    const reply = !before.text && !before.restoredFrom && !attachments.get(convId).length
+      && !attachments.importingFor(convId).peek() && this.app.voice.phaseFor(convId) === "idle"
+      && !this.app.chatReplies.peek().has(convId) ? msg.metadata?.replyTo : undefined;
     const keys = [`drafts/${storageId(convId)}`, attachments.storageKey(convId)];
     const operationId = uuid();
     const reqId = this.app.client.newReqId("unwind");
     const pending: PendingRewind = { convId, reqId, operationId, sent: false, suppressed: false };
     this.rewinding.value = pending;
     this.app.restoreDraft(convId, editedText, edit.attachments);
+    const returned = reply && this.app.returnReply(convId, reply, reviewed.replyVersion);
     const prepared = drafts.get(convId);
     let saved = false;
     try {
@@ -346,6 +353,7 @@ export class TurnOps {
     } catch (err) {
       if (!pending.sent) {
         if (drafts.get(convId) === prepared) drafts.set(convId, before.text, before.restoredFrom);
+        if (returned && this.app.chatReplies.peek().get(convId) === reply) this.app.clearReply(convId, "rollback");
         if (edit.attachments.length) {
           const ids = new Set(edit.attachments.map(a => a.id));
           attachments.set(convId, attachments.get(convId).filter(a => !ids.has(a.id)));
