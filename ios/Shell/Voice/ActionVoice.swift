@@ -333,7 +333,7 @@ final class ActionVoice {
         let answer = VoiceServerAnswer.parse(status: response.status, state: body?["state"]?.stringValue, error: body?["error"]?.stringValue)
         switch answer {
         case .delete:
-            spool.remove(entry.id)
+            spool.remove(entry.id, delivered: true)
             report("voice_delivered", entry.id, nil)
             events.emit("actionVoice.changed")
         case .state(let state, let error):
@@ -386,7 +386,8 @@ final class ActionVoice {
 
     @discardableResult
     func retry(_ id: String) -> Bool {
-        guard var entry = spool.entries(activeId: recorder.currentId).first(where: { $0.id == id }) else { return false }
+        guard var entry = spool.entries(activeId: recorder.currentId).first(where: { $0.id == id }),
+              entry.localFailure == nil || entry.localFailure == .metadata else { return false }
         entry.retry = entry.state.isStopped ? true : entry.retry
         entry.state = .pending
         entry.error = nil
@@ -398,12 +399,17 @@ final class ActionVoice {
         return true
     }
 
-    /// The owner's explicit choice. Whale's copy goes too, when it can be reached.
-    func discard(_ id: String) {
-        spool.remove(id)
+    /// A confirmed delivery only needs local cleanup. For anything else,
+    /// request cancellation on whale when connected, even if local removal fails.
+    @discardableResult
+    func discard(_ id: String) -> Bool {
+        let cleanup = spool.removalFailure(id) == .cleanup
+        let removed = spool.remove(id, delivered: cleanup)
         events.emit("actionVoice.changed")
-        guard ssh.isConnected else { return }
-        let http = UpdateHTTPClient(ssh: ssh)
-        Task { _ = try? await http.request("DELETE", "/v1/voice/\(id)", body: nil, timeout: 10, maxBytes: 64 * 1024) }
+        if !cleanup, ssh.isConnected {
+            let http = UpdateHTTPClient(ssh: ssh)
+            Task { _ = try? await http.request("DELETE", "/v1/voice/\(id)", body: nil, timeout: 10, maxBytes: 64 * 1024) }
+        }
+        return removed
     }
 }

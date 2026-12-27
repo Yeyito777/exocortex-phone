@@ -196,7 +196,9 @@ final class Bridge {
             return .null
         }
         on("actionVoice.discard") { params in
-            shell.voice.discard(try params.string("recordingId"))
+            guard shell.voice.discard(try params.string("recordingId")) else {
+                throw BridgeError.failed("Could not confirm discard.")
+            }
             return .null
         }
 

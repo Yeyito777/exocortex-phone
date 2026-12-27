@@ -82,6 +82,40 @@ final class VoiceSpoolTests: XCTestCase {
         XCTAssertEqual(try FileManager.default.contentsOfDirectory(atPath: dir.path), [])
     }
 
+    func testRefusedRemovalKeepsTheReceiptAndBlocksUploadsAcrossRelaunch() throws {
+        for delivered in [false, true] {
+            let live = spool
+            let clip = live.audioURL("clip")
+            // A directory here deterministically refuses a file unlink.
+            try FileManager.default.createDirectory(at: clip, withIntermediateDirectories: true)
+            let pending = VoiceSpoolEntry(id: "clip", createdAt: 1, durationMs: 10, state: .pending)
+            XCTAssertTrue(live.save(pending))
+            let sidecar = dir.appendingPathComponent("clip.delivery.json")
+            let original = try Data(contentsOf: sidecar)
+            XCTAssertFalse(live.remove("clip", delivered: delivered))
+            XCTAssertThrowsError(try live.checkUpload(pending))
+            XCTAssertEqual(try Data(contentsOf: sidecar), original)
+            let relaunched = VoiceSpool(dir: dir)
+            let held = try XCTUnwrap(relaunched.entries(activeId: nil).first)
+            XCTAssertEqual(held.state, .failed)
+            XCTAssertEqual(held.localFailure, delivered ? .cleanup : .discard)
+            XCTAssertFalse(relaunched.save(pending))
+            XCTAssertThrowsError(try relaunched.checkUpload(pending))
+            try FileManager.default.removeItem(at: clip)
+            try writeWav("clip", wav(pcmBytes: 3200))
+            XCTAssertTrue(relaunched.remove("clip"))
+            XCTAssertEqual(try FileManager.default.contentsOfDirectory(atPath: dir.path), [])
+        }
+    }
+
+    func testAbsentAudioCountsAsRemovedEvenIfTheSidecarCannotBeDeleted() throws {
+        let sidecar = dir.appendingPathComponent("clip.delivery.json")
+        try FileManager.default.createDirectory(at: sidecar, withIntermediateDirectories: true)
+        XCTAssertTrue(spool.remove("clip"))
+        XCTAssertEqual(spool.entries(activeId: nil), [])
+        XCTAssertTrue(FileManager.default.fileExists(atPath: sidecar.path))
+    }
+
     func testWavReadErrorDoesNotMeanTheRecordingIsEmpty() throws {
         let unreadable = spool.audioURL("clip")
         try FileManager.default.createDirectory(at: unreadable, withIntermediateDirectories: true)

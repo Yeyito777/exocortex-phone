@@ -1,4 +1,5 @@
 import Foundation
+import Synchronization
 
 /// A delivery's state as the phone knows it. Whale owns the work once it holds
 /// the audio; the phone keeps its copy until whale says a transcript went out.
@@ -37,6 +38,8 @@ enum VoiceServerAnswer: Equatable, Sendable {
 /// A local problem shown in Settings. Nothing in this state can auto-send.
 enum VoiceLocalFailure: String, Codable, Sendable {
     case metadata
+    case discard
+    case cleanup
 }
 
 struct VoiceSpoolEntry: Codable, Equatable, Sendable {
@@ -55,8 +58,12 @@ struct VoiceSpoolEntry: Codable, Equatable, Sendable {
 /// The recordings the Action Button made, on disk until a transcript went out.
 /// `<id>.wav` is written by AudioRecorder; `<id>.delivery.json` is ours. A WAV
 /// with no delivery file is a recording cut off by a crash, recovered on list.
-struct VoiceSpool: Sendable {
+final class VoiceSpool: Sendable {
     let dir: URL
+    /// The SSH writer also checks this while files are temporarily read-only.
+    private let failedRemovals = Mutex<[String: VoiceLocalFailure]>([:])
+
+    init(dir: URL) { self.dir = dir }
 
     private func deliveryURL(_ id: String) -> URL { dir.appendingPathComponent("\(id).delivery.json") }
     func audioURL(_ id: String) -> URL { dir.appendingPathComponent("\(id).wav") }
@@ -81,7 +88,7 @@ struct VoiceSpool: Sendable {
     /// Check without recovering files or writing new metadata.
     func current(_ entry: VoiceSpoolEntry) -> VoiceSpoolEntry? {
         guard FileManager.default.isReadableFile(atPath: audioURL(entry.id).path),
-              let latest = try? saved(entry.id) else { return nil }
+              let latest = try? saved(entry.id), removalFailure(entry.id) == nil else { return nil }
         var expected = entry
         expected.notified = latest.notified
         return latest == expected ? latest : nil
@@ -97,6 +104,7 @@ struct VoiceSpool: Sendable {
 
     @discardableResult
     func save(_ entry: VoiceSpoolEntry) -> Bool {
+        guard removalFailure(entry.id) == nil else { return false }
         do {
             let data = try JSONEncoder().encode(entry)
             try data.write(to: deliveryURL(entry.id), options: [.atomic, .completeFileProtectionUntilFirstUserAuthentication])
@@ -106,10 +114,40 @@ struct VoiceSpool: Sendable {
         }
     }
 
-    func remove(_ id: String) {
-        for url in [audioURL(id), deliveryURL(id), dir.appendingPathComponent("\(id).json")] {
-            try? FileManager.default.removeItem(at: url)
+    private func markerURL(_ id: String, _ reason: VoiceLocalFailure) -> URL {
+        dir.appendingPathComponent("\(id).\(reason.rawValue)")
+    }
+
+    func removalFailure(_ id: String) -> VoiceLocalFailure? {
+        if let held = failedRemovals.withLock({ $0[id] }) { return held }
+        for reason in [VoiceLocalFailure.cleanup, .discard] {
+            if FileManager.default.fileExists(atPath: markerURL(id, reason).path) { return reason }
         }
+        return nil
+    }
+
+    private func markForRemoval(_ id: String, _ reason: VoiceLocalFailure) {
+        let url = markerURL(id, reason)
+        if !FileManager.default.fileExists(atPath: url.path) {
+            try? Data().write(to: url, options: [.atomic, .completeFileProtectionUntilFirstUserAuthentication])
+        }
+    }
+
+    /// If audio cannot be removed, keep its sidecar and never recover the WAV
+    /// as a new message. An empty marker holds it across launch when writable.
+    @discardableResult
+    func remove(_ id: String, delivered: Bool = false) -> Bool {
+        let reason: VoiceLocalFailure = delivered || removalFailure(id) == .cleanup ? .cleanup : .discard
+        failedRemovals.withLock { $0[id] = reason }
+        guard unlink(audioURL(id).path) == 0 || errno == ENOENT else {
+            markForRemoval(id, reason)
+            return false
+        }
+        for url in [deliveryURL(id), dir.appendingPathComponent("\(id).json"), markerURL(id, .discard), markerURL(id, .cleanup)] {
+            _ = unlink(url.path)
+        }
+        failedRemovals.withLock { $0[id] = nil }
+        return true
     }
 
     /// Oldest first, leaving out the recording in progress. A cut-off recording
@@ -119,7 +157,18 @@ struct VoiceSpool: Sendable {
         var result: [VoiceSpoolEntry] = []
         for name in names where name.hasSuffix(".wav") {
             let id = String(name.dropLast(4))
-            guard id != activeId, FileManager.default.isReadableFile(atPath: audioURL(id).path) else { continue }
+            guard id != activeId else { continue }
+            if let reason = removalFailure(id) {
+                // A filesystem that rejected both removal and the marker may
+                // be writable now. Leave the original sidecar untouched.
+                markForRemoval(id, reason)
+                var entry = (try? saved(id)) ?? stopped(id, reason)
+                entry.state = .failed
+                entry.localFailure = reason
+                result.append(entry)
+                continue
+            }
+            guard FileManager.default.isReadableFile(atPath: audioURL(id).path) else { continue }
             if names.contains(deliveryURL(id).lastPathComponent) {
                 // Only a missing sidecar implies a crash. Never convert a stopped
                 // or already uploaded recording into an automatic retry on read error.
