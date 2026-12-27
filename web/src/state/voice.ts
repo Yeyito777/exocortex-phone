@@ -571,8 +571,14 @@ export class VoiceStore {
         this.undoInsert.delete(draftId);
         if (drafts.get(draftId) === inserted) drafts.set(draftId, previous);
       });
-      const stored = await this.app.persist.flushDraft(`drafts/${storageId(draftId)}`);
-      if (!current()) return;
+      const draftKey = `drafts/${storageId(draftId)}`;
+      const stored = await this.app.persist.flushDraft(draftKey);
+      if (!current()) {
+        // Cancellation undid the insertion while its write was in flight.
+        // Persist the replacement even if backgrounding already flushed.
+        await this.app.persist.flushDraft(draftKey);
+        return;
+      }
       if (!stored) {
         this.undoInsert.get(draftId)?.();
         throw new Error(VOICE_TEXT.storage);

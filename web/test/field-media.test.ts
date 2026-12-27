@@ -341,7 +341,7 @@ test("cancel while the draft is being saved preserves the audio and prior text",
   delete bridge.handlers["storage.set"];
   release?.();
   await done;
-  await app.persist.flush();
+  // The foreground flush can already be over by the time storage replies.
   expect(app.drafts.get("c1")).toBe("prior");
   expect(JSON.parse(bridge.storage.get("drafts/c1")!).text).toBe("prior");
   expect(bridge.recordings.size).toBe(1);
@@ -571,4 +571,80 @@ test("recovery is durable while the provisional microphone is still stopping", a
     release();
     restored.dispose();
   }
+});
+
+for (const action of ["apply", "rollback"] as const) {
+  test(`manual ${action} protects a saved recording whose index failed to write`, async () => {
+    const { app, bridge, voice } = await ready();
+    const reloaded = () => bridge.calls.some(c => c.method === "updates." + action);
+    bridge.handlers["storage.set"] = bridge.handlers["storage.setMany"] = ({ key, entries }) => {
+      if (key === "voice/c1" || entries?.["voice/c1"]) throw new Error("locked");
+    };
+    await voice.start("c1");
+    const id = bridge.recordingId!;
+    await voice.suspend();
+    expect(voice.savedFor("c1")?.segments[0]?.recordingId).toBe(id);
+    await app.updates[action]();
+    expect(reloaded()).toBe(false);
+    expect(bridge.storage.has("voice/c1")).toBe(false);
+    delete bridge.handlers["storage.set"];
+    delete bridge.handlers["storage.setMany"];
+    await app.updates[action]();
+    expect(reloaded()).toBe(true);
+    expect(JSON.parse(bridge.storage.get("voice/c1")!).segments).toMatchObject([{ recordingId: id }]);
+  });
+
+  test(`manual ${action} cannot strand a recording before audio.start replies`, async () => {
+    const { app, bridge, voice } = await ready();
+    let release!: () => void;
+    bridge.handlers["audio.start"] = () => new Promise<void>(resolve => { release = resolve; });
+    const starting = voice.start("c1");
+    await until(() => !!release);
+    await app.updates[action]();
+    release();
+    await starting;
+    expect(bridge.calls.some(c => c.method === "updates." + action)).toBe(false);
+    expect(app.updates.error.peek()).toContain("recording");
+    await voice.suspend();
+    await app.updates[action]();
+    expect(bridge.calls.some(c => c.method === "updates." + action)).toBe(true);
+    expect(bridge.storage.has("voice/c1")).toBe(true);
+  });
+
+  test(`manual ${action} cannot drop a pending voice transcription`, async () => {
+    const { app, bridge, daemon, voice } = await ready();
+    await voice.start("c1");
+    const done = voice.finish("c1");
+    await until(() => daemon.types().includes("transcribe_audio"));
+    await app.updates[action]();
+    const early = bridge.calls.some(c => c.method === "updates." + action);
+    daemon.reply(daemon.received.find(c => c.type === "transcribe_audio")!, { type: "transcription_result", text: "kept" });
+    await done;
+    expect(early).toBe(false);
+    await app.updates[action]();
+    expect(bridge.calls.some(c => c.method === "updates." + action)).toBe(true);
+    expect(JSON.parse(bridge.storage.get("drafts/c1")!).text).toBe("kept");
+  });
+}
+
+test("a pending removal cannot erase the next saved recording in the same draft", async () => {
+  const { app, bridge, voice } = await ready();
+  await voice.start("c1");
+  await voice.suspend();
+  await app.persist.flush();
+  let release!: () => void;
+  bridge.handlers["storage.remove"] = ({ key }) => {
+    if (key === "voice/c1") return new Promise<void>(resolve => { release = resolve; });
+  };
+  voice.discard("c1");
+  await until(() => !!release);
+  await voice.start("c1");
+  const id = bridge.recordingId!;
+  await voice.suspend();
+  delete bridge.handlers["storage.remove"];
+  release();
+  await app.persist.flush();
+  expect(voice.savedFor("c1")?.segments[0]?.recordingId).toBe(id);
+  expect(bridge.storage.has("voice/c1")).toBe(true);
+  expect(JSON.parse(bridge.storage.get("voice/c1")!).segments).toMatchObject([{ recordingId: id }]);
 });

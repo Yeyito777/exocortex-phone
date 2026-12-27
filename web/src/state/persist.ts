@@ -30,7 +30,7 @@ export function keySegment(id: string): string {
 type ReadTiming = (t: { storageMs: number; parseMs: number; kb: Record<string, number> }) => void;
 
 type Producer = () => string | null;
-const isDraft = (key: string) => /^(drafts|attachments|draftcfg)\//.test(key);
+const isDraft = (key: string) => /^(drafts|attachments|draftcfg|voice)\//.test(key);
 
 export class Persist {
   private timers = new Map<string, ReturnType<typeof setTimeout>>();
@@ -76,13 +76,19 @@ export class Persist {
   }
 
   setJSON(key: string, value: unknown): Promise<void> {
-    this.cancel(key);
-    return this.bridge.call("storage.set", { key, value: JSON.stringify(value) }).then(() => {}, () => {});
+    return this.writeNow(key, JSON.stringify(value));
   }
 
   remove(key: string): Promise<void> {
+    return this.writeNow(key, null);
+  }
+
+  private writeNow(key: string, value: string | null): Promise<void> {
     this.cancel(key);
-    return this.bridge.call("storage.remove", { key }).then(() => {}, () => {});
+    // The recording index is written immediately, but a locked phone
+    // must retain it for the next flush just like a debounced draft.
+    this.pendingValues.set(key, () => value);
+    return this.flushKey(key);
   }
 
   list(prefix: string): Promise<string[]> {
