@@ -141,6 +141,9 @@ Events:
 Files under Application Support (`NSFileProtectionCompleteUntilFirstUserAuthentication`),
 atomic writes, survive bundle swaps. Keys are `/`-separated paths of
 `[A-Za-z0-9._-]` segments. Values are strings (callers JSON-encode).
+Missing keys read as null and removing them succeeds. Unreadable values and
+incomplete directory listings reject the call. Failed removals also reject,
+so protected drafts can wait for the next flush.
 
 | method | params | result |
 |---|---|---|

@@ -105,6 +105,10 @@ targets:
     platform: iOS
     sources:
       - path: UnitTests
+      - path: Shell/Capabilities/Storage.swift
+      - path: Shell/Bridge/BridgeError.swift
+      - path: Shell/Bridge/JSONValue.swift
+      - path: Shell/App/LegacyMigration.swift
       - path: Shell/Updates/LaunchGuard.swift
       - path: Shell/Updates/UpdateModels.swift
       - path: Shell/Voice/VoiceSpool.swift

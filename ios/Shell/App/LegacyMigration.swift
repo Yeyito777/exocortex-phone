@@ -59,36 +59,39 @@ enum LegacyMigration {
     static func run(storage: Storage, paths: Paths = .standard, defaults: UserDefaults = .standard) {
         var marker = loadMarker(paths)
         if marker.done { return }
-        let fm = FileManager.default
-        let hasOldData = fm.fileExists(atPath: paths.oldDrafts.path)
-            || !oldRecordingNames(paths).isEmpty
-            || defaults.object(forKey: themeDefault) != nil
-            || defaults.object(forKey: notificationsDefault) != nil
-            || fm.fileExists(atPath: paths.oldCache.path)
-        if !hasOldData && !marker.draftsCopied && !marker.settingsCopied && !marker.recordingsCopied {
-            // Fresh install: nothing to migrate, ever.
-            marker = Marker(draftsCopied: true, settingsCopied: true, recordingsCopied: true, done: true)
-            saveMarker(marker, paths)
-            return
-        }
         do {
-            try copy(&marker, storage: storage, paths: paths, defaults: defaults)
+            let recordings = try oldRecordingNames(paths)
+            let drafts: Data?
+            do {
+                drafts = try Data(contentsOf: paths.oldDrafts)
+            } catch CocoaError.fileReadNoSuchFile {
+                drafts = nil
+            }
+            let hasOldData = drafts != nil || !recordings.isEmpty
+                || defaults.object(forKey: themeDefault) != nil
+                || defaults.object(forKey: notificationsDefault) != nil
+                || FileManager.default.fileExists(atPath: paths.oldCache.path)
+            if !hasOldData && !marker.draftsCopied && !marker.settingsCopied && !marker.recordingsCopied {
+                // Fresh install: nothing to migrate, ever.
+                marker = Marker(draftsCopied: true, settingsCopied: true, recordingsCopied: true, done: true)
+                saveMarker(marker, paths)
+                return
+            }
+            try copy(&marker, storage: storage, paths: paths, defaults: defaults, drafts: drafts, recordings: recordings)
+            try cleanUp(&marker, storage: storage, paths: paths, defaults: defaults)
         } catch {
-            log.error("copy step failed (will retry next launch): \(error.localizedDescription, privacy: .public)")
-            return
+            log.error("migration deferred until next launch: \(error.localizedDescription, privacy: .public)")
         }
-        cleanUp(&marker, storage: storage, paths: paths, defaults: defaults)
     }
 
     // MARK: Copy
 
-    private static func copy(_ marker: inout Marker, storage: Storage, paths: Paths, defaults: UserDefaults) throws {
+    private static func copy(_ marker: inout Marker, storage: Storage, paths: Paths, defaults: UserDefaults,
+                             drafts: Data?, recordings: [String]) throws {
         let fm = FileManager.default
         var draftsJSON: Data?
         var draftsValid = true
-        if fm.fileExists(atPath: paths.oldDrafts.path) {
-            // Throws while the device is locked (`.complete` protection): retried later.
-            let data = try Data(contentsOf: paths.oldDrafts)
+        if let data = drafts {
             if (try? JSONSerialization.jsonObject(with: data)) is [Any] {
                 draftsJSON = data
             } else {
@@ -122,10 +125,16 @@ enum LegacyMigration {
         }
 
         if !marker.recordingsCopied {
-            let names = oldRecordingNames(paths).filter { !marker.recordings.contains($0) }
+            let names = recordings.filter { !marker.recordings.contains($0) }
             if !names.isEmpty {
                 let contexts = contextIds(draftsJSON: draftsJSON, paths: paths)
-                var entries = (storage.getNow(recordingsKey).flatMap { try? JSONSerialization.jsonObject(with: Data($0.utf8)) } as? [[String: Any]]) ?? []
+                var entries: [[String: Any]] = []
+                if let saved = try storage.getNow(recordingsKey) {
+                    guard let existing = try JSONSerialization.jsonObject(with: Data(saved.utf8)) as? [[String: Any]] else {
+                        throw CocoaError(.fileReadCorruptFile)
+                    }
+                    entries = existing
+                }
                 try fm.createDirectory(at: paths.newRecordings, withIntermediateDirectories: true)
                 for name in names {
                     let entry = try copyRecording(name, paths: paths, contexts: contexts)
@@ -210,17 +219,22 @@ enum LegacyMigration {
         return map
     }
 
-    private static func oldRecordingNames(_ paths: Paths) -> [String] {
-        let names = (try? FileManager.default.contentsOfDirectory(atPath: paths.oldRecordings.path)) ?? []
+    private static func oldRecordingNames(_ paths: Paths) throws -> [String] {
+        let names: [String]
+        do {
+            names = try FileManager.default.contentsOfDirectory(atPath: paths.oldRecordings.path)
+        } catch CocoaError.fileReadNoSuchFile {
+            return []
+        }
         return names.filter { $0.lowercased().hasSuffix(".wav") && !$0.hasPrefix(".") }.sorted()
     }
 
     // MARK: Cleanup
 
     /// Deletes originals whose storage key the web app has removed.
-    private static func cleanUp(_ marker: inout Marker, storage: Storage, paths: Paths, defaults: UserDefaults) {
+    private static func cleanUp(_ marker: inout Marker, storage: Storage, paths: Paths, defaults: UserDefaults) throws {
         guard marker.draftsCopied, marker.settingsCopied, marker.recordingsCopied else { return }
-        let pending = Set(storage.keysNow(prefix: prefix))
+        let pending = Set(try storage.keysNow(prefix: prefix))
         let fm = FileManager.default
         if !pending.contains(draftsKey), fm.fileExists(atPath: paths.oldDrafts.path) {
             do {
