@@ -712,7 +712,10 @@ export class App {
         break;
       }
       case "conversation_updated": {
-        // The transcript reconciles through message_complete/history_updated.
+        // Only an open chat is guaranteed the end of its stream.
+        if (!e.summary.streaming && this.ui.openConvId.peek() !== e.summary.id) {
+          this.transcripts.peek(e.summary.id)?.dispatch({ type: "detached_turn_ended" });
+        }
         if (updates) updates.set(e.summary.id, e.summary);
         else this.sidebar.apply(e);
         break;
@@ -752,6 +755,9 @@ export class App {
         break;
       default:
         if (this.sidebar.apply(e)) {
+          if (e.type === "conversations_list" || e.type === "conversation_moved") {
+            this.transcripts.reconcileDetached(this.ui.openConvId.peek(), this.sidebar.authConversations.peek());
+          }
           this.sidebarActions.reconcileSelection(e);
           if (e.type === "conversation_unwound") {
             const store = this.transcripts.route(e);

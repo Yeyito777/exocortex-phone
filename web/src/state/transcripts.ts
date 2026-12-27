@@ -203,6 +203,16 @@ export class Transcripts {
     }
   }
 
+  /** A closed chat no longer receives message_complete. Check only the
+   * bounded warm stores, even for a full reconnect sidebar. */
+  reconcileDetached(open: string | null, summaries: ReadonlyMap<string, { streaming: boolean }>): void {
+    for (const [id, store] of this.stores) {
+      if (id !== open && summaries.get(id)?.streaming === false && store.streaming.peek()) {
+        store.dispatch({ type: "detached_turn_ended" });
+      }
+    }
+  }
+
   /** Route a conversation-scoped daemon event to its store, if we hold one. */
   route(e: Event & { convId?: string }): TranscriptStore | undefined {
     if (!e.convId) return undefined;

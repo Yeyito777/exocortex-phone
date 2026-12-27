@@ -573,3 +573,68 @@ for (const action of ["apply", "rollback"] as const) {
     expect(JSON.parse(bridge.storage.get("drafts/c1")!).text).toBe("next");
   });
 }
+
+for (const source of ["summary", "reconnect"] as const) {
+  test(`a held send uses the latest ${source} after leaving a streaming chat`, async () => {
+    const idle = summary("c1", { ownerChat: true });
+    const { app, daemon, bridge } = await ready({ conversations: [idle, summary("c2", { ownerChat: true })] });
+    await inChat(app);
+    daemon.push({ type: "conversation_updated", summary: { ...idle, streaming: true } }, {
+      type: "streaming_started", convId: "c1", snapshotKind: "start", provider: "anthropic", model: "m", startedAt: 123, streamTurnId: "previous",
+    });
+    await until(() => !!app.transcripts.peek("c1")?.current.pending);
+    if (source === "reconnect") {
+      bridge.dropSSH();
+      await until(() => app.client.status.peek() !== "ready");
+    } else app.daemon.authByProvider.value = { anthropic: false };
+    expect(await app.submit("next")).toBe(true);
+    expect(app.heldSends.peek()).toHaveLength(1);
+    app.openConversation("c2");
+    // Unsubscribed: no streaming_stopped for c1. Only its summary survives.
+    daemon.on("send_message", (cmd, d) => d.reply(cmd, { type: "ack" }));
+    daemon.on("queue_message", (cmd, d) => d.reply(cmd, { type: "ack" }));
+    if (source === "reconnect") bridge.setSSH({ state: "connected" });
+    else {
+      daemon.push({ type: "conversation_updated", summary: idle });
+      await until(() => !app.sidebar.conversations.peek().get("c1")?.streaming);
+      app.daemon.authByProvider.value = { anthropic: true };
+    }
+    await until(() => sent(daemon, "queue_message").length + sent(daemon, "send_message").length > 0);
+    expect(sent(daemon, "queue_message")).toEqual([]);
+    expect(sent(daemon, "send_message")).toMatchObject([{ convId: "c1", text: "next" }]);
+  });
+}
+
+test("reopening a chat that finished offscreen no longer shows a stale live turn while loading", async () => {
+  const { app, daemon } = await ready({ conversations: [summary("c1"), summary("c2")] });
+  await inChat(app);
+  daemon.push({ type: "streaming_started", convId: "c1", provider: "anthropic", model: "m", startedAt: 123, streamTurnId: "previous" },
+    { type: "text_chunk", convId: "c1", text: "partial" });
+  await until(() => !!app.transcripts.peek("c1")?.current.pending);
+  daemon.push({ type: "conversation_updated", summary: summary("c1", { streaming: false }) });
+  await app.client.probe();
+  // While subscribed, a terminal event with final blocks may still follow.
+  expect(app.isStreaming("c1")).toBe(true);
+  await inChat(app, "c2");
+  daemon.push({ type: "conversation_updated", summary: summary("c1", { streaming: false }) });
+  await app.client.probe();
+  daemon.on("load_conversation", () => {});
+  app.openConversation("c1");
+  expect(app.transcripts.peek("c1")?.loading.peek()).toBe(true);
+  expect(app.isStreaming("c1")).toBe(false);
+  expect(app.sidebar.localStreaming.peek()).toBeNull();
+  expect(app.transcripts.peek("c1")?.current.pending).toBeNull();
+});
+
+test("an idle sidebar cannot clear a direct send before its receipt arrives", async () => {
+  const { app, daemon } = await ready({ conversations: [summary("c1"), summary("c2")] });
+  await inChat(app);
+  const delivery = app.submit("first");
+  await until(() => sent(daemon, "send_message").length === 1);
+  await inChat(app, "c2");
+  daemon.push({ type: "conversation_updated", summary: summary("c1", { streaming: false }) });
+  await app.client.probe();
+  expect(app.isStreaming("c1")).toBe(true);
+  daemon.reply(daemon.received.find(c => c.type === "send_message")!, { type: "ack" });
+  expect(await delivery).toBe(true);
+});

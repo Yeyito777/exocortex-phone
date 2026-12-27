@@ -50,6 +50,7 @@ export type TranscriptAction =
   /** Replay/compaction started locally: an empty live tail (no user row) until the daemon's stream adopts it. */
   | { type: "local_turn_start"; startedAt: number; model?: string; compaction?: boolean }
   | { type: "local_turn_failed"; startedAt: number }
+  | { type: "detached_turn_ended" }
   | { type: "hydrate_cache"; state: TranscriptState }
   /** A client-side notice ("✗ …" errors, queue notices): after the live turn while streaming (PAR-129, PAR-161). */
   | { type: "local_notice"; text: string; color?: string; id: string }
@@ -413,6 +414,14 @@ export function reduceTranscript(state: TranscriptState, input: TranscriptInput)
         hydrated: true,
       };
       return { ...state, pending, retry: null, ...(input.compaction ? { compactionStartedAt: input.startedAt } : {}) };
+    }
+    case "detached_turn_ended": {
+      const p = state.pending;
+      if (!p || (!p.metadata.streamTurnId && state.messages.some(m =>
+        m.kind === "user" && m.optimistic && m.metadata?.startedAt === p.metadata.startedAt))) return state;
+      // A sidebar summary does not contain the final blocks. Leave the
+      // completed answer to the next load instead of committing a fragment.
+      return finishStream(state);
     }
     case "local_turn_failed": {
       const p = state.pending;
