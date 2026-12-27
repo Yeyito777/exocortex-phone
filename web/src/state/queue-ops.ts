@@ -36,7 +36,7 @@ export function sameQueuedContent(a: QueuedMessageInfo, b: QueuedMessageInfo | u
 /** Mirrors shared/history-delta.queueContentHash. A peer can still edit
  * after beforeWrite, while our command is crossing the wire. Hash one image
  * at a time to avoid encoding the entire attachment tray at once. */
-async function queuePreconditions(q: QueuedMessageInfo) {
+export async function queuePreconditions(q: QueuedMessageInfo) {
   const images: [string, string][] = [];
   for (const image of q.images ?? []) images.push([image.mediaType, await digestHex(image.base64)]);
   const expectedContent = await digestHex(JSON.stringify([q.convId, q.text, q.replyTo, images]));

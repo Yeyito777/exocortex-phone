@@ -203,6 +203,18 @@ try {
   await edited.fill("unsent edit");
   await page.evaluate(() => {
     const app = (window as any).__exoApp as App;
+    app.handleEvent({ type: "queue_updated", messages: [
+      { id: "q-peer", convId: "b", text: "queued by a peer", createdAt: 1, source: "daemon", timing: "next-turn" },
+    ] });
+  });
+  await page.locator(".rewind-confirm").tap();
+  await page.locator(".sheet-form .sheet-error").waitFor();
+  assert.equal(await page.evaluate(() => (window as any).unwinds), 0);
+  assert.match(await page.locator(".sheet-form .sheet-error").innerText(), /queue changed/i);
+  assert.equal(await edited.inputValue(), "unsent edit");
+  await page.evaluate(() => {
+    const app = (window as any).__exoApp as App;
+    app.handleEvent({ type: "queue_updated", messages: [] });
     app.handleEvent({
       type: "history_updated", convId: "b", contextTokens: 1, toolOutputsIncluded: false,
       entries: [{ type: "user", text: "Question to edit", unwindFingerprint: "original" },
@@ -210,12 +222,11 @@ try {
     });
   });
   await page.locator(".rewind-confirm").tap();
-  await page.locator(".sheet-form .sheet-error").waitFor();
+  await page.locator(".sheet-form .sheet-error").filter({ hasText: /conversation changed/i }).waitFor();
   assert.equal(await page.evaluate(() => (window as any).unwinds), 0);
-  assert.match(await page.locator(".sheet-form .sheet-error").innerText(), /conversation changed/i);
   assert.equal(await edited.inputValue(), "unsent edit");
   assert.deepEqual(errors, []);
-  console.log("Rewind preserved the peer turn that finished under the editor.");
+  console.log("Rewind preserved the queued prompt and peer turn received under the editor.");
 } finally {
   await browser.close();
 }

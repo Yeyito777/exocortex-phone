@@ -1235,17 +1235,68 @@ describe("turns", () => {
         historyStartIndex: 14, historyStartUserIndex: 7, historyTotalEntries: 14 + entries.length, hasOlderHistory: true,
       } });
       if (mode === "live echo") app.handleEvent({ type: "user_message", convId: "c1", text: "not canonical", startedAt: 90, messageId: "new-id" });
-      const reviewed = app.transcripts.get("c1").current.messages;
-      const target = reviewed[2] as UserMsg;
+      const reviewed = app.turns.reviewRewind("c1");
+      const target = reviewed.messages[2] as UserMsg;
       daemon.on("unwind_conversation", (cmd, d) => d.reply(cmd, { type: "error", message: "A newer message arrived." }));
       await expect(app.turns.rewind("c1", target, "edited", reviewed)).rejects.toThrow("A newer message arrived.");
       const sent = daemon.received.filter(c => c.type === "unwind_conversation");
       expect(sent).toHaveLength(1);
       expect(sent[0]).toMatchObject({ userMessageIndex: 8, targetFingerprint: "fp-30", expectedStartedAt: 30 });
+      expect(sent[0]?.expectedQueue).toEqual([]);
       expect(sent[0]?.expectedLastUser).toEqual(mode === "legacy"
         ? { index: 10 } : { index: 10, startedAt: 70, messageId: "last-id", fingerprint: "fp-70" });
       expect(app.drafts.get("c1")).toBe("edited");
-      expect(app.transcripts.get("c1").current.messages).toEqual(reviewed);
+      expect(app.transcripts.get("c1").current.messages).toEqual([...reviewed.messages]);
+    });
+  }
+
+  test("rewind names only this chat’s reviewed queue, including photo order, quote and timing", async () => {
+    const { app, daemon } = await ready({ entries: [USER("one", 10)] });
+    const target = app.transcripts.get("c1").current.messages[0] as UserMsg;
+    const q = { id: "q", convId: "c1", text: "text q", timing: "message-end" as const, source: "daemon" as const, createdAt: 1 };
+    const photos = { ...q, id: "photos", text: "雪\n📎", timing: "next-turn" as const, replyTo: "quote",
+      images: [IMG, { mediaType: "image/jpeg" as const, base64: "AQID", sizeBytes: 3 }] };
+    app.handleEvent({ type: "queue_updated", messages: [q, photos, { ...q, id: "other", convId: "c2" }] });
+    daemon.on("unwind_conversation", (cmd, d) => d.reply(cmd, { type: "error", message: "Queue changed in transit." }));
+    const attempt = app.turns.rewind("c1", target, "edited");
+    // An unrelated chat, new protected obligation and reordered identical
+    // rows don't invalidate what the user reviewed.
+    app.handleEvent({ type: "queue_updated", messages: [
+      { ...photos, images: photos.images.map(image => ({ ...image })) }, { ...q },
+      { ...q, id: "task", automation: { kind: "background_task_completion" } },
+    ] });
+    await expect(attempt).rejects.toThrow("Queue changed in transit.");
+    expect(daemon.received.find(c => c.type === "unwind_conversation")?.expectedQueue).toEqual([
+      { id: "q", timing: "message-end", content: "064f52175c31d70d05fc67e38af15ab13bad0bf51cbc1fff1bcd361c06e70846" },
+      { id: "photos", timing: "next-turn", content: "744d08b232a38ec0f4b82af5c73169e03db867bf496291314cd78f3d87ad0128" },
+    ]);
+    expect(app.drafts.get("c1")).toBe("edited");
+  });
+
+  for (const change of ["new", "text", "photo", "timing"] as const) {
+    test(`rewind refuses a peer queue change behind an upload (${change})`, async () => {
+      const { app, bridge, daemon } = await ready({ entries: [USER("one", 10)] });
+      const target = app.transcripts.get("c1").current.messages[0] as UserMsg;
+      const q = { id: "q", convId: "c1", text: "mine", timing: "message-end" as const, source: "daemon" as const, createdAt: 1 };
+      app.handleEvent({ type: "queue_updated", messages: change === "new" ? [] : [q] });
+      let release!: () => void;
+      bridge.handlers["channel.write"] = ({ data }) => {
+        if (data.includes("list_tasks")) return new Promise<void>(resolve => { release = resolve; });
+      };
+      app.client.send({ type: "list_tasks" });
+      daemon.on("unwind_conversation", (cmd, d) => d.reply(cmd, { type: "error", message: "unexpected rewind" }));
+      app.drafts.set("c1", "keep");
+      const attempt = app.turns.rewind("c1", target, "edited").catch((e: Error) => e);
+      await until(() => !!release && bridge.storage.has("drafts/c1"));
+      const peer = change === "text" ? { ...q, text: "peer edit" } : change === "timing" ? { ...q, timing: "next-turn" as const }
+        : change === "photo" ? { ...q, images: [IMG] } : q;
+      app.handleEvent({ type: "queue_updated", messages: [peer] });
+      release();
+      expect(await attempt).toBeInstanceOf(Error);
+      expect(daemon.types()).not.toContain("unwind_conversation");
+      expect(app.sidebar.queue.peek()).toEqual([peer]);
+      expect(app.drafts.get("c1")).toBe("keep");
+      expect(JSON.parse(bridge.storage.get("drafts/c1")!).text).toBe("keep");
     });
   }
 
@@ -1331,11 +1382,11 @@ describe("turns", () => {
       extra: { historyStartIndex: 2, historyStartUserIndex: 1, historyTotalEntries: 4, hasOlderHistory: true },
     });
     const store = app.transcripts.get("c1");
-    const reviewed = store.current.messages;
+    const reviewed = app.turns.reviewRewind("c1");
     store.dispatch({ type: "conversation_history_loaded", convId: "c1", entries: [USER("earlier", 1), AI("old", 2)],
       historyStartIndex: 0, historyStartUserIndex: 0, historyEndIndex: 2, historyTotalEntries: 4, hasOlderHistory: false });
     daemon.on("unwind_conversation", (cmd, d) => d.reply(cmd, { type: "error", message: "received" }));
-    await expect(app.turns.rewind("c1", reviewed[0] as UserMsg, "edited", reviewed)).rejects.toThrow("received");
+    await expect(app.turns.rewind("c1", reviewed.messages[0] as UserMsg, "edited", reviewed)).rejects.toThrow("received");
     expect(daemon.received.find(c => c.type === "unwind_conversation")).toMatchObject({ userMessageIndex: 1 });
   });
 

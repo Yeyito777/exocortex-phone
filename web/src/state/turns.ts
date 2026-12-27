@@ -9,13 +9,14 @@
  * are stream/history events ignored (they describe the suffix being deleted).
  */
 import { signal } from "@preact/signals";
-import type { Event, TrimMode } from "../daemon/types";
-import { outstandingToolCallIds } from "../daemon/protocol/messages";
+import type { Event, QueuedMessageInfo, TrimMode } from "../daemon/types";
+import { isQueuedObligation, outstandingToolCallIds } from "../daemon/protocol/messages";
 import { uuid } from "../util/id";
 import type { App } from "./app";
 import { fromImageAttachments, splitEnvelopes, type ComposerAttachment } from "./attachments";
 import { sameAssistantWork } from "./transcript/elided";
 import type { Msg, UserMsg } from "./transcript/model";
+import { queuePreconditions, sameQueuedContent } from "./queue-ops";
 import { storageId } from "./drafts";
 
 export const STOP_TIMEOUT_MS = 12_000;
@@ -28,6 +29,7 @@ export const TURN_TEXT = {
   notRewindable: "This message cannot safely be rewound. Reload its complete history or stop generation first.",
   draftNotSaved: "Your draft could not be saved, so the rewind was not performed. Try again.",
   historyChanged: "The conversation changed. Review it before rewinding.",
+  queueChanged: "The queue changed. Review it before rewinding.",
 } as const;
 
 /** Events that describe the suffix a pending rewind is deleting (TUI EVENTS_SUPERSEDED_BY_PENDING_UNWIND, minus loads). */
@@ -52,6 +54,11 @@ interface ToolTarget {
 }
 
 export type RewindCheck = { ok: true; userMessageIndex: number } | { ok: false; reason: string };
+
+export interface RewindReview {
+  messages: readonly Msg[];
+  queue: ReadonlyMap<string, QueuedMessageInfo>;
+}
 
 /** Rewind deletes the whole suffix. Older pages, local notices and
  * fetching the hidden work of the same response don't change that suffix. */
@@ -207,6 +214,16 @@ export class TurnOps {
     return { ok: true, userMessageIndex: userIndex };
   }
 
+  /** Capture both sets of messages the daemon can discard when the sheet opens.
+   * Automation obligations survive a rewind, even if they arrive later. */
+  reviewRewind(convId: string): RewindReview {
+    const queue = new Map<string, QueuedMessageInfo>();
+    for (const q of this.app.sidebar.queueByConv.peek().get(convId) ?? []) {
+      if (!isQueuedObligation(q.automation)) queue.set(q.id, q);
+    }
+    return { messages: this.app.transcripts.peek(convId)?.current.messages ?? [], queue };
+  }
+
   /** The text to edit: the message without its document envelopes (they come back as attachments). */
   editableParts(msg: UserMsg): { text: string; attachments: ComposerAttachment[] } {
     const { text, files } = splitEnvelopes(msg.text);
@@ -217,7 +234,7 @@ export class TurnOps {
    * PAR-267: protect the edit in the draft, then unwind. Throws a user-facing
    * error (nothing was unwound) or resolves when the daemon applied it.
    */
-  async rewind(convId: string, msg: UserMsg, editedText: string, reviewed: readonly Msg[] = this.app.transcripts.peek(convId)?.current.messages ?? []): Promise<void> {
+  async rewind(convId: string, msg: UserMsg, editedText: string, reviewed = this.reviewRewind(convId)): Promise<void> {
     const check = this.canRewind(convId, msg);
     if (!check.ok) throw new Error(check.reason);
     const images = msg.images ?? [];
@@ -226,7 +243,10 @@ export class TurnOps {
     if (!drafts.isLoaded || attachments.loadState.peek() !== "ok") throw new Error(TURN_TEXT.draftNotSaved);
     const requireReviewed = () => {
       const current = this.app.transcripts.peek(convId)?.current.messages;
-      if (!current || !sameSuffix(msg, reviewed, current)) throw new Error(TURN_TEXT.historyChanged);
+      if (!current || !sameSuffix(msg, reviewed.messages, current)) throw new Error(TURN_TEXT.historyChanged);
+      for (const q of this.app.sidebar.queueByConv.peek().get(convId) ?? []) {
+        if (!isQueuedObligation(q.automation) && !sameQueuedContent(q, reviewed.queue.get(q.id))) throw new Error(TURN_TEXT.queueChanged);
+      }
     };
     requireReviewed();
     drafts.requireRestoreRoom(convId, editedText);
@@ -243,10 +263,17 @@ export class TurnOps {
     try {
       saved = await persist.flushDrafts(keys);
       if (!saved) throw new Error(TURN_TEXT.draftNotSaved);
+      // Send even an empty list. A first prompt can arrive in transit.
+      const expectedQueue = [];
+      for (const q of reviewed.queue.values()) {
+        const { expectedContent, expectedTiming } = await queuePreconditions(q);
+        expectedQueue.push({ id: q.id, content: expectedContent, timing: expectedTiming });
+      }
       await this.app.client.request({
         type: "unwind_conversation", reqId, operationId, convId, userMessageIndex: check.userMessageIndex,
         targetFingerprint: msg.unwindFingerprint!,
-        expectedLastUser: lastReviewedUser(reviewed, msg, check.userMessageIndex),
+        expectedLastUser: lastReviewedUser(reviewed.messages, msg, check.userMessageIndex),
+        expectedQueue,
         ...(msg.metadata?.startedAt !== undefined ? { expectedStartedAt: msg.metadata.startedAt } : {}),
       }, {
         timeoutMs: UNWIND_TIMEOUT_MS,

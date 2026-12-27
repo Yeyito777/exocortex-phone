@@ -6,7 +6,8 @@
 import { useEffect, useRef, useState } from "preact/hooks";
 import { findCommand } from "../../commands/registry";
 import type { App } from "../../state/app";
-import type { Msg, UserMsg } from "../../state/transcript/model";
+import type { RewindReview } from "../../state/turns";
+import type { UserMsg } from "../../state/transcript/model";
 import { useApp } from "../context";
 import { openActionSheet, openSheet, type SheetAction } from "../overlay/overlay";
 import { IconBackground, IconPencil, IconRewind } from "../icons";
@@ -25,7 +26,7 @@ export function openRewindSheet(app: App, convId: string, msg: UserMsg): void {
     return;
   }
   let busy = false;
-  const reviewed = app.transcripts.get(convId).current.messages;
+  const reviewed = app.turns.reviewRewind(convId);
   openSheet((close) => <RewindSheet convId={convId} msg={msg} reviewed={reviewed} onDone={close} setBusy={(b) => { busy = b; }} />, {
     title: "Edit sent message",
     canClose: () => !busy,
@@ -33,7 +34,7 @@ export function openRewindSheet(app: App, convId: string, msg: UserMsg): void {
 }
 
 function RewindSheet({ convId, msg, reviewed, onDone, setBusy }: {
-  convId: string; msg: UserMsg; reviewed: readonly Msg[]; onDone: () => void; setBusy(b: boolean): void;
+  convId: string; msg: UserMsg; reviewed: RewindReview; onDone: () => void; setBusy(b: boolean): void;
 }) {
   const app = useApp();
   const parts = useRef(app.turns.editableParts(msg)).current;
