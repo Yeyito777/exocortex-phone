@@ -86,6 +86,8 @@ function uncertainDelivery(err: unknown): boolean {
 }
 
 const OLDER_PAGE_TURNS = 15;
+/** A protected store may remain unreadable for a whole session. */
+const EARLY_RECEIPT_LIMIT = 8192;
 /** A chat send held while the link is down (TUI sendecho.ts holdOfflineSend, F9). */
 export interface HeldSend {
   id: string;
@@ -1345,13 +1347,18 @@ export class App {
   /** Outside Chat, a failed send lives in the composer alone. Hold only ids
    * from live events that beat the protected draft read, never their payloads. */
   private reconcileMessages(e?: Event): void {
-    if (!this.drafts.isLoaded || this.attachments.loadState.peek() !== "ok" || this.failedStorage.loadState.peek() === "loading") {
-      if (e && this.draftStorageState === "loading") someReceipt(e, (conv, id, at) => {
+    const waiting = !this.drafts.isLoaded || this.attachments.loadState.peek() !== "ok";
+    const failures = this.failedStorage.loadState.peek();
+    // Settings can retry a failed read much later. The daemon needn't
+    // repeat a receipt that arrived while the phone was locked.
+    if (e && (waiting || failures !== "ok")) {
+      someReceipt(e, (conv, id, at) => {
         this.earlyMessageKeys.add(messageKey(conv, id, at));
+        if (this.earlyMessageKeys.size > EARLY_RECEIPT_LIMIT) this.earlyMessageKeys.delete(this.earlyMessageKeys.values().next().value!);
         return false;
       });
-      return;
     }
+    if (waiting || failures === "loading") return;
     for (const [draftId, receipt] of this.drafts.restoredPrompts()) {
       if (!("messageKey" in receipt)) continue;
       if (this.earlyMessageKeys.has(receipt.messageKey)

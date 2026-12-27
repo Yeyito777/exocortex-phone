@@ -641,6 +641,60 @@ test("a listed but unreadable Chat refusal survives a later refusal in a differe
   expect(app.failedSends.peek()[0]?.images).toMatchObject([{ base64: picture.base64 }]);
 });
 
+for (const key of ["drafts/c1", "attachments/c1", "chat/failedSends"]) {
+  test(`an exact receipt after a failed read of ${key} still settles on Retry`, async () => {
+    const chat = key === "chat/failedSends";
+    const { app, bridge, entry } = await loseReply(!chat, chat ? "chat" : "messages");
+    await app.flush();
+    app.dispose();
+    const cold = new FakeBridge();
+    for (const [key, value] of bridge.storage) cold.storage.set(key, value);
+    cold.handlers["storage.getMany"] = ({ keys }) => {
+      if (keys.includes(key)) return { [key]: null };
+    };
+    await cold.start();
+    const next = running = new App(cold);
+    await next.hydrate();
+    await next.loadDraftStorage();
+    expect(next.draftStorageState).toBe("failed");
+    next.handleEvent({ type: "history_updated", convId: "c1", entries: [entry], historyTotalEntries: 1 } as Event);
+    delete cold.handlers["storage.getMany"];
+    await next.loadDraftStorage();
+    await next.flush();
+    expect(next.draftStorageState).toBe("ok");
+    expect(next.failedSends.peek()).toEqual([]);
+    expect(next.drafts.get("c1")).toBe("");
+    expect(next.attachments.get("c1")).toEqual([]);
+    expect(cold.storage.has("drafts/c1")).toBe(false);
+    expect(cold.storage.has("attachments/c1")).toBe(false);
+    expect(cold.calls.some(c => c.method === "channel.write")).toBe(false);
+  });
+}
+
+for (const change of ["receipt clock", "new draft"]) {
+  test(`Retry after a late receipt does not clear a changed ${change}`, async () => {
+    const { app, bridge, entry } = await loseReply(false, "messages");
+    await app.flush();
+    app.dispose();
+    const cold = new FakeBridge();
+    for (const [key, value] of bridge.storage) cold.storage.set(key, value);
+    cold.handlers["storage.list"] = ({ prefix }) => {
+      if (prefix === "attachments/") throw Error("locked");
+    };
+    await cold.start();
+    const next = running = new App(cold);
+    await next.hydrate();
+    await next.loadDraftStorage();
+    if (change === "receipt clock") entry.metadata.startedAt!++;
+    next.handleEvent({ type: "history_updated", convId: "c1", entries: [entry], historyTotalEntries: 1 } as Event);
+    if (change === "new draft") next.drafts.set("c1", "my edit");
+    delete cold.handlers["storage.list"];
+    await next.loadDraftStorage();
+    expect(next.drafts.get("c1")).toBe(change === "new draft" ? "my edit" : "bus");
+    expect(next.attachments.get("c1")).toEqual([picture]);
+  });
+}
+
 test("a live receipt clears a restored draft even if its Chat refusal needs a second read", async () => {
   const { app, bridge, entry } = await loseReply(false);
   await app.flush();
