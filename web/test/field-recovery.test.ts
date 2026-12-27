@@ -1706,3 +1706,30 @@ test("a new chat confirmed while a dictation is saving cannot return as a second
   const saved = await close();
   expect(saved.has("drafts/draft.root")).toBe(false);
 });
+
+for (const locked of ["start", "follow"] as const) {
+  test(`Retry remembers a verified first prompt while the ${locked} copy is locked`, async () => {
+    const { saved, id } = await interruptedCreation(true);
+    const records = [...saved].filter(([k]) => k.startsWith("chat/heldSends/")).map(([key, value]) => ({ key, ...JSON.parse(value) }));
+    const first = records.find(row => row.text === "start");
+    const lockedKey = records.find(row => (row.original ?? row.text) === locked).key;
+    const { app, bridge, daemon, close } = await phone(saved, undefined, b => {
+      b.handlers["storage.get"] = p => { if (p.key === lockedKey) throw Error("locked"); };
+    });
+    expect(app.draftStorageState).toBe("failed");
+    app.handleEvent({
+      type: "history_updated", convId: id, historyStartUserIndex: 0, historyStartIndex: 0, contextTokens: 1, toolOutputsIncluded: false,
+      entries: [{ type: "user", text: "start", images: [image], metadata: { startedAt: first.at, endedAt: first.at, tokens: 0, model: "m" } }],
+    });
+    await app.loadDraftStorage(); // still locked, and the daemon need not send the same history again
+    delete bridge.handlers["storage.get"];
+    await app.loadDraftStorage();
+    expect(app.draftStorageState).toBe("ok");
+    expect(app.chatRecovery.rows.peek().map(row => row.original ?? row.text)).toEqual(["follow", "still typing"]);
+    expect(app.chatRecovery.rows.peek().every(row => row.convId === id && !row.creation)).toBe(true);
+    expect(transmissions(daemon)).toEqual([]);
+    const cold = await phone(await close());
+    expect(cold.app.chatRecovery.rows.peek()).toHaveLength(2);
+    expect(cold.app.chatRecovery.rows.peek().every(row => !row.creation)).toBe(true);
+  });
+}

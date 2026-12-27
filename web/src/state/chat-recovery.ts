@@ -7,7 +7,7 @@ import type { SSHState } from "../bridge/types";
 import type { DisplayEntry, Event, MessageQuote } from "../daemon/types";
 import { uuid } from "../util/id";
 import type { App, ChatSubmission, FailedSend } from "./app";
-import { toImageAttachments, type ComposerAttachment } from "./attachments";
+import { MAX_MESSAGE_BYTES, toImageAttachments, type ComposerAttachment } from "./attachments";
 import { storageId, type DraftLoadState } from "./drafts";
 import { HELD_SENDS_PREFIX, keySegment } from "./persist";
 import { messageKey, someReceipt } from "./receipts";
@@ -67,6 +67,7 @@ export class ChatRecovery {
   private loading?: Promise<void>;
   private readonly early = new Set<string>();
   private readonly initial = new Map<string, { scope: string; convId: string; first: FirstUser }>();
+  private readonly confirmedCreations = new Map<string, { scope: string; convId: string }>();
   private order = 0;
 
   constructor(private readonly app: App) {}
@@ -133,14 +134,22 @@ export class ChatRecovery {
       || (head.images?.length ?? 0) !== (first.images?.length ?? 0)
       || head.images?.some((photo, i) => !photo.base64 || photo.base64 !== first.images?.[i]?.base64
         || photo.mediaType !== first.images[i]?.mediaType)) return;
+    // Another file from this creation can still be locked. Retain only
+    // the verified group identity for it until a complete read succeeds.
+    this.initial.delete(scope + convId);
+    if (this.loadState.peek() !== "ok") this.confirmedCreations.set(head.id, { scope, convId });
+    this.adoptFollowUps(scope, convId, head.id);
+    this.retire(head.id, true);
+  }
+
+  private adoptFollowUps(scope: string, convId: string, firstId: string): void {
     this.saved.value = this.saved.peek().map(row => {
-      if (row === head || row.scope !== scope || row.convId !== convId || row.creation?.firstId !== head.id) return row;
+      if (row.id === firstId || row.scope !== scope || row.convId !== convId || row.creation?.firstId !== firstId) return row;
       const record = { ...this.copies.get(row.id)!, creation: undefined };
       this.copies.set(row.id, record);
       void this.app.persist.setJSON(keyFor(row.id), record);
       return bubble(record);
     });
-    this.retire(head.id, true);
   }
 
   /** A full device can still delete files. Keep the saved composer until
@@ -277,9 +286,14 @@ export class ChatRecovery {
       });
       if (kept.length) this.saved.value = [...this.saved.peek(), ...kept].sort((a, b) => a.at - b.at || a.order - b.order);
     } catch { failed = true; }
+    for (const [id, { scope, convId }] of this.confirmedCreations) this.adoptFollowUps(scope, convId, id);
     for (const { scope, convId, first } of this.initial.values()) this.settleCreation(scope, convId, first);
-    this.initial.clear();
-    if (!failed) { this.skip.clear(); this.early.clear(); }
+    if (!failed) {
+      this.initial.clear();
+      this.confirmedCreations.clear();
+      this.skip.clear();
+      this.early.clear();
+    }
     this.loadState.value = failed ? "failed" : "ok";
   }
 
@@ -291,8 +305,19 @@ export class ChatRecovery {
     if (event.type === "conversation_loaded" || event.type === "conversation_history_loaded" || event.type === "history_updated") {
       const first = (event.historyStartUserIndex ?? event.historyStartIndex) === 0 && event.entries.find(e => e.type === "user");
       if (first) {
-        if (this.loadState.peek() === "loading") {
-          this.initial.set(scope + event.convId, { scope, convId: event.convId, first });
+        if (waiting && first.metadata?.startedAt !== undefined && !first.metadata.directSendId
+          && !first.metadata.queueEntryId && !first.metadata.automation && !first.images?.some(photo => !photo.base64)) {
+          // Retry may be much later. Bound the combined text and photo
+          // payloads as well as the number of candidate histories.
+          const key = scope + event.convId;
+          this.initial.delete(key);
+          this.initial.set(key, { scope, convId: event.convId, first });
+          let remaining = MAX_MESSAGE_BYTES * 2;
+          for (const [k, entry] of [...this.initial].reverse()) {
+            remaining -= entry.first.text.length;
+            for (const photo of entry.first.images ?? []) remaining -= photo.base64?.length ?? 0;
+            if (remaining < 0) this.initial.delete(k);
+          }
           if (this.initial.size > 8) this.initial.delete(this.initial.keys().next().value!);
         }
         this.settleCreation(scope, event.convId, first);
