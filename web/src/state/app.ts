@@ -624,6 +624,7 @@ export class App {
   private reloadBlocker(): string | null {
     if (this.heldSends.peek().length || this.flushing || this.composer.submitting.peek().size) return "Waiting for pending messages to finish sending.";
     if (this.voice.busy || this.voice.jobs.peek().size) return "Waiting for voice recording or transcription to finish.";
+    if (this.turns.rewinding.peek()) return "Waiting for conversation rewind to finish.";
     if (this.queueOps.pullingBack) return "Waiting for a queued message to return to its draft.";
     if (this.attachments.hasImports) return "Waiting for attachments to finish importing.";
     if (this.drafts.hasDeferredEdits || this.attachments.hasDeferredEdits || this.generation.hasDeferredEdits) {
@@ -634,7 +635,6 @@ export class App {
 
   private safeToReload(): boolean {
     if (this.ui.touching.value || this.ui.paging.value || this.ui.sheetOpen.value) return false;
-    if (this.turns.rewinding.peek()) return false;
     return !this.reloadBlocker();
   }
 

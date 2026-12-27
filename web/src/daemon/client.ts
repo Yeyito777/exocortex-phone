@@ -62,6 +62,8 @@ export class RequestTimeoutError extends Error {
 }
 
 export interface RequestOptions {
+  /** Recheck a mutation at native handoff. Throw to reject only this request. */
+  beforeWrite?: () => void;
   /** Withdraw queued writes and stop waiting. Cannot recall a write already handed to native. */
   signal?: AbortSignal;
   /** Only for a single newest page. Held until its reply, timeout or disconnect. */
@@ -91,6 +93,7 @@ export interface DaemonClientOptions {
 }
 
 interface Pending {
+  beforeWrite?: () => void;
   stop?: Extract<Command, { type: "abort" }>;
   reqId: string;
   deadline: number;
@@ -286,7 +289,7 @@ export class DaemonClient {
         ? { base, retry: withId } : undefined;
       const stop = withId.type === "abort" && withId.expectedTurnId ? withId : undefined;
       const pending: Pending = {
-        reqId, stop, history, type: cmd.type, generation: this.generation,
+        reqId, stop, history, type: cmd.type, generation: this.generation, beforeWrite: options.beforeWrite,
         resolve: resolve as (e: Event) => void, reject, accept: options.accept, resolveOn: options.resolveOn,
         deadline: started + timeoutMs, expire, timer: setTimeout(expire, remaining),
       };
@@ -451,6 +454,14 @@ export class DaemonClient {
       if (pending) {
         if (this.pending.get(pending.reqId) !== pending) return;
         if (Date.now() >= pending.deadline) return pending.expire();
+        try {
+          pending.beforeWrite?.();
+        } catch (err) {
+          this.pending.delete(pending.reqId);
+          clearTimeout(pending.timer);
+          pending.reject(err instanceof Error ? err : new Error(errorText(err)));
+          return;
+        }
       }
       return this.bridge.call("channel.write", { channelId, data });
     }).catch((err) => {

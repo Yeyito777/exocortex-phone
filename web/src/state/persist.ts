@@ -184,8 +184,14 @@ export class Persist {
       : this.bridge.call("storage.set", { key, value }), drafts);
   }
 
-  /** Write every scheduled value now (before reload / backgrounding). */
-  async flush(mode?: "pagehide"): Promise<void> {
+  /** Flush a protected edit and its files in order with earlier saves. */
+  async flushDrafts(keys: readonly string[]): Promise<boolean> {
+    await this.flush(undefined, new Set(keys));
+    return keys.every(key => !this.pendingValues.has(key));
+  }
+
+  /** Write scheduled values now (before reload / backgrounding). */
+  async flush(mode?: "pagehide", only?: ReadonlySet<string>): Promise<void> {
     // Normally order background writes. A dying document may never run a
     // continuation, so pagehide must dispatch the newest values synchronously.
     if (mode !== "pagehide") {
@@ -195,8 +201,10 @@ export class Persist {
     const drafts = new Map<string, Producer>();
     const jobs: Promise<void>[] = [];
     for (const [key, produce] of this.pendingValues) {
+      if (only && !only.has(key)) continue;
       const t = this.timers.get(key);
       if (t) clearTimeout(t);
+      this.timers.delete(key);
       const protectedDraft = isDraft(key);
       if (!protectedDraft) this.pendingValues.delete(key);
       try {
@@ -210,7 +218,6 @@ export class Persist {
         }
       } catch { /* retain failed draft producers */ }
     }
-    this.timers.clear();
     if (Object.keys(entries).length) jobs.push(this.confirm(this.bridge.call("storage.setMany", { entries }), drafts));
     await Promise.all(jobs);
   }

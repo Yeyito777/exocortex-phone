@@ -952,6 +952,148 @@ describe("turns", () => {
     expect(store.current.contextTokens).toBe(20);
   });
 
+  for (const [blocked, completed] of [["draft", false], ["channel", false], ["channel", true]] as const) {
+    test(`rewind waiting on the ${blocked} leaves a ${completed ? "completed" : "running"} peer turn intact`, async () => {
+      const { app, bridge, daemon } = await ready({ entries: [USER("one", 10), AI("a", 11)] });
+      const store = app.transcripts.peek("c1")!;
+      const target = store.current.messages[0] as UserMsg;
+      let release!: () => void;
+      const gate = () => new Promise<void>(resolve => { release = resolve; });
+      if (blocked === "draft") {
+        bridge.handlers["storage.setMany"] = ({ entries }) => {
+          if (entries["drafts/c1"]) return gate();
+        };
+      } else {
+        bridge.handlers["channel.write"] = ({ data }) => {
+          if (data.includes("list_tasks")) return gate();
+        };
+        app.client.send({ type: "list_tasks" });
+      }
+      daemon.on("unwind_conversation", (cmd, d) => d.reply(cmd, { type: "error", message: "unexpected unwind" }));
+      app.drafts.set("c1", "keep");
+      const attempt = app.turns.rewind("c1", target, "changed").catch((e: Error) => e);
+      await until(() => !!release && (blocked === "draft" || bridge.storage.has("drafts/c1")));
+      const busy = app.turns.isRewinding("c1");
+      daemon.push({ type: "streaming_started", convId: "c1", startedAt: 21, streamTurnId: "peer", model: "m", provider: "anthropic" });
+      if (completed) {
+        daemon.push({ type: "message_complete", convId: "c1", endedAt: 24, tokens: 1, blocks: [{ type: "text", text: "peer reply" }] });
+      }
+      daemon.push({ type: "conversation_updated", summary: summary("c2", { title: "barrier" }) });
+      await until(() => app.sidebar.conversations.peek().get("c2")?.title === "barrier");
+      delete bridge.handlers["storage.setMany"];
+      release();
+      const error = await attempt;
+      expect(daemon.types()).not.toContain("unwind_conversation");
+      expect(error).toBeInstanceOf(Error);
+      expect(busy).toBe(true);
+      expect(app.drafts.get("c1")).toBe("keep");
+      expect(JSON.parse(bridge.storage.get("drafts/c1")!).text).toBe("keep");
+      if (completed) expect(store.current.messages.at(-1)).toMatchObject({ blocks: [{ text: "peer reply" }] });
+      else expect(store.current.pending?.metadata.streamTurnId).toBe("peer");
+      expect(app.turns.isRewinding("c1")).toBe(false);
+      await app.client.probe();
+      expect(app.client.status.peek()).toBe("ready");
+    });
+  }
+
+  test("rewind cannot cut history after a queued edit was replaced in storage", async () => {
+    const { app, bridge, daemon } = await ready({ entries: [USER("one", 10), AI("a", 11)] });
+    const target = app.transcripts.peek("c1")!.current.messages[0] as UserMsg;
+    let release!: () => void;
+    bridge.handlers["channel.write"] = ({ data }) => {
+      if (data.includes("list_tasks")) return new Promise<void>(resolve => { release = resolve; });
+    };
+    app.client.send({ type: "list_tasks" });
+    daemon.on("unwind_conversation", (cmd, d) => d.reply(cmd, { type: "error", message: "unexpected unwind" }));
+    const attempt = app.turns.rewind("c1", target, "edited").catch((e: Error) => e);
+    await until(() => !!release && bridge.storage.has("drafts/c1"));
+    app.drafts.set("c1", "newer");
+    await app.persist.flush();
+    release();
+    expect(await attempt).toBeInstanceOf(Error);
+    expect(daemon.types()).not.toContain("unwind_conversation");
+    expect(JSON.parse(bridge.storage.get("drafts/c1")!).text).toBe("newer");
+  });
+
+  test("rewind serializes the protected edit after a previous draft write", async () => {
+    const { app, daemon, bridge } = await ready({ entries: [USER("one", 10), AI("a", 11)] });
+    const target = app.transcripts.peek("c1")!.current.messages[0] as UserMsg;
+    app.drafts.set("c1", "before");
+    let release!: () => void;
+    bridge.handlers["storage.setMany"] = ({ entries }) => {
+      if (entries["drafts/c1"] && JSON.parse(entries["drafts/c1"]).text === "before") {
+        return new Promise<void>(resolve => { release = resolve; });
+      }
+    };
+    const old = app.persist.flush();
+    await until(() => !!release);
+    daemon.on("unwind_conversation", (c, d) => d.reply(c, {
+      type: "conversation_unwound", convId: "c1", userMessageIndex: 0, operationId: "cut", status: "applied",
+      contextTokens: 0, historyTotalEntries: 0, summary: summary("c1"),
+    }));
+    const attempt = app.turns.rewind("c1", target, "edited");
+    await app.client.probe();
+    release();
+    await Promise.all([old, attempt]);
+    expect(daemon.types()).toContain("unwind_conversation");
+    expect(JSON.parse(bridge.storage.get("drafts/c1")!).text).toBe("edited\nbefore");
+  });
+
+  test("failed rewind storage cannot erase a newer draft or photo", async () => {
+    const { app, daemon, bridge } = await ready({ entries: [USER("one", 10, { images: [IMG] }), AI("a", 11)] });
+    const target = app.transcripts.peek("c1")!.current.messages[0] as UserMsg;
+    app.drafts.set("c1", "before");
+    let reject!: () => void;
+    bridge.handlers["storage.setMany"] = ({ entries }) => {
+      if (entries["drafts/c1"]) return new Promise<void>((_, fail) => { reject = () => fail(new Error("locked")); });
+    };
+    const attempt = app.turns.rewind("c1", target, "edited");
+    await until(() => !!reject);
+    app.drafts.set("c1", "newer");
+    const doc = fromMediaFile({ name: "pic.png", mimeType: IMG.mediaType, base64: PNG, sizeBytes: 70 });
+    app.attachments.add("c1", [doc]);
+    reject();
+    await expect(attempt).rejects.toThrow(TURN_TEXT.draftNotSaved);
+    expect(daemon.types()).not.toContain("unwind_conversation");
+    expect(app.drafts.get("c1")).toBe("newer");
+    expect(app.attachments.get("c1")).toEqual([doc]);
+  });
+
+  test("a manual update waits for the rewind receipt", async () => {
+    const { app, daemon, bridge } = await ready({ entries: [USER("one", 10), AI("a", 11)] });
+    const target = app.transcripts.peek("c1")!.current.messages[0] as UserMsg;
+    const attempt = app.turns.rewind("c1", target, "edited");
+    await until(() => daemon.types().includes("unwind_conversation"));
+    await app.updates.apply();
+    const early = bridge.calls.some(c => c.method === "updates.apply");
+    daemon.reply(daemon.received.find(c => c.type === "unwind_conversation")!, {
+      type: "conversation_unwound", convId: "c1", userMessageIndex: 0, operationId: "cut", status: "applied",
+      contextTokens: 0, historyTotalEntries: 0, summary: summary("c1"),
+    });
+    await attempt;
+    expect(early).toBe(false);
+    await app.updates.apply();
+    expect(bridge.calls.some(c => c.method === "updates.apply")).toBe(true);
+  });
+
+  test("a refused rewind reloads a turn hidden while the request was in flight", async () => {
+    const entries = [USER("one", 10), AI("a", 11)];
+    const { app, daemon } = await ready({ entries });
+    const store = app.transcripts.peek("c1")!;
+    const target = store.current.messages[0] as UserMsg;
+    const attempt = app.turns.rewind("c1", target, "edited");
+    await until(() => daemon.types().includes("unwind_conversation"));
+    const peer = { startedAt: 21, endedAt: null, tokens: 0, model: "m", streamTurnId: "peer" };
+    daemon.on("load_conversation", (c, d) => d.reply(c, loaded("c1", [...entries, USER("second", 21)],
+      { pendingAI: { metadata: peer, blocks: [] } })));
+    daemon.push({ type: "streaming_started", convId: "c1", provider: "anthropic", ...peer });
+    daemon.reply(daemon.received.find(c => c.type === "unwind_conversation")!, { type: "error", message: "stale" });
+    await expect(attempt).rejects.toThrow("stale");
+    await app.client.probe();
+    expect(store.current.pending?.metadata.streamTurnId).toBe("peer");
+    expect(daemon.types().filter(t => t === "unwind_conversation")).toHaveLength(1);
+  });
+
   test("rewind aborts without unwinding when the draft cannot be stored", async () => {
     const { app, bridge, daemon } = await ready({ entries: [USER("first", 10), AI("a", 11)] });
     const target = app.transcripts.peek("c1")!.current.messages[0] as UserMsg;

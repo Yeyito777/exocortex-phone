@@ -5,9 +5,8 @@
  * Rewind (old app `MessageRewindSheet.swift`, TUI `editmessage.ts`): the edited
  * text and the original images are written to the chat's draft and flushed to
  * storage *before* the irreversible `unwind_conversation` goes out (abort if
- * storage fails). While the rewind is pending, stream/history events for that
- * conversation are ignored (they describe the suffix being deleted) and a
- * submit is refused.
+ * storage fails). A submit is refused throughout. Only after native handoff
+ * are stream/history events ignored (they describe the suffix being deleted).
  */
 import { signal } from "@preact/signals";
 import type { Event, TrimMode } from "../daemon/types";
@@ -39,6 +38,8 @@ export interface PendingRewind {
   convId: string;
   reqId: string;
   operationId: string;
+  sent: boolean;
+  suppressed: boolean;
 }
 
 export type RewindCheck = { ok: true; userMessageIndex: number } | { ok: false; reason: string };
@@ -107,6 +108,11 @@ export class TurnOps {
 
   /** PAR-266: may this user row be rewound right now? */
   canRewind(convId: string, msg: UserMsg): RewindCheck {
+    if (this.rewinding.value) return { ok: false, reason: TURN_TEXT.rewinding };
+    return this.checkTarget(convId, msg);
+  }
+
+  private checkTarget(convId: string, msg: UserMsg): RewindCheck {
     const store = this.app.transcripts.peek(convId);
     if (!store) return { ok: false, reason: TURN_TEXT.notRewindable };
     const s = store.current;
@@ -116,7 +122,6 @@ export class TurnOps {
     if (msg.images?.some((img) => !img.base64)) return { ok: false, reason: TURN_TEXT.imagesMissing };
     if (this.app.isStreaming(convId)) return { ok: false, reason: "Stop the response before rewinding." };
     if (!s.loaded || store.loading.value) return { ok: false, reason: "The conversation is still syncing." };
-    if (this.rewinding.value) return { ok: false, reason: TURN_TEXT.rewinding };
     const i = s.messages.indexOf(msg);
     if (i < 0) return { ok: false, reason: TURN_TEXT.notRewindable };
     let userIndex = s.window.startUserIndex;
@@ -142,45 +147,69 @@ export class TurnOps {
     if (!check.ok) throw new Error(check.reason);
     const images = msg.images ?? [];
     if (images.some((img) => !img.base64)) throw new Error(TURN_TEXT.imagesMissing);
-    // The protected write below bypasses the normal draft save queue.
-    if (!this.app.drafts.isLoaded || this.app.attachments.loadState.peek() !== "ok") throw new Error(TURN_TEXT.draftNotSaved);
-    const { attachments } = this.editableParts(msg);
-    const draftId = convId;
-    const before = { text: this.app.drafts.get(draftId), attachments: this.app.attachments.get(draftId) };
-    this.app.restoreDraft(draftId, editedText, attachments);
-    // Protected flush: the irreversible mutation goes out only once the edit is durable.
-    try {
-      const text = this.app.drafts.get(draftId);
-      const snap = this.app.attachments.snapshot(draftId);
-      const entries: Record<string, string> = { [`drafts/${storageId(draftId)}`]: JSON.stringify({ text, updatedAt: Date.now() }) };
-      if (snap) entries[this.app.attachments.storageKey(draftId)] = JSON.stringify(snap);
-      await this.app.bridge.call("storage.setMany", { entries });
-    } catch {
-      this.app.drafts.set(draftId, before.text);
-      this.app.attachments.set(draftId, before.attachments);
-      throw new Error(TURN_TEXT.draftNotSaved);
-    }
+    const { drafts, attachments, persist } = this.app;
+    if (!drafts.isLoaded || attachments.loadState.peek() !== "ok") throw new Error(TURN_TEXT.draftNotSaved);
+    const lastRow = () => this.app.transcripts.peek(convId)?.current.messages.findLast(m => m.kind !== "system" || !m.local)?.key;
+    const tail = lastRow();
+    const edit = this.editableParts(msg);
+    const before = { text: drafts.get(convId), restoredFrom: drafts.restoredFrom(convId) };
+    const keys = [`drafts/${storageId(convId)}`, attachments.storageKey(convId)];
     const operationId = uuid();
     const reqId = this.app.client.newReqId("unwind");
-    this.rewinding.value = { convId, reqId, operationId };
+    const pending: PendingRewind = { convId, reqId, operationId, sent: false, suppressed: false };
+    this.rewinding.value = pending;
+    this.app.restoreDraft(convId, editedText, edit.attachments);
+    const prepared = drafts.get(convId);
+    let saved = false;
     try {
+      saved = await persist.flushDrafts(keys);
+      if (!saved) throw new Error(TURN_TEXT.draftNotSaved);
       await this.app.client.request({
         type: "unwind_conversation", reqId, operationId, convId, userMessageIndex: check.userMessageIndex,
         targetFingerprint: msg.unwindFingerprint!,
         ...(msg.metadata?.startedAt !== undefined ? { expectedStartedAt: msg.metadata.startedAt } : {}),
-      }, { timeoutMs: UNWIND_TIMEOUT_MS, accept: (e) => e.type === "conversation_unwound" || e.type === "conversation_loaded" });
+      }, {
+        timeoutMs: UNWIND_TIMEOUT_MS,
+        accept: (e) => e.type === "conversation_unwound" || e.type === "conversation_loaded",
+        beforeWrite: () => {
+          // A peer can start a turn during the save or behind a slow upload.
+          // An unwind would stop it. Keep receiving events until this point.
+          const fresh = this.checkTarget(convId, msg);
+          if (!fresh.ok) throw new Error(fresh.reason);
+          if (fresh.userMessageIndex !== check.userMessageIndex || lastRow() !== tail) throw new Error(TURN_TEXT.notRewindable);
+          if (drafts.get(convId) !== prepared || edit.attachments.some(a => !attachments.get(convId).includes(a))) {
+            throw new Error(TURN_TEXT.draftNotSaved);
+          }
+          pending.sent = true;
+        },
+      });
       this.app.haptic("medium");
+    } catch (err) {
+      if (!pending.sent) {
+        if (drafts.get(convId) === prepared) drafts.set(convId, before.text, before.restoredFrom);
+        if (edit.attachments.length) {
+          const ids = new Set(edit.attachments.map(a => a.id));
+          attachments.set(convId, attachments.get(convId).filter(a => !ids.has(a.id)));
+        }
+        if (saved) await persist.flushDrafts(keys);
+      } else if (pending.suppressed && this.app.ui.openConvId.peek() === convId) {
+        // A refusal leaves the suffix in place. Re-fetch events we ignored.
+        this.app.requestLoad(convId);
+      }
+      throw err;
     } finally {
-      if (this.rewinding.peek()?.operationId === operationId) this.rewinding.value = null;
+      if (this.rewinding.peek() === pending) this.rewinding.value = null;
     }
   }
 
-  /** While a rewind is pending, drop events describing the suffix it deletes. */
+  /** Only the suffix of an unwind handed off to native can be superseded. */
   suppresses(e: Event): boolean {
     const p = this.rewinding.peek();
-    if (!p) return false;
-    const convId = (e as { convId?: string }).convId;
-    return convId === p.convId && SUPERSEDED_BY_UNWIND.has(e.type) && (e as { reqId?: string }).reqId !== p.reqId;
+    if (!p?.sent || !SUPERSEDED_BY_UNWIND.has(e.type)) return false;
+    const { convId, reqId } = e as { convId?: string; reqId?: string };
+    if (convId !== p.convId || reqId === p.reqId) return false;
+    p.suppressed = true;
+    return true;
   }
 
   isRewinding(convId: string | null): boolean {
