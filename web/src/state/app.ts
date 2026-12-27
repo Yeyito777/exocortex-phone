@@ -694,6 +694,7 @@ export class App {
       if (this.failedSends.peek().length) this.reconcileFailedSends(e);
       this.reconcileMessages(e);
     }
+    this.turns.observeStops(e);
     if (this.turns.suppresses(e)) return;
     const convId = (e as { convId?: string }).convId;
     // Completion notifications need the previous state even when the same

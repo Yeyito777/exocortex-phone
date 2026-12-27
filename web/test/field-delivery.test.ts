@@ -375,6 +375,57 @@ test("a peer turn on the same clock cannot accept a legacy message still behind 
   expect(app.failedSends.peek()).toMatchObject([{ text: "mine", reason: "busy" }]);
 });
 
+for (const where of ["menu", "upload"]) {
+  for (const changed of [true, false]) {
+    test(`a summary-only Stop held by the ${where} stays with the ${changed ? "finished" : "renamed"} turn`, async () => {
+      const { app, daemon, bridge } = await phone();
+      // The sidebar can know the chat is busy before the first stream
+      // snapshot. No clock or logical id is available to send yet.
+      const initial = summary("c1", { title: "Busy", streaming: true });
+      app.handleEvent({ type: "conversation_updated", summary: initial });
+      expect(app.isStreaming("c1")).toBe(true);
+      expect(app.transcripts.peek("c1")?.current.pending).toBeFalsy();
+      let release!: () => void;
+      bridge.handlers["channel.write"] = ({ data }) => {
+        if (data.includes("list_tasks")) return new Promise<void>(resolve => { release = resolve; });
+      };
+      daemon.on("abort", (cmd, d) => d.reply(cmd, { type: "ack" }));
+      app.client.send({ type: "list_tasks" });
+      await until(() => !!release);
+      const action = app.turns.stopFromMenu("c1");
+      const stopping = where === "upload" ? app.abort("c1") : null;
+      // No message_complete when unsubscribed. A stop and restart
+      // can be coalesced into a single sidebar paint.
+      daemon.push(
+        { type: "conversation_updated", summary: { ...initial, streaming: !changed } },
+        { type: "conversation_updated", summary: { ...initial, title: "New" } },
+      );
+      await until(() => app.sidebar.conversations.peek().get("c1")?.title === "New");
+      release();
+      await (stopping ?? action());
+      expect(await app.client.probe()).toBe(true);
+      expect(daemon.types().filter(t => t === "abort")).toHaveLength(changed ? 0 : 1);
+    });
+  }
+}
+
+test("a legacy Stop menu cannot target a later turn reusing the previous clock", async () => {
+  const { app, daemon } = await phone();
+  app.openConversation("c1");
+  await until(() => !!app.transcripts.peek("c1")?.current.loaded);
+  const turn = { type: "streaming_started", convId: "c1", startedAt: 21, model: "m", provider: "anthropic" } as const;
+  app.handleEvent(turn);
+  const stop = app.turns.stopFromMenu("c1");
+  app.handleEvent({ type: "streaming_stopped", convId: "c1" });
+  app.handleEvent(turn);
+  expect(app.transcripts.get("c1").current.pending?.metadata.startedAt).toBe(21);
+  daemon.on("abort", (cmd, d) => d.reply(cmd, { type: "ack" }));
+  await stop();
+  expect(daemon.types()).not.toContain("abort");
+  await app.turns.stopFromMenu("c1")();
+  expect(daemon.types().filter(t => t === "abort")).toHaveLength(1);
+});
+
 test("a completed turn still retires a Stop waiting behind an upload", async () => {
   const { app, daemon, bridge } = await phone();
   app.transcripts.get("c1").dispatch({ type: "streaming_started", convId: "c1", startedAt: 21, streamTurnId: "old", model: "m", provider: "anthropic" });

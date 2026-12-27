@@ -96,13 +96,39 @@ export class TurnOps {
 
   // ── stop / background ────────────────────────────────────────────
 
+  // A busy sidebar row may have no stream snapshot yet. Older daemons
+  // can also reuse a clock. Keep track of observed ends for Stop actions
+  // without a logical turn id, even if the next turn has already begun.
+  private readonly stopTokens = new Map<string, symbol>();
+
+  private watchTurn(convId: string): symbol | undefined {
+    if (!this.app.isStreaming(convId)) return;
+    const token = this.stopTokens.get(convId) ?? Symbol();
+    this.stopTokens.set(convId, token);
+    return token;
+  }
+
+  /** The end of one response and the start of another can share one sidebar batch. */
+  observeStops(e: Event): void {
+    if (!this.stopTokens.size) return;
+    if (e.type === "conversation_updated" && !e.summary.streaming) this.stopTokens.delete(e.summary.id);
+    else if (e.type === "message_complete" || e.type === "streaming_stopped" || e.type === "conversation_deleted") {
+      this.stopTokens.delete(e.convId);
+    } else if (e.type === "conversations_list" && !e.sidebarPartial) {
+      for (const id of this.stopTokens.keys()) {
+        if (!e.conversations.some(row => row.id === id && row.streaming)) this.stopTokens.delete(id);
+      }
+    }
+  }
+
   /** An open action sheet can outlive the turn it offered to stop. */
   stopFromMenu(convId: string): () => Promise<void> {
     const original = this.app.transcripts.peek(convId)?.current.pending?.metadata;
+    const token = !original?.streamTurnId && this.watchTurn(convId);
     return async () => {
       const now = this.app.transcripts.peek(convId)?.current.pending?.metadata;
       const same = original?.streamTurnId ? original.streamTurnId === now?.streamTurnId : original?.startedAt === now?.startedAt;
-      if (!same || !this.app.isStreaming(convId)) {
+      if (!same || !this.app.isStreaming(convId) || (token && this.stopTokens.get(convId) !== token)) {
         this.app.ui.toast("This response is no longer running.", "warning");
         return;
       }
@@ -117,6 +143,7 @@ export class TurnOps {
       return;
     }
     const pending = this.app.transcripts.peek(convId)?.current.pending;
+    const token = !pending?.metadata.streamTurnId && !task && this.watchTurn(convId);
     this.stopping.value = new Set([...this.stopping.peek(), convId]);
     this.app.haptic("medium");
     try {
@@ -133,6 +160,7 @@ export class TurnOps {
           // Subagents reuse their conversation id. Its Tasks row can end
           // or restart under the confirmation sheet or a blocked upload.
           beforeWrite: () => {
+            if (token && this.stopTokens.get(convId) !== token) throw new Error("This response is no longer running.");
             if (!task) return;
             const tasks = this.app.sidebar.conversations.peek().get(task.parentId)?.tasks;
             if (!tasks?.some(t => t.kind === "subagent" && t.id === convId && t.startedAt === task.startedAt)) {
