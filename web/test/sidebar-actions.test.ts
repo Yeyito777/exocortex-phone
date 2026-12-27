@@ -146,6 +146,27 @@ describe("delete, undo, redo", () => {
     expect(app.sidebarActions.reveal.value?.key).toBe("c:b");
   });
 
+  for (const type of ["undo_delete", "redo_delete"] as const) {
+    test(`an unrelated sidebar patch cannot acknowledge ${type} before native handoff`, async () => {
+      const { app, bridge, daemon } = await ready();
+      let release!: () => void;
+      bridge.handlers["channel.write"] = ({ data }) => {
+        if (data.includes("list_tasks")) return new Promise<void>(resolve => { release = resolve; });
+      };
+      app.client.send({ type: "list_tasks" });
+      await until(() => !!release);
+      daemon.on(type, (cmd, d) => d.reply(cmd, { type: "error", message: "empty trash" }));
+      const action = type === "undo_delete" ? app.sidebarActions.undoDelete() : app.sidebarActions.redoDelete();
+      daemon.push({ type: "sidebar_state_patched", conversations: [summary("a", { title: "peer change" })] });
+      await until(() => app.sidebar.conversations.peek().get("a")?.title === "peer change");
+      release();
+      expect(await action).toBe(false);
+      expect(daemon.types().filter(t => t === type)).toHaveLength(1);
+      expect(lastToast(app)).toContain("empty trash");
+      expect(app.sidebarActions.snackbar.peek()).toBeNull();
+    });
+  }
+
   test("bulk delete sends one delete_conversations; Nothing to undo is reported", async () => {
     const { app, daemon } = await ready();
     daemon.on("delete_conversations", (cmd, d) => { for (const id of (cmd as { convIds: string[] }).convIds) d.push({ type: "conversation_deleted", convId: id }); });

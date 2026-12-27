@@ -94,6 +94,7 @@ export interface DaemonClientOptions {
 
 interface Pending {
   beforeWrite?: () => void;
+  handedOff?: boolean;
   stop?: Extract<Command, { type: "abort" }>;
   reqId: string;
   deadline: number;
@@ -456,6 +457,7 @@ export class DaemonClient {
         if (Date.now() >= pending.deadline) return pending.expire();
         try {
           pending.beforeWrite?.();
+          pending.handedOff = true;
         } catch (err) {
           this.pending.delete(pending.reqId);
           clearTimeout(pending.timer);
@@ -615,7 +617,9 @@ export class DaemonClient {
     for (const e of events) {
       if (this.pending.size) {
         for (const [id, p] of this.pending) {
-          if (p.resolveOn && p.resolveOn(e)) {
+          // A peer's broadcast cannot confirm a command waiting behind an
+          // upload. Stop is different: completion makes the abort obsolete.
+          if (p.resolveOn?.(e) && (p.handedOff || p.type === "abort")) {
             clearTimeout(p.timer);
             this.pending.delete(id);
             p.resolve(e);

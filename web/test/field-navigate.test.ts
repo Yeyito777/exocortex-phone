@@ -147,6 +147,7 @@ test("rapid pin and unpin retain the last choice until each command is answered"
   const pin = app.sidebarActions.pinConversation("a", true);
   const unpin = app.sidebarActions.pinConversation("a", false);
   expect(app.sidebar.conversations.peek().get("a")?.pinned).toBe(false);
+  await until(() => daemon.types().filter(t => t === "pin_conversation").length === 2);
   daemon.push({ type: "sidebar_state_patched", conversations: [{ ...row, pinned: true, sortOrder: 3 }] });
   expect(await pin).toBe(true);
   expect(app.sidebar.conversations.peek().get("a")?.pinned).toBe(false);
@@ -162,6 +163,7 @@ test("mark then unmark while the daemon is busy waits for the matching mark", as
   daemon.on("ping", () => {});
   const mark = app.sidebarActions.markConversation("a", true);
   const unmark = app.sidebarActions.markConversation("a", false);
+  await until(() => daemon.types().filter(t => t === "mark_conversation").length === 2);
   daemon.push({ type: "conversation_marked", convId: "a", marked: true });
   expect(await mark).toBe(true);
   expect(app.sidebar.conversations.peek().get("a")?.marked).toBe(false);

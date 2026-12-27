@@ -279,6 +279,46 @@ test("a tagged send is confirmed by its own echo even after identical peer text 
   expect(current()).toHaveLength(2);
 });
 
+test("a peer turn on the same clock cannot accept a legacy message still behind an upload", async () => {
+  const { app, daemon, bridge } = await phone();
+  let release!: () => void;
+  bridge.handlers["channel.write"] = ({ data }) => {
+    if (data.includes("list_tasks")) return new Promise<void>(resolve => { release = resolve; });
+  };
+  app.client.send({ type: "list_tasks" });
+  await until(() => !!release);
+  daemon.on("send_message", (cmd, d) => d.reply(cmd, { type: "error", message: "busy" }));
+  const sending = app.sendMessage("c1", "mine", undefined, { fromChat: true });
+  const startedAt = app.transcripts.get("c1").current.pending!.metadata.startedAt;
+  daemon.push({ type: "streaming_started", convId: "c1", startedAt, streamTurnId: "peer", model: "m", provider: "anthropic" },
+    { type: "conversation_updated", summary: summary("c2", { title: "barrier" }) });
+  await until(() => app.sidebar.conversations.peek().get("c2")?.title === "barrier");
+  release();
+  expect(await sending).toBe(false);
+  expect(daemon.types().filter(t => t === "send_message")).toHaveLength(1);
+  expect(app.failedSends.peek()).toMatchObject([{ text: "mine", reason: "busy" }]);
+});
+
+test("a completed turn still retires a Stop waiting behind an upload", async () => {
+  const { app, daemon, bridge } = await phone();
+  app.transcripts.get("c1").dispatch({ type: "streaming_started", convId: "c1", startedAt: 21, streamTurnId: "old", model: "m", provider: "anthropic" });
+  let release!: () => void;
+  bridge.handlers["channel.write"] = ({ data }) => {
+    if (data.includes("list_tasks")) return new Promise<void>(resolve => { release = resolve; });
+  };
+  app.client.send({ type: "list_tasks" });
+  await until(() => !!release);
+  daemon.on("abort", (cmd, d) => d.reply(cmd, { type: "ack" }));
+  const stopping = app.abort("c1");
+  daemon.push({ type: "message_complete", convId: "c1", endedAt: 24, tokens: 1, blocks: [{ type: "text", text: "done" }] },
+    { type: "conversation_updated", summary: summary("c2", { title: "barrier" }) });
+  await until(() => app.sidebar.conversations.peek().get("c2")?.title === "barrier");
+  release();
+  await stopping;
+  expect(await app.client.probe()).toBe(true);
+  expect(daemon.types()).not.toContain("abort");
+});
+
 test("the next legacy channel does not inherit support for direct identifiers", async () => {
   const { app, daemon, bridge } = await phone("active", undefined, true);
   bridge.dropSSH();
