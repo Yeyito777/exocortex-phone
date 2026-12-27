@@ -50,7 +50,7 @@ export function Viewer({ state }: { state: ViewerState }) {
 
   const close = () => {
     setShown(false);
-    setTimeout(closeImageViewer, 200);
+    setTimeout(() => closeImageViewer(state.id), 200);
   };
 
   const onScroll = () => {

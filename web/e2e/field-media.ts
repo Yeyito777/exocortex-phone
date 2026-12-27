@@ -421,6 +421,25 @@ try {
   await page.locator(".zoom-img").waitFor();
   assert.deepEqual(errors, []);
   console.log("Offline viewer decoded a fresh image after Retry.");
+  const notify = (convId: string) => page.evaluate(convId => {
+    const app = (window as any).__exoApp as App;
+    (app.bridge as FakeBridge).emit({ type: "notifications.tapped", tap: { id: convId, data: { convId } } });
+  }, convId);
+  await page.evaluate(() => {
+    const app = (window as any).__exoApp as App;
+    const first = app.sidebar.conversations.peek().get("c1")!;
+    app.sidebar.replaceAll([first, { ...first, id: "other", title: "Other" }], []);
+  });
+  await notify("other");
+  await page.waitForFunction(() => document.querySelector(".chat-title-text")?.textContent === "Other");
+  await page.locator(".viewer-layer").waitFor({ state: "detached" });
+  await menu.tap();
+  await page.locator(".action-list").waitFor();
+  await notify("c1");
+  await closed();
+  assert.deepEqual(errors, []);
+  console.log("A notification switch leaves the previous photo and its conversation menu behind.");
+
   await page.goto("https://offline.test/?bridge=fake&safe=47,34&recovery=1");
   await page.waitForFunction(() => !!(window as any).releasePhotos);
   await page.evaluate(() => (window as any).releasePhotos());

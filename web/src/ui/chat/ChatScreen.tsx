@@ -1,11 +1,13 @@
 /** Chat page: header (title, model/effort, live status), transcript, composer. */
 import { useComputed } from "@preact/signals";
+import { useLayoutEffect } from "preact/hooks";
 import { newDraftId } from "../../state/drafts";
 import { useApp } from "../context";
 import { TopBar } from "../common/TopBar";
 import { formatTokens } from "../format";
 import { IconChevronLeft, IconCopy, IconMore, IconRefresh, IconStop } from "../icons";
-import { openActionSheet } from "../overlay/overlay";
+import { closeImageViewer } from "../media/ImageViewer";
+import { closeActionSheets, openActionSheet } from "../overlay/overlay";
 import { Composer } from "./Composer";
 import { discardDraftAction, generationLabel, modelMenuAction, openGenerationSheet } from "./generation";
 import { chatMenuActions } from "./menu";
@@ -21,6 +23,11 @@ export function ChatScreen() {
   const convId = app.ui.openConvId.value;
   const folderId = app.ui.newChatFolderId.value;
   const draftId = convId ?? newDraftId(folderId);
+  // A notification can replace the chat underneath its menu or photo.
+  useLayoutEffect(() => () => {
+    closeActionSheets();
+    closeImageViewer();
+  }, [draftId]);
   return (
     <div class="chat-page">
       <ChatHeader key={draftId} convId={convId} />

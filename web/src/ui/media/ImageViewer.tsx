@@ -29,8 +29,8 @@ export function openImageViewer(opts: { images: ViewerImage[]; index: number; co
   viewer.value = { images: opts.images, index: Math.max(0, Math.min(opts.index, opts.images.length - 1)), convId: opts.convId, id: ++seq };
 }
 
-export function closeImageViewer(): void {
-  viewer.value = null;
+export function closeImageViewer(id?: number): void {
+  if (id === undefined || viewer.peek()?.id === id) viewer.value = null;
 }
 
 /** Mounted once in Root. */
@@ -41,7 +41,7 @@ export function ImageViewerHost() {
   useEffect(() => {
     if (!v) return;
     app.ui.viewerOpen.value = true;
-    if (!mod) loadViewer().then(setMod, (err: unknown) => { closeImageViewer(); app.ui.toast(`Could not open the image: ${err instanceof Error ? err.message : String(err)}`, "error"); });
+    if (!mod) loadViewer().then(setMod, (err: unknown) => { closeImageViewer(v.id); app.ui.toast(`Could not open the image: ${err instanceof Error ? err.message : String(err)}`, "error"); });
     return () => { app.ui.viewerOpen.value = false; };
   }, [v?.id]);
   return v && mod ? <mod.Viewer key={v.id} state={v} /> : null;

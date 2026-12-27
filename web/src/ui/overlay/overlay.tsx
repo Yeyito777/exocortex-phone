@@ -25,6 +25,7 @@ export interface SheetAction {
 interface OverlayEntry {
   id: number;
   closing: Signal<boolean>;
+  actionMenu?: boolean;
   title?: string;
   /** Only the first dismissal can activate a menu action. */
   render(close: () => boolean): ComponentChildren;
@@ -44,7 +45,7 @@ export function hasActiveSheet(): boolean {
   return stack.peek().some(entry => !entry.closing.peek());
 }
 
-export function openSheet(render: OverlayEntry["render"], opts: { title?: string; onClose?: () => void; tall?: boolean; canClose?: () => boolean } = {}): () => void {
+export function openSheet(render: OverlayEntry["render"], opts: { title?: string; actionMenu?: boolean; onClose?: () => void; tall?: boolean; canClose?: () => boolean } = {}): () => void {
   const entry: OverlayEntry = { id: ++seq, closing: signal(false), render, ...opts };
   stack.value = [...stack.value, entry];
   return () => closeOverlay(entry.id);
@@ -53,8 +54,14 @@ export function openSheet(render: OverlayEntry["render"], opts: { title?: string
 export function closeOverlay(id?: number): void {
   const entry = id === undefined ? stack.value[stack.value.length - 1] : stack.value.find((e) => e.id === id);
   if (!entry) return;
+  entry.closing.value = true;
   stack.value = stack.value.filter((e) => e.id !== entry.id);
   entry.onClose?.();
+}
+
+/** Dismiss stale actions on navigation, without losing edits in a form. */
+export function closeActionSheets(): void {
+  for (const e of stack.peek()) if (e.actionMenu) closeOverlay(e.id);
 }
 
 export function closeAllOverlays(): void {
@@ -80,7 +87,7 @@ export function openActionSheet(opts: { title?: string; message?: string; action
       ))}
       <button class="action-item cancel" onClick={close}>Cancel</button>
     </div>
-  ), { ...(opts.title ? { title: opts.title } : {}) });
+  ), { actionMenu: true, ...(opts.title ? { title: opts.title } : {}) });
 }
 
 /** Ask for confirmation before a destructive action. */
