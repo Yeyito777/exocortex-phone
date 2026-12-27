@@ -732,7 +732,7 @@ function onLoaded(state: TranscriptState, ev: ConversationLoadedEvent): Transcri
   let body = msgs;
   // Reload of a conversation we already show (reconnect, reopen): keep the older
   // pages the reader has loaded when the new window continues them exactly.
-  if (state.loaded && window.startIndex > state.window.startIndex && window.startBlockIndex === 0 && body[0]) {
+  if (state.loaded && !state.needsReload && window.startIndex > state.window.startIndex && window.startBlockIndex === 0 && body[0]) {
     const local = state.messages.find((m) => m.idx === window.startIndex);
     const first = body[0];
     if (local && local.key === first.key && (local.kind === "assistant"
@@ -788,15 +788,21 @@ function onHistoryPage(state: TranscriptState, ev: ConversationHistoryLoadedEven
   const { msgs: older } = entriesToMsgs(ev.entries, ev.historyStartIndex, ev.historyStartBlockIndex ?? 0);
   const instr = state.messages.filter((m) => m.kind === "instructions");
   let rest = state.messages.filter((m) => m.kind !== "instructions");
-  if ((ev.historyEndBlockIndex ?? 0) > 0 && older.length) {
-    // The page ends inside the entry our window starts in: join head + tail into one message.
-    const head = older.pop()! as AssistantMsg;
-    const first = rest[0];
-    if (first && first.kind === "assistant" && first.idx === ev.historyEndIndex) {
-      const joined: AssistantMsg = { ...first, blocks: [...head.blocks, ...first.blocks] };
-      if (head.blockStart) joined.blockStart = head.blockStart; else delete joined.blockStart;
-      rest = [joined, ...rest.slice(1)];
-    } else older.push(head);
+  const end = ev.historyEndBlockIndex ?? 0;
+  if (end > 0) {
+    // A peer can replace the turn while paging. The echoed cursor alone
+    // doesn't prove the entry is still an assistant or reaches the seam.
+    const head = older.pop(), first = rest[0];
+    if (head?.kind !== "assistant" || first?.kind !== "assistant"
+      || head.idx !== ev.historyEndIndex || first.idx !== ev.historyEndIndex
+      || !head.blocks.length || (head.blockStart ?? 0) + head.blocks.length !== end
+      || (head.metadata?.startedAt !== undefined && first.metadata?.startedAt !== undefined
+        && head.metadata.startedAt !== first.metadata.startedAt)) {
+      return { ...state, needsReload: true };
+    }
+    const joined: AssistantMsg = { ...first, blocks: [...head.blocks, ...first.blocks] };
+    if (head.blockStart) joined.blockStart = head.blockStart; else delete joined.blockStart;
+    rest = [joined, ...rest.slice(1)];
   }
   return {
     ...state,
@@ -819,7 +825,7 @@ function onHistoryUpdated(state: TranscriptState, ev: HistoryUpdatedEvent): Tran
   // A large new reply can advance the newest page past entire entries or
   // blocks we never loaded. Keep the new cursor in that case: inheriting
   // the old one would make the missing stretch unreachable by paging.
-  if (state.loaded && !ev.resetHistoryWindow && (
+  if (state.loaded && !state.needsReload && !ev.resetHistoryWindow && (
     state.window.startIndex < evWindow.startIndex ||
     (state.window.startIndex === evWindow.startIndex && state.window.startBlockIndex < evWindow.startBlockIndex)
   )) {

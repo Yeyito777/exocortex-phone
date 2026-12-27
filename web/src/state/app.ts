@@ -766,6 +766,7 @@ export class App {
         store.dispatch(e);
         store.loadingOlder.value = false;
         store.historyReqId = null;
+        if (store.current.needsReload && !store.loading.peek() && this.ui.openConvId.peek() === e.convId) this.requestLoad(e.convId);
         break;
       }
       case "conversation_updated": {

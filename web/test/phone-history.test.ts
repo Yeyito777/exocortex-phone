@@ -684,3 +684,41 @@ test("a reset discards a split prefix even when the entry number is unchanged", 
   expect(store.current.window.startBlockIndex).toBe(2);
   expect(store.current.messages[0]).toMatchObject({ blocks: [{ type: "text", text: "replacement" }] });
 });
+
+for (const mismatch of ["user", "different run", "short head", "missing head"] as const) {
+  test(`an older page whose split cursor now points at a ${mismatch} reloads instead of joining unrelated work`, async () => {
+    const { app, daemon, loads } = await setup();
+    const ai = (startedAt: number, ...parts: string[]): DisplayEntry => ({
+      type: "ai", blocks: parts.map(text => ({ type: "text", text })), metadata: { startedAt, endedAt: startedAt, model: "m", tokens: 0 },
+    });
+    app.start();
+    app.openConversation("a");
+    await until(() => loads().length === 1);
+    const store = app.transcripts.get("a");
+    daemon.reply(loads()[0]!, page([ai(1, "old end")], {
+      historyStartIndex: 1, historyStartBlockIndex: 2, historyStartUserIndex: 1, hasOlderHistory: true, historyTotalEntries: 2,
+    }));
+    await until(() => store.current.loaded);
+    app.loadOlder("a");
+    await until(() => daemon.types().includes("load_conversation_history"));
+    const head = mismatch === "user" ? fresh : mismatch === "different run" ? ai(2, "newer", "middle") : ai(1, "short");
+    // The daemon slices the entry currently at the requested offset. A
+    // rewind can replace it without moving the end cursor.
+    const request = daemon.received.find(c => c.type === "load_conversation_history")!;
+    daemon.reply(request, {
+      type: "conversation_history_loaded", convId: "a",
+      entries: mismatch === "missing head" ? [] : [{ type: "user", text: "u" }, head],
+      historyStartIndex: 0, historyStartUserIndex: 0, historyEndIndex: 1, historyEndBlockIndex: 2,
+      historyTotalEntries: 2, hasOlderHistory: false,
+    });
+    await until(() => !store.loadingOlder.peek());
+    expect(store.current.messages).toMatchObject([{ blocks: [{ type: "text", text: "old end" }] }]);
+    expect(store.current.needsReload).toBe(true);
+    await until(() => loads().length === 2);
+    daemon.reply(loads()[1]!, page([fresh]));
+    await until(() => !store.loading.peek());
+    expect(store.current.messages).toMatchObject([{ text: "new question" }]);
+    expect(store.current.needsReload).toBe(false);
+    expect(loads()).toHaveLength(2);
+  });
+}
