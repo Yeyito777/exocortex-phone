@@ -675,3 +675,58 @@ for (const mode of ["direct", "idle", "text only", "settings", "rejected"] as co
     expect(app.chatReplies.peek().get("c1")).toEqual(nextReply);
   });
 }
+
+for (const mode of ["chat", "signed out", "idle", "accepted", "accepted while signed out"] as const) {
+  test(`a follow-up stays with its new chat until creation is confirmed (${mode})`, async () => {
+    const { app, daemon } = await ready({ conversations: [summary("c1", { ownerChat: true })] });
+    app.openConversation(null);
+    app.setView("chat");
+    const draft = app.currentDraftId();
+    app.drafts.set(draft, "open");
+    const opening = app.submit("open");
+    await until(() => daemon.types().includes("new_conversation"));
+    const provisional = app.currentDraftId();
+    const create = daemon.received.find(c => c.type === "new_conversation")!;
+    if (mode.endsWith("signed out")) app.daemon.authByProvider.value = { anthropic: false };
+    const accepted = mode.startsWith("accepted");
+    for (const type of ["queue_message", "send_message"]) {
+      daemon.on(type, (c, d) => d.reply(c, accepted ? { type: "ack" } : { type: "error", message: "missing chat" }));
+    }
+    const follow = mode === "idle" ? "follow /queue" : "follow";
+    app.drafts.set(provisional, follow);
+    app.attachments.set(provisional, [firstPhoto]);
+    const sending = app.submit(follow);
+    app.drafts.set(provisional, "latest edit");
+    app.attachments.add(provisional, [nextPhoto]);
+    await app.client.probe();
+    const early = daemon.types().filter(t => t === "queue_message" || t === "send_message");
+    daemon.reply(create, accepted ? {
+      type: "conversation_created", convId: provisional, provider: "anthropic", model: "claude-haiku-5-5", effort: "low", fastMode: false,
+    } : { type: "error", message: "create rejected" });
+    expect(await opening).toBe(accepted);
+    expect(await sending).toBe(accepted);
+    await app.client.probe();
+    if (accepted) {
+      if (mode === "accepted while signed out") {
+        expect(app.heldSends.peek()).toMatchObject([{ convId: provisional, text: "follow" }]);
+        expect(sent(daemon, "queue_message")).toEqual([]);
+        app.daemon.authByProvider.value = { anthropic: true };
+        await until(() => daemon.types().includes("queue_message"));
+      }
+      expect(sent(daemon, "queue_message")).toMatchObject([{ convId: provisional, text: "follow", images: [{ base64: firstPhoto.base64 }] }]);
+      expect(app.drafts.get(provisional)).toBe("latest edit");
+      expect(app.attachments.get(provisional)).toEqual([nextPhoto]);
+    } else {
+      expect(app.currentDraftId()).toBe(draft);
+      expect(app.drafts.get(draft)).toBe("open\n" + follow + "\nlatest edit");
+      expect(app.attachments.get(draft)).toEqual([firstPhoto, nextPhoto]);
+      expect(app.drafts.get(provisional)).toBe("");
+      expect(app.attachments.get(provisional)).toEqual([]);
+      expect(sent(daemon, "queue_message")).toEqual([]);
+      expect(sent(daemon, "send_message")).toEqual([]);
+      expect(app.heldSends.peek()).toEqual([]);
+      expect(app.failedSends.peek()).toEqual([]);
+    }
+    expect(early).toEqual([]);
+  });
+}

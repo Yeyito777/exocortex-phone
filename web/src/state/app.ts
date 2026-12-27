@@ -101,6 +101,12 @@ export interface HeldSend {
   replyTo?: MessageQuote;
 }
 
+interface FollowUp {
+  text: string;
+  attachments: readonly ComposerAttachment[];
+  resolve: (confirmed: boolean) => void;
+}
+
 /** Refused chat sends, kept across reloads (their bubbles stay where he sent them, F8). */
 const FAILED_SENDS_KEY = "chat/failedSends";
 const INITIAL_BACKFILL_TURNS = 10;
@@ -189,6 +195,8 @@ export class App {
   private readonly earlyReceipts = new WeakSet<FailedSend>();
   /** Chat sends made while the link is down: held as `sending…` bubbles, sent once it's back (F9). */
   readonly heldSends = signal<readonly HeldSend[]>([]);
+  /** Sends from an optimistic new chat wait for its creation receipt. */
+  private readonly creating = new Map<string, FollowUp[]>();
   /** His next chat message's reply target, per conversation (`↩ Replying: …` above the composer). */
   readonly chatReplies = signal<ReadonlyMap<string, MessageQuote>>(new Map());
   private heldWatch: (() => void) | null = null;
@@ -1042,6 +1050,13 @@ export class App {
     const reply = d.idle || !d.convId ? undefined : d.reply ?? this.takeReply(d.convId);
     const fromChat = !!d.convId && !d.idle && (d.origin.fromChat ?? this.viewOf(d.convId) === "chat");
     const origin = { ...d.origin, draftId, fromChat, restoreAttachments: attachments };
+    const waiting = d.convId && this.creating.get(d.convId);
+    if (waiting) {
+      const confirmed = await new Promise<boolean>(resolve => {
+        waiting.push({ text: origin.restoreText ?? d.body, attachments, resolve });
+      });
+      if (!confirmed) return false; // newConversation recovered it with the draft
+    }
     if (prepare && !await prepare()) {
       this.restoreDraft(draftId, origin.restoreText ?? d.body, attachments);
       if (reply && d.convId) this.restoreReply(d.convId, reply);
@@ -1215,6 +1230,8 @@ export class App {
       // listed ones a chat (docs/owner-chat.md; the TUI's optimistic sidebar row does the same).
       ...([...this.sidebar.conversations.value.values()].some((c) => c.ownerChat === true) ? { ownerChat: true as const } : {}),
     };
+    const waiting: FollowUp[] = [];
+    this.creating.set(convId, waiting);
     batch(() => {
       this.sidebar.addOptimistic(placeholder);
       this.ui.openConvId.value = convId;
@@ -1225,6 +1242,7 @@ export class App {
     this.drafts.clear(draftId);
     this.ui.save();
     this.haptic("light");
+    let confirmed = false;
     try {
       const created = await this.client.request<ConversationCreatedEvent>({
         type: "new_conversation", convId, title: "pending", folderId,
@@ -1236,12 +1254,14 @@ export class App {
       // The draft's overrides now live on the conversation; the next new chat inherits again.
       this.generation.setDraftConfig(draftId, {});
       if (this.ui.openConvId.value !== convId) this.client.send({ type: "unsubscribe", convId });
+      confirmed = true;
       return true;
     } catch (err) {
       batch(() => {
         // The optimistic chat already had its own composer. Bring any follow-up
         // edits back before removing the only way to reach that draft.
         this.voice.recover(convId, draftId);
+        for (const item of waiting.toReversed()) this.restoreDraft(convId, item.text, item.attachments);
         this.restoreDraft(draftId, this.drafts.get(convId));
         this.drafts.clear(convId);
         this.attachments.move(convId, draftId);
@@ -1255,6 +1275,9 @@ export class App {
       });
       this.failSend(draftId, send.restoreText ?? text, `Could not start the chat: ${err instanceof Error ? err.message : String(err)}`);
       return false;
+    } finally {
+      this.creating.delete(convId);
+      for (const item of waiting) item.resolve(confirmed);
     }
   }
 
