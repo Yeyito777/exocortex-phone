@@ -123,14 +123,27 @@ export function Pager({ children }: { children: [ComponentChildren, ComponentChi
     settleTimer.current = setTimeout(settle, programmatic.current !== null ? 60 : 110);
   };
 
-  const touch = useRef<{ x: number; y: number; decided: boolean } | null>(null);
+  const touch = useRef<{ x: number; y: number; decided: boolean; revision: number } | null>(null);
   const onTouchStart = (e: TouchEvent) => {
     if (initialPage) setInitialPage(null);
     const t = e.touches[0];
-    if (t) touch.current = { x: t.clientX, y: t.clientY, decided: false };
+    if (t) touch.current = { x: t.clientX, y: t.clientY, decided: false, revision: app.ui.navigationRevision };
     dragging.current = true;
     programmatic.current = null; // the finger takes over
 
+    // Replacing the touched chat or row leaves touchend targeted at its
+    // detached node. Neither the pager nor window's gesture tracker sees it.
+    const target = e.target;
+    if (!(target instanceof Element)) return;
+    const release = (event: Event) => {
+      target.removeEventListener("touchend", release);
+      target.removeEventListener("touchcancel", release);
+      if (target.isConnected || (event as TouchEvent).touches.length) return;
+      app.ui.touching.value = false;
+      onTouchEnd();
+    };
+    target.addEventListener("touchend", release, { passive: true });
+    target.addEventListener("touchcancel", release, { passive: true });
   };
   const onTouchMove = (e: TouchEvent) => {
     const t = e.touches[0];
@@ -152,8 +165,11 @@ export function Pager({ children }: { children: [ComponentChildren, ComponentChi
   };
   const onTouchEnd = () => {
     dragging.current = false;
+    // A link from one Chat to another leaves page unchanged, so the
+    // page effect alone cannot distinguish it from the old back swipe.
+    const navigation = touch.current?.revision;
     touch.current = null;
-    if (deferredPage.current) {
+    if (deferredPage.current || (navigation !== undefined && navigation !== app.ui.navigationRevision)) {
       // A deep link or notification selected a page during this touch.
       // There may be no native scroll event at all after release.
       deferredPage.current = false;

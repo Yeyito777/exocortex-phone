@@ -540,6 +540,50 @@ try {
     });
   }
   console.log("PASS deep link during a held sidebar touch");
+
+  // Chat is still the logical page until the back swipe settles. Opening
+  // another conversation changes the target without changing that page.
+  await page.evaluate(() => ((window as any).__exoApp as App).openConversation("c1"));
+  await page.waitForFunction(() => {
+    const pager = document.querySelector(".pager")!;
+    return pager.scrollLeft === 2 * pager.clientWidth;
+  });
+  await moveBack("start");
+  await page.evaluate(() => {
+    const app = (window as any).__exoApp as App;
+    (app.bridge as FakeBridge).emit({ type: "url.open", url: "exocortex://conversation/c2" });
+  });
+  await page.waitForFunction(() => ((window as any).__exoApp as App).ui.openConvId.peek() === "c2");
+  await moveBack("finish");
+  await page.waitForFunction(() => !((window as any).__exoApp as App).ui.paging.peek());
+  assert.equal((await navigation())[0], "chat", "the old back swipe hid the linked chat");
+  assert.equal(await page.locator(".pager").evaluate(p => p.scrollLeft / p.clientWidth), 2);
+  console.log("PASS deep link during a back swipe from another chat");
+
+  // Use a real browser touch here. Its end goes to the original DOM node
+  // even when a link has unmounted that conversation in the meantime.
+  await page.evaluate(() => ((window as any).__exoApp as App).openConversation("c1"));
+  await page.locator('[data-key="u:1"]').waitFor();
+  await frames();
+  const point = await page.locator(".chat-title").evaluate(el => {
+    const r = el.getBoundingClientRect();
+    const x = r.left + r.width / 2, y = r.top + r.height / 2;
+    if (!el.contains(document.elementFromPoint(x, y))) throw Error("touch would miss the outgoing header");
+    return { x, y };
+  });
+  await session.send("Input.dispatchTouchEvent", { type: "touchStart", touchPoints: [point] });
+  assert.equal(await page.evaluate(() => ((window as any).__exoApp as App).ui.touching.peek()), true);
+  await page.evaluate(() => ((window as any).__exoApp as App).openConversation("c2"));
+  await page.locator('[data-key="u:1"]').waitFor({ state: "detached" });
+  await session.send("Input.dispatchTouchEvent", { type: "touchEnd", touchPoints: [] });
+  await frames();
+  assert.equal(await page.evaluate(() => ((window as any).__exoApp as App).ui.touching.peek()), false, "detached touch blocked updates");
+  await page.evaluate(() => ((window as any).__exoApp as App).setPage("sidebar"));
+  await page.waitForFunction(() => {
+    const pager = document.querySelector(".pager")!;
+    return pager.scrollLeft === pager.clientWidth;
+  });
+  console.log("PASS touch released after conversation switch");
   assert.deepEqual(errors, []);
 } finally {
   await browser.close();
