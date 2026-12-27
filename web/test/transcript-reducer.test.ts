@@ -406,3 +406,40 @@ describe("the live part is always rendered, whatever order history arrives in", 
     }
   });
 });
+
+test("warm history learns chat ids, quotes and rewind fingerprints without a text change", () => {
+  const quote = { id: "quoted", author: "agent" as const, excerpt: "before", at: 2 };
+  const old = loaded([
+    { type: "user", text: "same", metadata: md(10), unwindFingerprint: "old" },
+    { type: "system", text: "same reply", metadata: { ...md(11), kind: "sent_message", sent: { route: "chat" } } },
+  ]);
+  const fresh = loaded([
+    { type: "user", text: "same", metadata: { ...md(10), messageId: "mine", replyTo: quote, queuedAt: 4, queueEntryId: "q" }, unwindFingerprint: "new" },
+    { type: "system", text: "same reply", metadata: { ...md(11), kind: "sent_message", sent: { route: "chat", id: "reply", replyTo: quote, pushFailed: true } } },
+  ]);
+  const warm = run(emptyTranscript(C), [old, fresh]);
+  const cold = reduceTranscript(emptyTranscript(C), fresh);
+  expect(warm.messages).toEqual(cold.messages);
+  const refreshed = reduceTranscript(warm, structuredClone(fresh));
+  expect(refreshed.messages[0]).toBe(warm.messages[0]);
+  expect(refreshed.messages[1]).toBe(warm.messages[1]);
+});
+
+for (const collision of ["peer", "automation", "photo"] as const) {
+  test(`a legacy same-clock ${collision} page cannot confirm the phone's local send`, () => {
+    const picture = { mediaType: "image/png" as const, base64: "AQID", sizeBytes: 3 };
+    const local = { type: "local_send" as const, text: "phone", startedAt: 21, images: [picture] };
+    const peer: DisplayEntry = {
+      type: "user", text: collision === "peer" ? "tablet" : "phone",
+      metadata: { ...md(21), ...(collision === "automation" ? { automation: { kind: "external_notification" as const } } : {}) },
+      images: [collision === "photo" ? { ...picture, base64: "BAUG" } : picture],
+    };
+    const s = run(emptyTranscript(C), [local, loaded([peer])]);
+    expect(s.messages).toHaveLength(2);
+    expect(s.messages.at(-1)).toMatchObject({ kind: "user", text: "phone", optimistic: true });
+    expect(s.pending?.metadata.startedAt).toBe(21);
+    const refused = reduceTranscript(s, { type: "local_send_failed", startedAt: 21 });
+    expect(refused.messages).toHaveLength(1);
+    expect(refused.messages[0]).toMatchObject({ kind: "user", text: peer.text, images: peer.images });
+  });
+}

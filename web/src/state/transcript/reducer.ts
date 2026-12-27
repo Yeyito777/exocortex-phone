@@ -67,8 +67,10 @@ export const TRANSCRIPT_EVENTS = new Set<string>([
   "goal_updated", "conversation_unwound", "system_instructions_updated", "display_blocks_loaded",
 ]);
 
+type DirectEcho = Pick<Extract<Event, { type: "user_message" }>, "directSendId" | "queueId" | "automation" | "text" | "images">;
+
 /** Two clients can send in the same millisecond. A peer echo must not confirm our bubble. */
-export function matchesDirectEcho(e: Extract<Event, { type: "user_message" }>, text: string, images?: ImageAttachment[]): boolean {
+export function matchesDirectEcho(e: DirectEcho, text: string, images?: ImageAttachment[]): boolean {
   // Only untagged sends may use the legacy text and image comparison.
   if (e.directSendId || e.queueId || e.automation || e.text !== text || (e.images?.length ?? 0) !== (images?.length ?? 0)) return false;
   // Large images on the wire can be previews with just the byte count and id.
@@ -569,9 +571,11 @@ function pendingFromPayload(payload: AIMessagePayload, messages: readonly Msg[],
 function restoreOptimistic(prev: readonly Msg[], next: Msg[]): Msg[] {
   const optimistic = prev.filter((m): m is UserMsg => m.kind === "user" && !!m.optimistic);
   if (!optimistic.length) return next;
-  const missing = optimistic.filter(m => !next.some(row => row.kind === "user"
-    && !row.metadata?.queueEntryId && row.metadata?.startedAt === m.metadata?.startedAt
-    && row.metadata?.directSendId === m.metadata?.directSendId));
+  const missing = optimistic.filter(m => !next.some(row => {
+    if (row.kind !== "user" || row.metadata?.queueEntryId || row.metadata?.startedAt !== m.metadata?.startedAt) return false;
+    if (row.metadata?.directSendId || m.metadata?.directSendId) return row.metadata?.directSendId === m.metadata?.directSendId;
+    return matchesDirectEcho(row, m.text, m.images);
+  }));
   return missing.length ? [...next, ...missing] : next;
 }
 
@@ -582,7 +586,9 @@ function dedupeUsers(msgs: Msg[]): Msg[] {
   let dropped = false;
   for (let i = msgs.length - 1; i >= 0; i--) {
     const m = msgs[i]!;
-    if (m.kind === "user" && m.metadata) {
+    // restoreOptimistic already matched pending echoes by identity or
+    // content. A clock collision must not evict either remaining row.
+    if (m.kind === "user" && m.metadata && !m.optimistic) {
       const { queueEntryId, startedAt, messageId, directSendId } = m.metadata;
       const id = queueEntryId ? `q:${queueEntryId}`
         : directSendId && !messageId ? `direct:${startedAt}:${directSendId}`
@@ -631,6 +637,11 @@ function sameImages(a: ImageAttachment[] | undefined, b: ImageAttachment[] | und
   });
 }
 
+/** Compare the small optional annotations, never message text or photo bytes. */
+function sameAnnotation(a: unknown, b: unknown): boolean {
+  return a === b || (!!a && !!b && JSON.stringify(a) === JSON.stringify(b));
+}
+
 function sameMsg(a: Msg, b: Msg): boolean {
   if (a.kind !== b.kind) return false;
   switch (a.kind) {
@@ -641,12 +652,19 @@ function sameMsg(a: Msg, b: Msg): boolean {
     case "user": {
       const bu = b as UserMsg;
       return a.text === bu.text && !!a.optimistic === !!bu.optimistic && sameImages(a.images, bu.images)
-        && a.metadata?.directSendId === bu.metadata?.directSendId
-        && (a.contextCheckpoint?.editable ?? true) === (bu.contextCheckpoint?.editable ?? true);
+        && a.metadata?.directSendId === bu.metadata?.directSendId && a.metadata?.messageId === bu.metadata?.messageId
+        && a.metadata?.queueEntryId === bu.metadata?.queueEntryId && a.metadata?.queuedAt === bu.metadata?.queuedAt
+        && sameAnnotation(a.metadata?.replyTo, bu.metadata?.replyTo) && sameAnnotation(a.automation, bu.automation)
+        && a.unwindFingerprint === bu.unwindFingerprint && a.contextCheckpoint?.editable === bu.contextCheckpoint?.editable
+        && a.contextCheckpoint?.contextTokens === bu.contextCheckpoint?.contextTokens;
     }
-    case "system":
-      return a.text === (b as SystemMsg).text && a.color === (b as SystemMsg).color
-        && a.metadata?.kind === (b as SystemMsg).metadata?.kind && a.metadata?.sent?.route === (b as SystemMsg).metadata?.sent?.route;
+    case "system": {
+      const bs = b as SystemMsg;
+      return a.text === bs.text && a.color === bs.color && a.metadata?.kind === bs.metadata?.kind
+        && sameAnnotation(a.metadata?.sent, bs.metadata?.sent)
+        && sameAnnotation(a.metadata?.reaction, bs.metadata?.reaction)
+        && sameAnnotation(a.metadata?.agentMessage, bs.metadata?.agentMessage);
+    }
     case "instructions":
       return a.text === (b as typeof a).text;
   }
@@ -720,8 +738,8 @@ function onLoaded(state: TranscriptState, ev: ConversationLoadedEvent): Transcri
     const old = state.pending;
     pending = old && old.blockOffset === fresh.blockOffset && sameTurn(old, fresh)
       ? { ...fresh, blocks: mergeSnapshot(old.blocks, fresh.blocks) } : fresh;
-  } else if (state.pending && state.messages.some((m) => m.kind === "user" && m.optimistic && m.metadata?.startedAt === state.pending!.metadata.startedAt)) {
-    // Our own send is still in flight; the daemon has not started the turn yet.
+  } else if (state.pending && messages.some((m) => m.kind === "user" && m.optimistic && m.metadata?.startedAt === state.pending!.metadata.startedAt)) {
+    // Only an echo still absent from the new page can be awaiting admission.
     pending = state.pending;
   }
   return {

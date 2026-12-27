@@ -266,3 +266,30 @@ for (const next of ["reply", "voice"] as const) {
     expect(app.failedSends.peek()).toMatchObject([{ text: "first", restored: false, images: [{ base64: picture.base64 }] }]);
   });
 }
+
+test("a completed history receipt for an open send retires its optimistic Working row", async () => {
+  const { app, daemon } = await phone("active", undefined, true);
+  app.openConversation("c1");
+  await until(() => app.transcripts.peek("c1")?.current.loaded === true);
+  const sending = app.submit("check");
+  await until(() => daemon.types().includes("send_message"));
+  const cmd = daemon.received.find(c => c.type === "send_message")!;
+  app.openConversation("c2");
+  await until(() => app.transcripts.peek("c2")?.current.loaded === true);
+  // No direct acknowledgement or terminal events reached us. Opening it
+  // again returns the canonical prompt and the already completed reply.
+  const meta = { model: "m", startedAt: cmd.startedAt, endedAt: cmd.startedAt, tokens: 0 };
+  daemon.on("load_conversation", (c, d) => d.reply(c, {
+    type: "conversation_loaded", convId: "c1", provider: "anthropic", model: "m", effort: "low", fastMode: false,
+    toolOutputsIncluded: false, contextTokens: 0, historyTotalEntries: 2, hasOlderHistory: false, entries: [
+      { type: "user", text: "check", metadata: { ...meta, directSendId: cmd.directSendId } },
+      { type: "ai", blocks: [{ type: "text", text: "done" }], metadata: { ...meta, endedAt: cmd.startedAt + 50 } },
+    ],
+  }));
+  app.openConversation("c1");
+  expect(await sending).toBe(true);
+  const store = app.transcripts.peek("c1")!;
+  expect(store.current.messages.map(m => m.kind)).toEqual(["user", "assistant"]);
+  expect(store.current.pending).toBeNull();
+  expect(app.isStreaming("c1")).toBe(false);
+});
