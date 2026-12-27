@@ -250,6 +250,7 @@ export class App {
   private readonly disposers: (() => void)[] = [];
   private pendingLaunch?: { navigation: number; open: () => void; tap?: NotificationTap };
   private launchChat?: { id: string; ownerChat: boolean };
+  private cancelOfflineOpen?: () => void;
 
   constructor(readonly bridge: Bridge) {
     // A bundle can boot in the background, or change state while storage loads.
@@ -998,6 +999,7 @@ export class App {
     // Detail is per conversation (the TUI's Ctrl+Shift+I), Chat/Messages/Work are saved.
     if (prev !== convId) this.ui.toolOutput.value = false;
     if (prev && prev !== convId) {
+      this.cancelOfflineOpen?.();
       const old = this.transcripts.peek(prev);
       if (old) old.preview.value = null;
       this.client.send({ type: "unsubscribe", convId: prev });
@@ -1012,6 +1014,7 @@ export class App {
 
   /** load_conversation (implicitly subscribes). Stale answers are ignored by reqId. */
   requestLoad(convId: string, ctx?: ConnectedContext): void {
+    this.cancelOfflineOpen?.();
     const store = this.transcripts.get(convId);
     const reqId = this.client.newReqId("load");
     dlog("[app] requestLoad", convId, reqId, ctx ? "handshake" : "request");
@@ -1025,11 +1028,19 @@ export class App {
     // selection. A second request queued for "ready" would reopen old tabs.
     const status = this.client.status.peek();
     if (!ctx && status !== "ready" && status !== "handshaking") {
-      void this.client.waitForReady().catch(() => {
+      // Only the current chat needs a delayed offline notice. Holding a
+      // readiness promise per tap would keep evicted transcripts alive.
+      const timer = setTimeout(() => {
+        this.cancelOfflineOpen = undefined;
         if (store.loadReqId !== reqId || this.ui.openConvId.peek() !== convId) return;
         store.loading.value = false;
         store.loadError.value = "Waiting for a connection. Your draft is safe.";
-      });
+      }, 20_000);
+      this.cancelOfflineOpen = () => {
+        clearTimeout(timer);
+        this.cancelOfflineOpen = undefined;
+        if (store.loadReqId === reqId) store.loading.value = false;
+      };
       return;
     }
     const { rows, cols } = historyViewport();
@@ -2127,6 +2138,7 @@ export class App {
   }
 
   dispose(): void {
+    this.cancelOfflineOpen?.();
     for (const d of this.disposers.splice(0)) d();
     this.heldWatch?.();
     this.sidebarActions.dispose();

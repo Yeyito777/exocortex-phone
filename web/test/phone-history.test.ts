@@ -45,6 +45,19 @@ async function holdWrite(app: App, bridge: FakeBridge) {
   return release;
 }
 
+test("a burst of offline opens does not retain every transcript until the readiness timeout", async () => {
+  const { app } = await setup();
+  const wait = app.client.waitForReady.bind(app.client);
+  let waits = 0;
+  app.client.waitForReady = timeout => { waits++; return wait(timeout); };
+  for (let i = 0; i < 24; i++) app.openConversation("offline-" + i);
+  expect(waits).toBeLessThanOrEqual(1);
+  expect(app.transcripts.peek("offline-22")?.loading.peek()).toBe(false);
+  expect(app.transcripts.peek("offline-23")?.loading.peek()).toBe(true);
+  app.openConversation(null);
+  expect(app.transcripts.peek("offline-23")?.loading.peek()).toBe(false);
+});
+
 test("opening before the channel connects requests only the last selection, once", async () => {
   const { app, daemon, loads } = await setup();
   app.openConversation("b");
