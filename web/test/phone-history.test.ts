@@ -368,6 +368,31 @@ test("a reused user clock cannot keep the old prefix after an offline rewind", (
   expect(store.current.messages).toMatchObject([{ metadata: { messageId: "new" } }]);
 });
 
+for (const source of ["legacy call", "same-clock result", "matching call", "adjacent blocks"] as const) {
+  test(`a split history update only joins compatible work (${source})`, () => {
+    const store = new TranscriptStore("a");
+    const result = source === "same-clock result";
+    const metadata = result ? { startedAt: 7, endedAt: 8, model: "m", tokens: 1 } : null;
+    const tool = (toolCallId: string) => result
+      ? { type: "tool_result" as const, toolName: "bash", toolCallId, output: "", isError: false }
+      : { type: "tool_call" as const, toolName: "bash", toolCallId, input: {}, summary: "" };
+    const head = { type: "thinking" as const, text: "earlier work" };
+    const keep = source === "matching call" || source === "adjacent blocks";
+    const previous = source === "adjacent blocks" ? [head] : [head, tool("old")];
+    store.dispatch(page([{ type: "ai", metadata, blocks: previous }], {
+      historyStartIndex: 3, historyStartBlockIndex: 1, historyTotalEntries: 4, hasOlderHistory: true,
+    }));
+    const tail = [tool(keep ? "old" : "new"), { type: "text" as const, text: "reply" }];
+    store.dispatch({
+      type: "history_updated", convId: "a", entries: [{ type: "ai", metadata, blocks: tail }],
+      historyStartIndex: 3, historyStartBlockIndex: 2, historyTotalEntries: 4, hasOlderHistory: true,
+      contextTokens: null, toolOutputsIncluded: false,
+    });
+    expect(store.current.window.startBlockIndex).toBe(keep ? 1 : 2);
+    expect(store.current.messages[0]).toMatchObject({ blocks: keep ? [head, ...tail] : tail });
+  });
+}
+
 test("a reset discards a split prefix even when the entry number is unchanged", () => {
   const store = new TranscriptStore("a");
   store.dispatch(page([original], { historyStartIndex: 1, historyStartBlockIndex: 1, hasOlderHistory: true }));

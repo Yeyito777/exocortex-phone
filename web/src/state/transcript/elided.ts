@@ -109,19 +109,24 @@ export function applyDisplayBlocks(msgs: Msg[], ranges: readonly LoadedRange[]):
  * A render key may be just the absolute index (legacy history), or a
  * reused clock after an offline rewind. Check the overlapping work before
  * inheriting any of it. Folded calls retain their IDs, thinking does not.
+ * A non-reset live update can also continue an older reply with no clock,
+ * including adjoining pages and corrections to the visible reply text.
  */
-export function sameAssistantWork(old: AssistantMsg, next: AssistantMsg): boolean {
+export function sameAssistantWork(old: AssistantMsg, next: AssistantMsg, source: "reload" | "update" = "reload"): boolean {
   if (old === next) return true;
   const a = old.blockStart ?? 0, b = next.blockStart ?? 0;
   const end = Math.min(a + old.blocks.length, b + next.blocks.length);
-  let identified = old.metadata?.startedAt !== undefined && old.metadata.startedAt === next.metadata?.startedAt;
+  if (old.metadata?.startedAt !== next.metadata?.startedAt) return false;
+  let identified = source === "update" || old.metadata?.startedAt !== undefined;
   for (let i = Math.max(a, b); i < end; i++) {
     const left = old.blocks[i - a]!, right = next.blocks[i - b]!;
     if (left.type !== right.type) return false;
     if (left.type === "tool_call" || left.type === "tool_result") {
-      if (left.toolCallId !== (right as typeof left).toolCallId) return false;
+      const tool = right as typeof left;
+      if (left.toolCallId !== tool.toolCallId || left.toolName !== tool.toolName) return false;
       identified = true;
-    } else if (!elidedRef(left) && !elidedRef(right) && left.text !== (right as typeof left).text) return false;
+    } else if (source === "update" && left.type === "text") continue;
+    else if (!elidedRef(left) && !elidedRef(right) && left.text !== (right as typeof left).text) return false;
   }
   return identified;
 }

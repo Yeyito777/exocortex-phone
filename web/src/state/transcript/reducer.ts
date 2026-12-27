@@ -823,8 +823,8 @@ function onHistoryUpdated(state: TranscriptState, ev: HistoryUpdatedEvent): Tran
       const first = body[0];
       const local = state.messages.find((m): m is AssistantMsg => m.kind === "assistant" && m.idx === evWindow.startIndex);
       const count = evWindow.startBlockIndex - (local?.blockStart ?? 0);
-      if (first?.kind === "assistant" && local && local.metadata?.startedAt === first.metadata?.startedAt
-        && count > 0 && count <= local.blocks.length) {
+      if (first?.kind === "assistant" && local && count > 0 && count <= local.blocks.length
+        && sameAssistantWork(local, first, "update")) {
         const joined: AssistantMsg = { ...first, blocks: [...local.blocks.slice(0, count), ...first.blocks] };
         if (local.blockStart) joined.blockStart = local.blockStart; else delete joined.blockStart;
         body = [joined, ...body.slice(1)];
