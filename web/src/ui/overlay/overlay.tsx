@@ -7,7 +7,7 @@
  * The host renders a dimmed backdrop + bottom sheet with native-like slide/fade;
  * tapping the backdrop or swiping the sheet down closes it.
  */
-import { signal } from "@preact/signals";
+import { signal, type Signal } from "@preact/signals";
 import type { ComponentChildren, VNode } from "preact";
 import { useEffect, useRef, useState } from "preact/hooks";
 import { useApp } from "../context";
@@ -24,6 +24,7 @@ export interface SheetAction {
 
 interface OverlayEntry {
   id: number;
+  closing: Signal<boolean>;
   title?: string;
   render(close: () => void): ComponentChildren;
   onClose?: () => void;
@@ -36,8 +37,14 @@ interface OverlayEntry {
 const stack = signal<readonly OverlayEntry[]>([]);
 let seq = 0;
 
+/** Shortcuts belong to the sheet as soon as it opens. A sheet sliding
+ * away has already given control back to the view underneath. */
+export function hasActiveSheet(): boolean {
+  return stack.peek().some(entry => !entry.closing.peek());
+}
+
 export function openSheet(render: OverlayEntry["render"], opts: { title?: string; onClose?: () => void; tall?: boolean; canClose?: () => boolean } = {}): () => void {
-  const entry: OverlayEntry = { id: ++seq, render, ...opts };
+  const entry: OverlayEntry = { id: ++seq, closing: signal(false), render, ...opts };
   stack.value = [...stack.value, entry];
   return () => closeOverlay(entry.id);
 }
@@ -95,7 +102,6 @@ export function OverlayHost() {
 
 function SheetFrame({ entry }: { entry: OverlayEntry }) {
   const [shown, setShown] = useState(false);
-  const [closing, setClosing] = useState(false);
   const sheet = useRef<HTMLDivElement>(null);
   const drag = useRef<{ y0: number; dy: number } | null>(null);
   useEffect(() => {
@@ -103,8 +109,8 @@ function SheetFrame({ entry }: { entry: OverlayEntry }) {
     return () => cancelAnimationFrame(r);
   }, []);
   const close = () => {
-    if (closing) return;
-    setClosing(true);
+    if (entry.closing.peek()) return;
+    entry.closing.value = true;
     setTimeout(() => closeOverlay(entry.id), 220);
   };
   const onTouchStart = (e: TouchEvent) => {
@@ -132,7 +138,7 @@ function SheetFrame({ entry }: { entry: OverlayEntry }) {
     close();
   };
   return (
-    <div class={`overlay${shown && !closing ? " shown" : ""}`}>
+    <div class={`overlay${shown && !entry.closing.value ? " shown" : ""}`}>
       <div class="overlay-backdrop" onClick={dismiss} />
       <div class={`sheet${entry.tall ? " tall" : ""}`} ref={sheet} role="dialog" aria-label={entry.title}>
         <div class="sheet-grabber" onTouchStart={onTouchStart} onTouchMove={onTouchMove}

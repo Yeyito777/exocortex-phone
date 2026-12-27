@@ -315,7 +315,11 @@ export function Editor(props: Props) {
         onScroll={onScroll}
         onKeyDown={(e) => {
           // Hardware keyboards (iPad, dev): ⌘/Ctrl+Return submits. Return alone is a newline.
-          if (e.key === "Enter" && (e.metaKey || e.ctrlKey)) { e.preventDefault(); live.current.onSubmitShortcut?.(); }
+          if (e.key !== "Enter" || !(e.metaKey || e.ctrlKey)) return;
+          e.preventDefault();
+          // A held key must not resubmit a just-restored draft. Some
+          // keyboards report the final IME keydown outside composition.
+          if (!e.repeat && !e.isComposing && e.keyCode !== 229) live.current.onSubmitShortcut?.();
         }}
         onCompositionStart={() => { st.current.composing = true; emit(); }}
         onCompositionEnd={(e) => {

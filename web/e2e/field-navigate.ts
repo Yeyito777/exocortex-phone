@@ -48,6 +48,49 @@ try {
   }, { sidebar, states });
   await page.goto("https://offline.test/?bridge=fake&safe=47,34");
   await page.locator(".transcript.placed").waitFor();
+  // Leaving a chat unmounts its composer. The fresh keyboard shortcut
+  // must still wait for the pending send, like the disabled button.
+  const input = page.locator(".composer-grow textarea");
+  await page.evaluate(() => {
+    const w = window as any;
+    const app = w.__exoApp as App;
+    w.submissions = [];
+    w.previousStatus = app.client.status.peek();
+    w.originalSubmit = app.submit;
+    (app.client.status as { value: string }).value = "ready";
+    app.submit = async text => {
+      w.submissions.push(text);
+      if (text === "first") await new Promise<void>(resolve => { w.acknowledge = resolve; });
+      return true;
+    };
+  });
+  await input.fill("first");
+  await page.keyboard.press("Control+Enter");
+  await page.locator(".composer .send .spinner").waitFor();
+  await page.evaluate(() => ((window as any).__exoApp as App).openConversation("b"));
+  await page.locator('[data-key="b"]').waitFor();
+  await page.evaluate(() => ((window as any).__exoApp as App).openConversation("a"));
+  await page.locator(".composer .send .spinner").waitFor();
+  await input.fill("second");
+  assert.ok(await page.locator(".composer .send").isDisabled());
+  await page.keyboard.press("Control+Enter");
+  assert.deepEqual(await page.evaluate(() => {
+    const w = window as any;
+    return [w.submissions, w.__exoApp.composer.submitting.peek().has("a")];
+  }), [["first"], true]);
+  await page.evaluate(() => (window as any).acknowledge());
+  await page.locator(".composer .send:enabled").waitFor();
+  await page.keyboard.press("Control+Enter");
+  assert.deepEqual(await page.evaluate(() => {
+    const w = window as any;
+    const app = w.__exoApp as App;
+    app.submit = w.originalSubmit;
+    (app.client.status as { value: string }).value = w.previousStatus;
+    app.drafts.clear("a");
+    return w.submissions;
+  }), ["first", "second"]);
+  console.log("A remounted keyboard shortcut waits for the first send to finish.");
+
   await page.getByLabel("Conversation menu").tap();
   await page.locator(".action-item", { hasText: "Find in chat" }).tap();
   await page.locator(".find-input").fill("question");
@@ -277,14 +320,15 @@ try {
       return true;
     };
   });
-  for (const change of ["text", "file", "reply", "none", "finished"]) {
+  for (const change of ["text", "file", "reply", "offline", "none", "finished"]) {
     await page.evaluate(() => {
       const app = (window as any).__exoApp as App;
       app.attachments.clear("b");
       app.clearReply("b");
+      (app.client.status as { value: string }).value = "ready";
       app.sidebar.patch("b", { streaming: true });
     });
-    await page.locator(".composer-grow textarea").fill(change);
+    await input.fill(change);
     await page.getByLabel("Choose when to queue message").tap();
     const deliver = page.locator(".action-item", { hasText: /^Next tool call/ });
     await deliver.waitFor();
@@ -293,8 +337,16 @@ try {
       if (change === "text") app.restoreDraft("b", "earlier");
       if (change === "file") app.restoreDraft("b", "", [{ id: "f", kind: "file", name: "restored.txt", text: "older", sizeBytes: 5, truncated: false }]);
       if (change === "reply") app.restoreReply("b", { id: "earlier", author: "agent", at: 3, excerpt: "old" });
+      if (change === "offline") (app.client.status as { value: string }).value = "offline";
       if (change === "finished") app.sidebar.patch("b", { streaming: false });
     }, change);
+    if (change === "finished") {
+      // Send keeps the keyboard up. The sheet still owns the decision
+      // even if the model finishes before the next keydown.
+      assert.ok(await input.evaluate(el => el === document.activeElement));
+      await page.keyboard.press("Meta+Enter");
+      assert.ok(!await page.evaluate(() => (window as any).choices.some(([text]: string[]) => text === "finished")));
+    }
     await deliver.tap();
     await deliver.waitFor({ state: "detached" });
   }

@@ -20,10 +20,10 @@ import { INLINE_COMMANDS } from "../../commands/inline";
 import type { CompletionItem } from "../../commands/macros";
 import { getCommand } from "../../commands/registry";
 import { completionInsertText, type SlashCompletion } from "../../commands/slashsearch";
-import { completionContext, completionHeading, highlightSpans, invocation, isCommandSuggestion, suggestionsFor, type CompletionContext } from "../../commands/syntax";
+import { completionContext, completionHeading, highlightSpans, invocation, isCommandSuggestion, suggestionsFor, type CompletionContext, type SlashEnv } from "../../commands/syntax";
 import { useApp } from "../context";
 import { IconArrowUp, IconBolt, IconClock, IconClose, IconQueue, IconStop, IconWarning } from "../icons";
-import { openActionSheet } from "../overlay/overlay";
+import { hasActiveSheet, openActionSheet } from "../overlay/overlay";
 import { Editor, type EditorHandle, type EditorState } from "./composer/Editor";
 import { Picker } from "./composer/Picker";
 import { DraftNotices } from "./composer/DraftNotices";
@@ -37,6 +37,19 @@ const HEAD_H = 44;
 const MAX_PICKER_H = 240;
 const MIN_PICKER_H = 88;
 const INLINE_NAMES = new Set(INLINE_COMMANDS.map((c) => c.name));
+
+function composerAction(text: string, env: SlashEnv | null) {
+  const inv = env && invocation(text, env.macros);
+  const command = inv ? getCommand(inv.name) : undefined;
+  const isCommand = !!inv && !command?.isModifier?.(text) && !(INLINE_NAMES.has(inv.name) && !command);
+  return {
+    inv, command, isCommand,
+    // Only plain Chat sends wait under their bubble while offline (F9).
+    available(ready: boolean, chat: boolean, files: number) {
+      return isCommand ? ready && (!files || command?.name === "queue") : ready || chat;
+    },
+  };
+}
 
 // Attachments + voice (src/ui/media): "+", mic, tray, recording strip, paste, errors.
 registerComposerExtension(MEDIA_COMPOSER_EXTENSION);
@@ -78,9 +91,8 @@ export function Composer({ draftId, convId }: { draftId: string; convId: string 
   const hasContent = hasText || extCount > 0;
 
   // ── command state ───────────────────────────────────────────────
-  const inv = useMemo(() => env && invocation(text, env.macros), [text, env]);
-  const command = inv ? getCommand(inv.name) : undefined;
-  const isCommand = !!inv && !command?.isModifier?.(text) && !(INLINE_NAMES.has(inv.name) && !command);
+  const action = useMemo(() => composerAction(text, env), [text, env]);
+  const { inv, command, isCommand } = action;
   const unknownCommand = !!inv && !command && !INLINE_NAMES.has(inv.name);
 
   // ── completion ──────────────────────────────────────────────────
@@ -225,13 +237,19 @@ export function Composer({ draftId, convId }: { draftId: string; convId: string 
   const submit = async (timing?: QueueTiming) => {
     // submit() resolves the destination from navigation, which can already
     // have moved on while the old editor or delivery sheet is still mounted.
-    if (app.currentDraftId() !== draftId) return;
+    if (app.ui.page.peek() !== "chat" || app.currentDraftId() !== draftId) return;
+    // A fresh editor can be mounted while this draft's first send waits.
+    if (inFlight.current || app.composer.submitting.peek().has(draftId)) return;
     // A shortcut can arrive before the button rerenders. Marked text is
     // provisional, and the editor cannot clear it until composition ends.
     const state = editor.current?.state();
     if (state?.composing || extensionBusy(app, draftId)) return;
     const cur = state?.text ?? text;
-    if (inFlight.current || !(cur.trim() || extensionContentCount(app, draftId))) return;
+    const count = extensionContentCount(app, draftId);
+    if (!cur.trim() && !count) return;
+    const current = composerAction(cur, cur.includes("/") ? catalog.peek() : null);
+    const chat = !!convId && app.viewOf(convId) === "chat";
+    if (!current.available(app.client.status.peek() === "ready", chat, count)) return;
     // Textareas normalize line endings even when a recovered draft used CRLF.
     const matchesDraft = () => {
       const saved = draft.peek();
@@ -247,7 +265,7 @@ export function Composer({ draftId, convId }: { draftId: string; convId: string 
     }
     const nowStreaming = app.isStreaming(convId);
     // Chat and long Chrono sleeps use the first option automatically.
-    if (nowStreaming && convId && !timing && !isCommand && app.queueOps.asksTiming(convId)) {
+    if (nowStreaming && convId && !timing && !current.isCommand && app.queueOps.asksTiming(convId)) {
       const options = queueTimingOptions(app.generation.forConversation(convId).provider);
       const files = app.attachments.signalFor(draftId).peek();
       const target = app.chatReplies.peek().get(convId);
@@ -273,7 +291,7 @@ export function Composer({ draftId, convId }: { draftId: string; convId: string 
       return;
     }
     // A send in the chat view goes to the bottom, where his bubble lands (F1).
-    if (!isCommand && convId && app.viewOf(convId) === "chat") transcriptControl(convId)?.toLatest();
+    if (!current.isCommand && convId && chat) transcriptControl(convId)?.toLatest();
     inFlight.current = true;
     app.composer.setSubmitting(draftId, true);
     try {
@@ -286,8 +304,6 @@ export function Composer({ draftId, convId }: { draftId: string; convId: string 
 
   const stop = () => { if (convId && !stopping) void app.abort(convId); };
 
-  // The chat view takes a plain message with the link down; it waits under his bubble as `sending…` (F9).
-  const holds = !isCommand && chatView;
   // The chat view sends at once even mid-turn (no queue choice), so its button stays a plain send.
   const queues = streaming && !isCommand && asksTiming;
   // Chat view mid-turn: one button. Stop while the prompt line is empty; once he types, send takes its place.
@@ -296,7 +312,7 @@ export function Composer({ draftId, convId }: { draftId: string; convId: string 
   const reply = convId ? app.chatReplies.value.get(convId) ?? null : null;
   const agentName = (reply && convId ? app.sidebar.conversations.value.get(convId)?.title?.split("\n")[0] : null) || "agent";
   const replyExcerpt = reply ? plainExcerpt(reply.excerpt) || "(earlier message)" : "";
-  const canSubmit = hasContent && !edit.composing && !submitting && !busy && (ready || holds) && (!isCommand || extCount === 0 || command?.name === "queue");
+  const canSubmit = hasContent && !edit.composing && !submitting && !busy && action.available(ready, chatView, extCount);
   const idleTrailing = exts.filter((x) => x.IdleTrailing);
   const showSend = hasContent || submitting || (idleTrailing.length === 0 && !(streaming && chatView));
 
@@ -348,7 +364,10 @@ export function Composer({ draftId, convId }: { draftId: string; convId: string 
             onState={onState}
             onFocusChange={onFocusChange}
             onPaste={(e) => { for (const x of exts) x.onPaste?.(app, draftId, e); }}
-            onSubmitShortcut={() => void submit()}
+            onSubmitShortcut={() => {
+              // Opening the timing menu keeps focus in this textarea.
+              if (!hasActiveSheet() && !app.ui.viewerOpen.peek()) void submit();
+            }}
           />
           <div class="composer-actions">
             {showSend ? (

@@ -272,6 +272,32 @@ try {
   assert.match(await page.locator(".picker-hint.warning").innerText(), /^Unknown command/);
   console.log("PASS command usage and warning");
 
+  // Offline Chat can hold a plain message, but the Run button is
+  // unavailable. A hardware shortcut must respect the same gate.
+  await editor.fill("/new");
+  assert.ok(await page.getByLabel("Run command").isDisabled());
+  await page.keyboard.press("Meta+Enter");
+  assert.deepEqual(await page.evaluate(() => {
+    const app = (window as any).__exoApp as App;
+    return [app.currentDraftId(), app.drafts.get("c1")];
+  }), ["c1", "/new"]);
+  await editor.fill("ordinary");
+  await page.locator(".composer .send:enabled").waitFor();
+  await editor.evaluate(el => {
+    for (const mode of [{ repeat: true }, { isComposing: true }]) {
+      el.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", ctrlKey: true, bubbles: true, ...mode }));
+    }
+  });
+  assert.equal(await editor.inputValue(), "ordinary", "a repeated keypress or IME confirmation cannot send the draft");
+  // Even the input and shortcut together can beat the next render.
+  await editor.evaluate((el: HTMLTextAreaElement) => {
+    el.value = "/new";
+    el.dispatchEvent(new Event("input", { bubbles: true }));
+    el.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", ctrlKey: true, bubbles: true }));
+  });
+  assert.equal(await editor.inputValue(), "/new");
+  console.log("PASS disabled Run with hardware keyboard");
+
   // A failed send can restore its reply while the chat is offscreen.
   await page.evaluate(() => ((window as any).__exoApp as App).setPage("sidebar"));
   await page.waitForFunction(() => {
