@@ -149,6 +149,11 @@ try {
   const draft = "A line in the draft.\n".repeat(40) + "Last line";
   await editor.fill(draft);
   await rotate(false, 336);
+  await page.evaluate(() => ((window as any).__exoApp as App).sidebar.patch("c1", {
+    tasks: [{ kind: "background", title: "test", toolName: "Bash", id: "t", startedAt: 1 }],
+  }));
+  const chip = page.locator(".chat-chip");
+  await chip.waitFor();
   await rotate(true, 216);
   const send = page.locator(".composer .send");
   const checkSend = async () => {
@@ -163,6 +168,10 @@ try {
   await page.evaluate(msg => ((window as any).__exoApp as App).replyTo("c1", msg), state.messages[0]!);
   await page.locator(".reply-bar").waitFor();
   await checkSend();
+  assert.ok(await page.locator(".reply-bar-close").evaluate(el => {
+    const r = el.getBoundingClientRect();
+    return el.contains(document.elementFromPoint(r.left + r.width / 2, r.top + r.height / 2));
+  }), "the activity chip must not intercept Cancel reply");
   await page.evaluate(() => {
     const app = (window as any).__exoApp as App;
     app.attachments.add("c1", [{ id: "note", kind: "file", name: "notes.txt", text: "hi", sizeBytes: 2, truncated: false }]);
@@ -187,6 +196,8 @@ try {
   await send.tap();
   assert.deepEqual((await held()).at(-1), ["c1", draft, "m1"]);
   await rotate(false, 0);
+  await chip.waitFor();
+  await page.evaluate(() => ((window as any).__exoApp as App).sidebar.patch("c1", { tasks: [] }));
   console.log("PASS landscape keyboard, long draft and reply");
 
   // A hardware keyboard can give way to the on-screen one and back

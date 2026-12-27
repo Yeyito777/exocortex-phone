@@ -155,7 +155,7 @@ html.text-large .acct-note { grid-column: 2 / 4; }
 /* ── chat chips ─────────────────────────────────────────── */
 .chat-chips {
   position: absolute;
-  top: calc(var(--sat) + var(--topbar-h) + 2px);
+  top: 2px;
   right: calc(var(--sar) + 4px);
   z-index: 4;
   display: flex;
@@ -189,12 +189,12 @@ html.text-large .acct-note { grid-column: 2 / 4; }
 .scratch-chip[data-open] .chat-chip-inner .eyebrow { color: var(--text); }
 .scratch-card {
   position: absolute;
-  top: calc(var(--sat) + var(--topbar-h) + 46px);
+  top: 46px;
   right: calc(var(--sar) + 8px);
   left: calc(var(--sal) + 8px);
   margin-left: auto;
   max-width: 420px;
-  max-height: 42vh;
+  max-height: min(42vh, calc(100% - 48px));
   overflow-y: auto;
   overscroll-behavior: contain;
   -webkit-overflow-scrolling: touch;
@@ -213,6 +213,14 @@ html.text-large .acct-note { grid-column: 2 / 4; }
 }
 .scratch-line { display: flex; gap: 0.45em; min-width: 0; white-space: nowrap; }
 .scratch-text { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+/* Floating actions belong to the transcript. A tall keyboard can
+   leave less than a single tap target between header and composer. */
+@container chat-body (height < 46px) {
+  .chat-chips { display: none; }
+}
+@container chat-body (height < 80px) {
+  .scratch-card { display: none; }
+}
 .scratch-card[data-expanded] .scratch-line { white-space: normal; }
 .scratch-card[data-expanded] .scratch-text { overflow: visible; overflow-wrap: anywhere; }
 .scratch-glyph { flex: none; color: var(--muted); }

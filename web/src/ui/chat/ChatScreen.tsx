@@ -23,8 +23,8 @@ export function ChatScreen() {
   return (
     <div class="chat-page">
       <ChatHeader key={draftId} convId={convId} />
-      <ChatOverlays convId={convId} />
       <div class="chat-body">
+        <ChatOverlays convId={convId} />
         {convId ? <Transcript key={convId} store={app.transcripts.get(convId)} /> : <NewChatEmpty folderId={folderId} />}
         <Snackbar inChat />
       </div>
