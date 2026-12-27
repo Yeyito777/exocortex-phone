@@ -38,7 +38,7 @@ try {
         storage.set("cache/conv/c1", JSON.stringify({ v: 1, savedAt: Date.now(), state }));
       },
     });
-  }, { state, sidebar: { v: 2, conversations: [summary("c1", { ownerChat: true }), summary("c2"), summary("c3")], folders: [] } });
+  }, { state, sidebar: { v: 2, conversations: [summary("c1", { ownerChat: true }), summary("c2"), summary("c3"), summary("sparse", { ownerChat: true })], folders: [] } });
   await page.goto("https://offline.test/?bridge=fake&safe=47,34");
   await scroller.waitFor();
   await frame();
@@ -226,6 +226,35 @@ try {
     await keyboard(visible);
     assert.ok(await scroller.evaluate((sc) => sc.scrollHeight - sc.clientHeight - sc.scrollTop <= 1));
   }
+  // On a sparse Chat page every layout can ask for more history. A failed
+  // fetch must leave the retry button available until the reader taps it.
+  await page.evaluate(() => {
+    const app = (window as any).__exoApp as App;
+    app.openConversation("sparse");
+    app.setView("chat");
+    const store = app.transcripts.get("sparse");
+    store.loading.value = false;
+    let attempts = 0;
+    app.client.request = ((cmd: { type: string }) => {
+      if (cmd.type === "load_conversation_history") {
+        (window as any).attempts = ++attempts;
+        // Hold a second request open so a regression cannot spin endlessly.
+        if (attempts === 1) return Promise.reject(new Error("connection lost"));
+      }
+      return new Promise(() => {});
+    }) as typeof app.client.request;
+    store.dispatch({
+      type: "conversation_loaded", convId: "sparse", provider: "anthropic", model: "claude-haiku-5-5", effort: "low", fastMode: false,
+      entries: [{ type: "user", text: "Short page" }], contextTokens: 100, toolOutputsIncluded: true,
+      historyStartIndex: 5, historyTotalEntries: 6, hasOlderHistory: true,
+    });
+  });
+  await page.waitForFunction(() => (window as any).attempts);
+  await frame();
+  const attempts = () => page.evaluate(() => (window as any).attempts);
+  assert.equal(await attempts(), 1, "Automatically retried failed history");
+  await page.getByText("Earlier history timed out. Retry loading.").tap();
+  assert.equal(await attempts(), 2);
   assert.deepEqual(errors, []);
 } finally {
   await browser.close();

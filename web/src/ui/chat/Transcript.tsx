@@ -926,7 +926,7 @@ function TranscriptBody({ store, state, previewing }: { store: TranscriptStore; 
 
   const maybeLoadOlder = () => {
     const sc = scroller.current;
-    if (!sc || previewing) return;
+    if (!sc || previewing || store.olderError.peek()) return;
     const [curLo] = resolveWin(winRef.current);
     if (curLo === 0 && sc.scrollTop < Math.max(0, topPad.current) + sc.clientHeight * 1.5) app.loadOlder(store.convId);
   };

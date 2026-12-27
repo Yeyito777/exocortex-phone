@@ -157,6 +157,7 @@ export class TranscriptStore {
         this.elidedInflight.delete(refKey(ref));
       }
     }
+    if (input.type === "conversation_loaded") this.olderError.value = null;
     this.preview.value = null;
     this.state.value = next;
     if (input.type === "conversation_loaded" || input.type === "history_updated") this.prepareBase(input.entries);
