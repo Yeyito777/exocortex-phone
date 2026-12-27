@@ -671,6 +671,58 @@ describe("queue", () => {
     expect(daemon.types().filter((type) => type === "queue_message")).toHaveLength(1);
   });
 
+  for (const mode of ["strict", "legacy", "optimistic"] as const) {
+    test(`Edit in composer skips an item delivered just before removal (${mode})`, async () => {
+      const { app, daemon } = await ready();
+      const original = entry("q", { images: [IMG] });
+      app.drafts.set("c1", "mine");
+      if (mode === "optimistic") app.sidebar.addOptimisticQueue(original);
+      else daemon.push({ type: "queue_updated", messages: [original] });
+      await until(() => !!app.queueOps.entry("q"));
+      const pending = app.queueOps.pullBack(original);
+      await until(() => daemon.types().includes("unqueue_message"));
+      const cmd = daemon.received.find(c => c.type === "unqueue_message")!;
+      if (mode === "legacy") {
+        // Old daemons acknowledged absence even when the queue had delivered.
+        daemon.push({ type: "user_message", convId: "c1", text: original.text, startedAt: 2, queueId: original.id });
+      } else if (mode === "optimistic") {
+        // The initial enqueue, still in flight, settles with no row left.
+        daemon.push({ type: "queue_updated", messages: [], settledQueueIds: ["q"] });
+      }
+      if (mode !== "legacy" && cmd.requirePresent) {
+        daemon.reply(cmd, { type: "error", message: "already delivered" });
+        daemon.push({ type: "queue_updated", messages: [] });
+      } else {
+        daemon.reply(cmd, { type: "ack" });
+        daemon.push({ type: "queue_updated", messages: [], settledQueueIds: ["q"] });
+      }
+      expect(await pending).toBe(false);
+      expect(cmd).toMatchObject({ requirePresent: true });
+      expect(app.drafts.get("c1")).toBe("mine");
+      expect(app.attachments.get("c1")).toHaveLength(0);
+    });
+  }
+
+  test("an earlier settlement cannot confirm removal before it reaches native", async () => {
+    const { app, daemon, bridge } = await ready();
+    const q = entry("q");
+    daemon.push({ type: "queue_updated", messages: [q] });
+    await until(() => !!app.queueOps.entry("q"));
+    let release!: () => void;
+    bridge.handlers["channel.write"] = ({ data }) => {
+      if (data.includes("list_tasks")) return new Promise<void>(resolve => { release = resolve; });
+    };
+    app.client.send({ type: "list_tasks" });
+    await until(() => !!release);
+    const pending = app.queueOps.pullBack(q);
+    daemon.push({ type: "queue_updated", messages: [], settledQueueIds: ["q"] });
+    await until(() => !app.queueOps.entry("q"));
+    release();
+    expect(await pending).toBe(false);
+    expect(daemon.types()).not.toContain("unqueue_message");
+    expect(app.drafts.get("c1")).toBe("");
+  });
+
   test("pull back recovers a conclusively removed message across a lost ack", async () => {
     const { app, daemon } = await ready();
     daemon.push({ type: "queue_updated", messages: [entry("q", { images: [IMG] })] });

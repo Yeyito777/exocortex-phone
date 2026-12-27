@@ -117,14 +117,27 @@ export class QueueOps {
     if (this.removing.peek().has(queueId)) return false;
     this.mark(queueId, true);
     this.setError(queueId, null);
+    const optimistic = this.isOptimistic(queueId);
+    let sent = false;
     try {
-      await this.app.client.request({ type: "unqueue_message", queueId }, {
-        beforeWrite: () => this.requireCurrent(original),
+      await this.app.client.request({ type: "unqueue_message", queueId, requirePresent: true }, {
+        beforeWrite: () => {
+          this.requireCurrent(original);
+          sent = true;
+        },
         timeoutMs: QUEUE_TIMEOUT_MS,
         accept: (e) => e.type === "ack",
-        // Absence alone could mean delivery. Require this client's settlement.
-        resolveOn: (e) => e.type === "queue_updated" && !!e.settledQueueIds?.includes(queueId) && !e.messages.some((m) => m.id === queueId),
+        // An absent row can also settle the initial enqueue. Wait for the
+        // removal's own reply if we acted on a still-optimistic message.
+        resolveOn: (e) => sent && !optimistic && e.type === "queue_updated"
+          && !!e.settledQueueIds?.includes(queueId) && !e.messages.some((m) => m.id === queueId),
       });
+      // Older daemons ack missing entries. A matching user echo proves
+      // delivery and must never become a second draft.
+      const delivered = this.app.transcripts.peek(original.convId)?.current.messages.some(
+        m => m.kind === "user" && m.metadata?.queueEntryId === queueId,
+      );
+      if (delivered) throw new Error("The queued message was already delivered.");
       // The settling queue_updated arrives with the ack; drop the row if it somehow did not.
       if (this.entry(queueId)) this.app.sidebar.removeQueued(queueId);
       this.app.haptic("light");
