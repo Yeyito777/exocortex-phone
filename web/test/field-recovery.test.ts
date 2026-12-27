@@ -1733,3 +1733,59 @@ for (const locked of ["start", "follow"] as const) {
     expect(cold.app.chatRecovery.rows.peek().every(row => !row.creation)).toBe(true);
   });
 }
+
+for (const replaced of [false, true]) {
+  test(`an offline Chat modifier survives pagehide and checks its daemon on reconnect (replaced: ${replaced})`, async () => {
+    const { app, bridge, daemon, close } = await readyChat(false);
+    app.daemon.providers.value = PROVIDERS;
+    app.drafts.set("c1", modified);
+    await app.flush();
+    bridge.dropSSH();
+    await until(() => app.client.status.peek() === "offline");
+    const submitted = app.submit(modified);
+    app.drafts.set("c1", "later");
+    await app.flush("pagehide");
+    const interrupted = new Map(bridge.storage);
+    expect(daemon.types()).not.toContain("set_effort");
+    daemon.on("set_effort", (cmd, d) => d.reply(cmd, { type: "ack" }));
+    daemon.on("send_message", (cmd, d) => d.reply(cmd, { type: "ack" }));
+    bridge.setSSH({ state: "connected", ...(replaced ? { hostKeyFingerprint: "SHA256:other" } : {}) });
+    expect(await submitted).toBe(!replaced);
+    expect(daemon.types().filter(t => t === "set_effort")).toHaveLength(replaced ? 0 : 1);
+    if (replaced) expect(transmissions(daemon)).toEqual([]);
+    else expect(transmissions(daemon)).toMatchObject([{ type: "send_message", convId: "c1", directSendId: expect.any(String), replyTo: quote.id }]);
+    expect(app.drafts.get("c1")).toBe("later");
+    await close();
+    const cold = await phone(interrupted);
+    expect(cold.app.chatRecovery.rows.peek()).toMatchObject([{ original: modified, attachments: [image, file], replyTo: quote }]);
+    expect(cold.app.drafts.get("c1")).toBe("later");
+    expect(transmissions(cold.daemon)).toEqual([]);
+    expect(cold.daemon.types()).not.toContain("set_effort");
+  });
+}
+
+test("a cold Chat modifier preserves the saved composer while the SSH host is unresolved", async () => {
+  const bridge = new FakeBridge();
+  await bridge.start();
+  const app = running = new App(bridge);
+  await app.loadDraftStorage();
+  app.ui.openConvId.value = "c1";
+  app.sidebar.upsert(rows[0]!);
+  app.setView("chat");
+  app.drafts.set("c1", modified);
+  app.attachments.set("c1", [image]);
+  await app.flush();
+  const gate = Promise.withResolvers<never>();
+  bridge.handlers["ssh.status"] = () => gate.promise;
+  let applied = false;
+  const submit = app.deliver({ convId: "c1", body: "dictated", origin: { restoreText: modified } },
+    async () => { applied = true; return false; });
+  await app.flush("pagehide");
+  expect(applied).toBe(false);
+  expect(bridge.storage.has("drafts/c1")).toBe(true);
+  expect(bridge.storage.has("attachments/c1")).toBe(true);
+  gate.reject(Error("waiting"));
+  expect(await submit).toBe(false);
+  expect(app.drafts.get("c1")).toBe(modified);
+  expect(app.attachments.get("c1")).toEqual([image]);
+});

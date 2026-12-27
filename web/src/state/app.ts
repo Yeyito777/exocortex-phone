@@ -1230,9 +1230,9 @@ export class App {
       origin.creationCopy = id;
     }
     const delivery = { ...d, origin, body, reply, ...(images.length ? { images } : {}) };
-    if (fromChat && d.convId && this.client.status.peek() === "ready") {
+    if (fromChat && d.convId) {
       const scope = this.chatRecovery.scope();
-      if (scope && (prepare || this.preparingChats.peek().some(h => h.scope === scope && h.convId === d.convId))) {
+      if (prepare || this.preparingChats.peek().some(h => h.scope === scope && h.convId === d.convId)) {
         return this.prepareChat(delivery, d.convId, scope, prepare);
       }
     }
@@ -1265,29 +1265,48 @@ export class App {
   /** Settings can take a round trip before a Chat submission knows whether
    * to start or join a turn. Protect both possible receipts in one save.
    * Later taps in this chat wait for the settings in their original order. */
-  private async prepareChat(d: Delivery, convId: string, scope: string, prepare?: () => Promise<boolean>): Promise<boolean> {
+  private async prepareChat(d: Delivery, convId: string, knownScope: string | undefined, prepare?: () => Promise<boolean>): Promise<boolean> {
     const { origin, body: text, images, reply: replyTo } = d;
     const draft = origin.draftId ?? convId;
+    const id = origin.creationCopy ?? uuid().toLowerCase();
+    if (!origin.creationCopy) this.chatRecovery.reserve(id, draft);
+    const scope = knownScope ?? await this.bridge.call("ssh.status").then(daemonScope, () => null);
+    if (!scope) {
+      this.failSend(draft, origin.restoreText ?? text, "Not sent: waiting for a connection.", { send: origin, reply: replyTo, err: null });
+      this.chatRecovery.release(id);
+      return false;
+    }
     const prior = this.preparingChats.peek().findLast(h => h.scope === scope && h.convId === convId);
     let finish!: () => void;
     const done = new Promise<void>(resolve => { finish = resolve; });
-    const id = origin.creationCopy ?? uuid().toLowerCase();
     const at = Date.now();
     const chat: HeldSend = { id, at, scope, convId, text, images, replyTo, origin,
       order: this.chatRecovery.nextOrder(), waitingFor: "link" };
-    const attempt = { startedAt: at, id: this.client.directSendIds ? uuid().toLowerCase() : undefined, queueIfBusy: uuid().toLowerCase() };
-    const readyOn = this.client.connections.peek();
-    const epoch = this.client.deliveryEpoch;
-    const current = () => this.client.connections.peek() === readyOn && this.client.status.peek() === "ready" && this.chatRecovery.scope() === scope;
-    if (!origin.creationCopy) this.chatRecovery.reserve(id, draft);
+    const ready = () => this.client.status.peek() === "ready" && this.chatRecovery.scope() === scope;
+    const handoff = () => ({
+      readyOn: this.client.connections.peek(), epoch: this.client.deliveryEpoch,
+      attempt: { startedAt: Date.now(), id: this.client.directSendIds ? uuid().toLowerCase() : undefined, queueIfBusy: uuid().toLowerCase() },
+    });
+    let channel = ready() ? handoff() : undefined;
     this.preparingChats.value = [...this.preparingChats.peek(), { ...chat, done }];
     try {
-      const saved = await this.chatRecovery.protect(chat, attempt);
+      const saved = await this.chatRecovery.protect(chat, channel?.attempt);
       if (saved) this.chatRecovery.release(id);
       if (prior) await prior.done;
       if (!saved) return this.chatNotSaved(chat);
+      if (!channel) {
+        // Protect the original before waiting for the settings request's
+        // handshake. Only that daemon can negotiate the receipt format.
+        try { await this.client.waitForReady(); }
+        catch (err) { this.composer.setError(draft, err instanceof Error ? err.message : String(err)); }
+        if (ready()) {
+          channel = handoff();
+          if (!await this.chatRecovery.protect(chat, channel.attempt)) return this.chatNotSaved(chat);
+        }
+      }
+      const current = () => ready() && this.client.connections.peek() === channel?.readyOn;
       const prepared = current() && (!prepare || await prepare());
-      if (!prepared || !current()) {
+      if (!channel || !prepared || !current()) {
         if (this.chatRecovery.scope() !== scope || this.draftOccupied(draft, convId)
           || !this.canSaveDraft(draft)) {
           this.chatRecovery.keep(id, "unsent");
@@ -1303,6 +1322,7 @@ export class App {
       if (!this.signedOutProvider(convId) && this.waitingSends.peek().some(h => h.scope === scope && h.convId === convId)) {
         return this.enqueueHeld(chat);
       }
+      const { readyOn, epoch, attempt } = channel;
       const protectedChat: ProtectedChat = { ...chat, readyOn, epoch, prepared: chat,
         attempt: this.isStreaming(convId) ? { id: attempt.queueIfBusy } : attempt };
       return this.deliverNow({ ...d, origin: { ...origin, protectedChat } });
