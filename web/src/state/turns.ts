@@ -261,10 +261,15 @@ export class TurnOps {
     if (!s.loaded || store.loading.value) return { ok: false, reason: "The conversation is still syncing." };
     const i = s.messages.indexOf(msg);
     if (i < 0) return { ok: false, reason: TURN_TEXT.notRewindable };
-    let userIndex = s.window.startUserIndex;
-    for (let j = 0; j < i; j++) {
+    // Both the target and the reviewed last prompt need absolute user
+    // indices. Missing canonical rows can shift either end of the rewind.
+    if (s.window.unknownUserOffset || s.needsReload) return { ok: false, reason: TURN_TEXT.notRewindable };
+    let entry = s.window.startIndex, userIndex = s.window.startUserIndex;
+    for (let j = 0; j < s.messages.length; j++) {
       const m = s.messages[j]!;
-      if (m.kind === "user" && m.idx !== undefined) userIndex += 1;
+      if (m.idx === undefined) continue;
+      if (m.idx !== entry++) return { ok: false, reason: TURN_TEXT.notRewindable };
+      if (j < i && m.kind === "user") userIndex += 1;
     }
     return { ok: true, userMessageIndex: userIndex };
   }

@@ -1136,6 +1136,43 @@ const USER = (text: string, startedAt: number, extra: Record<string, unknown> = 
 const AI = (text: string, startedAt: number): DisplayEntry => ({ type: "ai", blocks: [{ type: "text", text }], metadata: { startedAt, endedAt: startedAt + 1, model: "m", tokens: 5 } } as DisplayEntry);
 
 describe("turns", () => {
+  for (const same of [true, false]) {
+    test(`two canonical prompts with the same legacy clock keep both indices and ${same ? "identical" : "different"} captions`, async () => {
+      const entries = [USER("first", 10), AI("earlier", 10), USER(same ? "first" : "second", 10, { unwindFingerprint: "fp-next" })];
+      const { app, daemon } = await ready({ entries, extra: {
+        historyStartIndex: 8, historyStartUserIndex: 4, historyTotalEntries: 11, hasOlderHistory: true,
+      } });
+      const prompts = app.transcripts.get("c1").current.messages.filter((m): m is UserMsg => m.kind === "user");
+      expect(prompts.map(m => m.idx)).toEqual([8, 10]);
+      expect(prompts.map(m => m.text)).toEqual(["first", same ? "first" : "second"]);
+      expect(new Set(prompts.map(m => m.key)).size).toBe(2);
+      expect(app.turns.canRewind("c1", prompts[1]!)).toEqual({ ok: true, userMessageIndex: 5 });
+      daemon.on("trim_conversation", (cmd, d) => d.reply(cmd, { type: "ack" }));
+      expect(await app.submit("/trim thinking 1")).toBe(true);
+      expect(daemon.received.find(c => c.type === "trim_conversation")).toMatchObject({
+        expectedLastUser: { index: 5, startedAt: 10, fingerprint: "fp-next" },
+      });
+    });
+  }
+
+  for (const missing of ["offset", "row"] as const) {
+    test(`rewind refuses to guess the absolute prompt index with a missing ${missing}`, async () => {
+      const repeated = USER("same", 10, { metadata: { startedAt: 10, endedAt: 10, tokens: 0, model: "m", queueEntryId: "q" } });
+      const earlier = missing === "row" ? [repeated, repeated] : [];
+      const { app, daemon } = await ready({ entries: [...earlier, USER("target", 20)], extra: {
+        historyStartIndex: 8, historyTotalEntries: 9 + earlier.length, hasOlderHistory: true,
+        ...(missing === "row" ? { historyStartUserIndex: 4 } : {}),
+      } });
+      const row = app.transcripts.get("c1").current.messages.at(-1) as UserMsg;
+      app.drafts.set("c1", "keep");
+      daemon.on("unwind_conversation", (cmd, d) => d.reply(cmd, { type: "error", message: "wrong index" }));
+      await expect(app.turns.rewind("c1", row, "edited")).rejects.toThrow();
+      expect(daemon.types()).not.toContain("unwind_conversation");
+      expect(app.turns.canRewind("c1", row).ok).toBe(false);
+      expect(app.drafts.get("c1")).toBe("keep");
+    });
+  }
+
   for (const mode of ["identified", "legacy", "rejected"] as const) {
     test(`background_tool binds the ordered outstanding calls and original turn on the wire (${mode})`, async () => {
       const { app, daemon } = await ready();
@@ -1727,7 +1764,10 @@ describe("turns", () => {
     test(`immediate commands only name a known absolute last prompt (${mode})`, async () => {
       const entries: DisplayEntry[] = [AI("answer", 11)];
       if (mode !== "hidden" && mode !== "older page") entries.unshift({ type: "user", text: "prompt" });
-      if (mode === "deduplicated") entries.unshift(USER("other", 3), USER("same clock", 3));
+      if (mode === "deduplicated") {
+        const copy = USER("again", 3, { metadata: { startedAt: 3, endedAt: 3, tokens: 0, model: "m", queueEntryId: "same" } });
+        entries.unshift(copy, copy);
+      }
       const partial = mode === "unknown offset" || mode === "hidden" || mode === "older page";
       const { app, daemon } = await ready({ entries, extra: partial ? {
         historyStartIndex: 5, historyTotalEntries: 5 + entries.length, hasOlderHistory: true,

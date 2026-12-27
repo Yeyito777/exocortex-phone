@@ -593,7 +593,8 @@ function restoreOptimistic(prev: readonly Msg[], next: Msg[]): Msg[] {
   return missing.length ? [...next, ...missing] : next;
 }
 
-/** Drop older duplicates of user turns (same queue entry or chat message, falling back to its clock); the newest copy wins. */
+/** Drop older copies of the same queue entry or chat message. Separate
+ * canonical positions cannot be collapsed on a legacy clock alone. */
 function dedupeUsers(msgs: Msg[]): Msg[] {
   const seen = new Set<string>();
   const out: Msg[] = [];
@@ -602,7 +603,8 @@ function dedupeUsers(msgs: Msg[]): Msg[] {
     const m = msgs[i]!;
     // restoreOptimistic already matched pending echoes by identity or
     // content. A clock collision must not evict either remaining row.
-    if (m.kind === "user" && m.metadata && !m.optimistic) {
+    if (m.kind === "user" && m.metadata && !m.optimistic
+      && (m.idx === undefined || m.metadata.queueEntryId || m.metadata.directSendId || m.metadata.messageId)) {
       const { queueEntryId, startedAt, messageId, directSendId } = m.metadata;
       const id = queueEntryId ? `q:${queueEntryId}`
         : directSendId && !messageId ? `direct:${startedAt}:${directSendId}`
