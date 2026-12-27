@@ -26,7 +26,8 @@ interface OverlayEntry {
   id: number;
   closing: Signal<boolean>;
   title?: string;
-  render(close: () => void): ComponentChildren;
+  /** Only the first dismissal can activate a menu action. */
+  render(close: () => boolean): ComponentChildren;
   onClose?: () => void;
   /** Return false to refuse backdrop/swipe dismissal (e.g. while waiting for the daemon). */
   canClose?: () => boolean;
@@ -68,7 +69,7 @@ export function openActionSheet(opts: { title?: string; message?: string; action
         <button
           class={`action-item${a.destructive ? " destructive" : ""}`}
           disabled={a.disabled}
-          onClick={() => { close(); void a.run(); }}
+          onClick={() => { if (close()) void a.run(); }}
         >
           {a.icon && <span class="action-icon">{a.icon}</span>}
           <span class="action-text">
@@ -109,9 +110,10 @@ function SheetFrame({ entry }: { entry: OverlayEntry }) {
     return () => cancelAnimationFrame(r);
   }, []);
   const close = () => {
-    if (entry.closing.peek()) return;
+    if (entry.closing.peek()) return false;
     entry.closing.value = true;
     setTimeout(() => closeOverlay(entry.id), 220);
+    return true;
   };
   const onTouchStart = (e: TouchEvent) => {
     const t = e.touches[0];
@@ -138,7 +140,7 @@ function SheetFrame({ entry }: { entry: OverlayEntry }) {
     close();
   };
   return (
-    <div class={`overlay${shown && !entry.closing.value ? " shown" : ""}`}>
+    <div class={`overlay${shown && !entry.closing.value ? " shown" : ""}`} inert={entry.closing.value}>
       <div class="overlay-backdrop" onClick={dismiss} />
       <div class={`sheet${entry.tall ? " tall" : ""}`} ref={sheet} role="dialog" aria-label={entry.title}>
         <div class="sheet-grabber" onTouchStart={onTouchStart} onTouchMove={onTouchMove}

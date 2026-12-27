@@ -347,7 +347,13 @@ try {
       await page.keyboard.press("Meta+Enter");
       assert.ok(!await page.evaluate(() => (window as any).choices.some(([text]: string[]) => text === "finished")));
     }
-    await deliver.tap();
+    if (change === "none") {
+      // The button stays mounted during its exit animation. A second
+      // Return must not activate the same action again.
+      await deliver.focus();
+      await page.keyboard.press("Enter");
+      await page.keyboard.press("Enter");
+    } else await deliver.tap();
     await deliver.waitFor({ state: "detached" });
   }
   assert.deepEqual(await page.evaluate(() => (window as any).choices), [
