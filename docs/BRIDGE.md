@@ -184,7 +184,7 @@ them**, so a failed transcription never loses audio.
 | `audio.start` | — | `{ recordingId }` — 16 kHz mono 16-bit PCM WAV (`audio/wav`, the format the daemon's `transcribe_audio` is proven with; it uploads as `audio.wav`), keeps screen awake while recording. Always pass `Recording.mimeType` along rather than assuming a format. |
 | `audio.stop` | — | `Recording` |
 | `audio.cancel` | — | `null` — discards the current recording |
-| `audio.list` | — | `{ recordings: Recording[] }` — preserved recordings |
+| `audio.list` | — | `{ recordings: Recording[] }` — preserved recordings. Rejects if the recording directory is inaccessible. |
 | `audio.read` | `{ recordingId }` | `{ base64, mimeType }` |
 | `audio.delete` | `{ recordingId }` | `null` |
 | `audio.play` / `audio.stopPlayback` | `{ recordingId }` / — | `null` (preview playback) |

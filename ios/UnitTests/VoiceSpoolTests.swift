@@ -116,6 +116,20 @@ final class VoiceSpoolTests: XCTestCase {
         XCTAssertTrue(FileManager.default.fileExists(atPath: sidecar.path))
     }
 
+    func testRecordingListRejectsAnInaccessibleDirectoryAndRetriesAfterUnlock() throws {
+        let folder = dir.appendingPathComponent("clips")
+        let fm = FileManager.default
+        XCTAssertEqual(try WavFile.directoryContents(folder), [])
+        try fm.createDirectory(at: folder, withIntermediateDirectories: true)
+        XCTAssertEqual(try WavFile.directoryContents(folder), [])
+        try wav(pcmBytes: 3200).write(to: folder.appendingPathComponent("one.wav"))
+        try fm.setAttributes([.posixPermissions: 0], ofItemAtPath: folder.path)
+        defer { try? fm.setAttributes([.posixPermissions: 0o700], ofItemAtPath: folder.path) }
+        XCTAssertThrowsError(try WavFile.directoryContents(folder))
+        try fm.setAttributes([.posixPermissions: 0o700], ofItemAtPath: folder.path)
+        XCTAssertEqual(try WavFile.directoryContents(folder), ["one.wav"])
+    }
+
     func testWavReadErrorDoesNotMeanTheRecordingIsEmpty() throws {
         let unreadable = spool.audioURL("clip")
         try FileManager.default.createDirectory(at: unreadable, withIntermediateDirectories: true)

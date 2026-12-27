@@ -269,22 +269,23 @@ final class AudioRecorder: NSObject, AVAudioPlayerDelegate {
         return url
     }
 
-    func list() async -> JSONValue {
+    func list() async throws -> JSONValue {
         let dir = self.dir
         let activeId = current?.id
-        let recordings = await Task.detached(priority: .userInitiated) { () -> [JSONValue] in
+        let recordings = try await Task.detached(priority: .userInitiated) { () throws -> [JSONValue] in
             let fm = FileManager.default
-            let names = (try? fm.contentsOfDirectory(atPath: dir.path)) ?? []
+            let names = try WavFile.directoryContents(dir)
             var result: [(Int, JSONValue)] = []
             for name in names where name.hasSuffix(".wav") {
                 let id = String(name.dropLast(4))
                 guard id != activeId else { continue }
                 let url = dir.appendingPathComponent(name)
-                let attributes = try? fm.attributesOfItem(atPath: url.path)
-                let size = attributes?[.size] as? Int ?? 0
-                let modified = (attributes?[.modificationDate] as? Date) ?? Date()
+                let attributes = try fm.attributesOfItem(atPath: url.path)
+                let size = attributes[.size] as? Int ?? 0
+                let modified = (attributes[.modificationDate] as? Date) ?? Date()
                 if let data = try? Data(contentsOf: dir.appendingPathComponent("\(id).json")),
-                   var value = try? JSONValue.parse(data).objectValue {
+                   var value = try? JSONValue.parse(data).objectValue,
+                   value["recordingId"]?.stringValue == id {
                     value["sizeBytes"] = .int(size)
                     result.append((value["createdAt"]?.intValue ?? 0, .object(value)))
                 } else {

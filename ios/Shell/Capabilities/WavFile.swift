@@ -1,6 +1,16 @@
 import Foundation
 
 enum WavFile {
+    /// A missing recordings folder is normal on first launch. A listing error
+    /// must not be treated as proof that every recording has been removed.
+    static func directoryContents(_ dir: URL) throws -> [String] {
+        do {
+            return try FileManager.default.contentsOfDirectory(atPath: dir.path)
+        } catch CocoaError.fileReadNoSuchFile {
+            return []
+        }
+    }
+
     /// A WAV whose header sizes were left as placeholders by a crash gets its
     /// real sizes. Returns the bytes of its `data` chunk, nil if it isn't a WAV.
     static func repairHeader(_ url: URL) -> Int? {

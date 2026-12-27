@@ -220,12 +220,7 @@ enum LegacyMigration {
     }
 
     private static func oldRecordingNames(_ paths: Paths) throws -> [String] {
-        let names: [String]
-        do {
-            names = try FileManager.default.contentsOfDirectory(atPath: paths.oldRecordings.path)
-        } catch CocoaError.fileReadNoSuchFile {
-            return []
-        }
+        let names = try WavFile.directoryContents(paths.oldRecordings)
         return names.filter { $0.lowercased().hasSuffix(".wav") && !$0.hasPrefix(".") }.sorted()
     }
 

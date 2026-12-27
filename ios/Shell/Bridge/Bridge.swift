@@ -212,7 +212,7 @@ final class Bridge {
             shell.audio.cancel()
             return .null
         }
-        on("audio.list") { _ in await shell.audio.list() }
+        on("audio.list") { _ in try await shell.audio.list() }
         on("audio.read") { params in try await shell.audio.read(try params.string("recordingId")) }
         on("audio.delete") { params in
             try shell.audio.delete(try params.string("recordingId"))
