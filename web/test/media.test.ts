@@ -535,6 +535,35 @@ describe("queue", () => {
     });
   }
 
+  for (const action of ["pull", "edit", "remove"] as const) {
+    test(`queue ${action} stops if another device changes the item behind a blocked write`, async () => {
+      const { app, daemon, bridge } = await ready();
+      const original = entry("q", { images: [IMG] });
+      daemon.push({ type: "queue_updated", messages: [original] });
+      await until(() => !!app.queueOps.entry("q"));
+      let release!: () => void;
+      bridge.handlers["channel.write"] = ({ data }) => {
+        if (data.includes("list_tasks")) return new Promise<void>(resolve => { release = resolve; });
+      };
+      app.client.send({ type: "list_tasks" });
+      await until(() => !!release);
+      for (const cmd of ["unqueue_message", "update_queued_message"]) daemon.on(cmd, (c, d) => d.reply(c, { type: "ack" }));
+      const actionSent = action === "edit" ? app.queueOps.update(original, "local", "message-end").then(() => true, () => false)
+        : action === "remove" ? app.queueOps.remove(original) : app.queueOps.pullBack(original);
+      const peer = action === "pull" ? [] : [entry("q", { text: "from tablet" })];
+      daemon.push({ type: "queue_updated", messages: peer });
+      await until(() => app.queueOps.entry("q")?.text !== original.text);
+      release();
+      expect(await actionSent).toBe(false);
+      expect(daemon.types()).not.toContain("unqueue_message");
+      expect(daemon.types()).not.toContain("update_queued_message");
+      expect(app.sidebar.queue.peek()).toEqual(peer);
+      expect(app.drafts.get("c1")).toBe("");
+      expect(app.attachments.get("c1")).toEqual([]);
+      await app.client.probe();
+    });
+  }
+
   test("a refreshed queue with identical images still allows pull-back", async () => {
     const { app, daemon } = await ready();
     const q = entry("q", { images: [IMG] });

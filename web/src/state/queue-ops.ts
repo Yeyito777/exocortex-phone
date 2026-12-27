@@ -102,6 +102,11 @@ export class QueueOps {
     this.removing.value = s;
   }
 
+  /** An earlier upload can hold our mutation while a peer edits the same queue id. */
+  private requireCurrent(original: QueuedMessageInfo): void {
+    if (!sameQueuedContent(original, this.entry(original.id))) throw new Error(QUEUE_CHANGED);
+  }
+
   /** `unqueue_message`; the row stays (marked) until the daemon acknowledges. */
   async remove(original: QueuedMessageInfo): Promise<boolean> {
     const queueId = original.id;
@@ -114,6 +119,7 @@ export class QueueOps {
     this.setError(queueId, null);
     try {
       await this.app.client.request({ type: "unqueue_message", queueId }, {
+        beforeWrite: () => this.requireCurrent(original),
         timeoutMs: QUEUE_TIMEOUT_MS,
         accept: (e) => e.type === "ack",
         // Absence alone could mean delivery. Require this client's settlement.
@@ -135,12 +141,15 @@ export class QueueOps {
 
   async update(original: QueuedMessageInfo, text: string, timing: QueueTiming, images?: ImageAttachment[]): Promise<void> {
     const queueId = original.id;
-    const q = this.entry(queueId);
-    if (!sameQueuedContent(original, q)) throw new Error(QUEUE_CHANGED);
+    this.requireCurrent(original);
     this.setError(queueId, null);
-    if (q?.source === "global-idle") timing = "message-end";
-    else if (timing === "steer") timing = q && !q.automation ? this.timingFor(q.convId, timing) : "next-turn";
-    await this.app.client.request({ type: "update_queued_message", queueId, text, timing, ...(images ? { images } : {}) }, { timeoutMs: QUEUE_TIMEOUT_MS, accept: (e) => e.type === "ack" });
+    if (original.source === "global-idle") timing = "message-end";
+    else if (timing === "steer") timing = !original.automation ? this.timingFor(original.convId, timing) : "next-turn";
+    await this.app.client.request({ type: "update_queued_message", queueId, text, timing, ...(images ? { images } : {}) }, {
+      beforeWrite: () => this.requireCurrent(original),
+      timeoutMs: QUEUE_TIMEOUT_MS,
+      accept: (e) => e.type === "ack",
+    });
     this.app.haptic("light");
   }
 
