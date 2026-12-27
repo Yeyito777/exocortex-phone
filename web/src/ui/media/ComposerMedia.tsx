@@ -10,12 +10,12 @@
  * Every action captures the draft id it started from, so imports and
  * transcripts land there even after the user switched chats (PAR-189).
  */
-import { useEffect, useRef } from "preact/hooks";
+import { useLayoutEffect, useRef } from "preact/hooks";
 import { ATTACH_ERRORS, AttachError, fromMediaFile, MAX_ATTACHMENTS, MAX_IMAGE_BYTES, type ComposerAttachment } from "../../state/attachments";
 import { VOICE_TEXT } from "../../state/voice";
 import { useApp } from "../context";
 import { IconCamera, IconCheck, IconClose, IconDoc, IconMic, IconPaste, IconPause, IconPhoto, IconPlay, IconPlus, IconWarning } from "../icons";
-import { openActionSheet } from "../overlay/overlay";
+import { hasActiveSheet, openActionSheet } from "../overlay/overlay";
 import "./media.css";
 
 export function formatBytes(n: number): string {
@@ -226,12 +226,16 @@ function Waveform() {
 /** Refocus the editor after a transcript lands in this draft. */
 export function useTranscriptFocus(draftId: string, focus: () => void): void {
   const app = useApp();
-  const seen = useRef(app.voice.inserted.peek()?.seq ?? 0);
-  useEffect(() => app.voice.inserted.subscribe((v) => {
-    if (!v || v.seq === seen.current) return;
-    seen.current = v.seq;
-    if (v.draftId === draftId && app.ui.page.peek() === "chat") focus();
-  }), [draftId]);
+  const inserted = app.voice.inserted.value;
+  const seen = useRef(inserted);
+  // The signal fires while the strip still hides the textarea. Wait for
+  // the DOM commit, without taking focus from another chat or a sheet.
+  useLayoutEffect(() => {
+    if (!inserted || inserted === seen.current) return;
+    seen.current = inserted;
+    if (inserted.draftId === draftId && app.currentDraftId() === draftId && app.ui.page.peek() === "chat"
+      && app.appState.peek() === "active" && !hasActiveSheet() && !app.ui.viewerOpen.peek()) focus();
+  }, [inserted]);
 }
 
 /**

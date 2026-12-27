@@ -40,6 +40,8 @@ try {
         bridge.handlers["channel.write"] = ({ data, channelId }) => {
           const cmd = JSON.parse(data);
           if (cmd.type === "ping") bridge.channels.get(channelId)?.push(JSON.stringify({ type: "pong", reqId: cmd.reqId }));
+          if (cmd.type === "transcribe_audio") bridge.channels.get(channelId)?.push(
+            JSON.stringify({ type: "transcription_result", reqId: cmd.reqId, text: "A voice draft" }));
           if (cmd.type === "queue_message") (window as any).saveQueue = () => {
             const { convId, queueId: id, source, text, timing, replyTo, waitTarget } = cmd;
             const row = { id, convId, text, source, timing, replyTo, waitTarget, createdAt: Date.now() };
@@ -153,6 +155,17 @@ try {
   assert.equal(await editor.inputValue(), "");
   assert.equal(await page.locator(".att-remove").count(), 0);
   console.log("Draft discard respects active imports and changes during confirmation.");
+
+  // The recording strip hides the textarea until transcription completes.
+  // Focus must land on the visible editor so he can immediately keep typing.
+  await page.locator(".composer .mic").tap();
+  await page.getByRole("button", { name: "Pause recording" }).tap();
+  await page.getByRole("button", { name: "Resume recording" }).tap();
+  await page.getByRole("button", { name: "Finish recording and transcribe" }).tap();
+  await editor.waitFor();
+  assert.equal(await editor.inputValue(), "A voice draft");
+  await page.keyboard.insertText(" plus typing");
+  assert.equal(await editor.inputValue(), "A voice draft plus typing");
 
   // A delayed message carries its quote on the optimistic bubble and
   // after the queue snapshot, even outside Chat. Never clear it early.
