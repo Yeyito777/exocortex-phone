@@ -232,7 +232,6 @@ export class AttachmentStore {
   constructor(
     private readonly bridge: Bridge,
     private readonly persist: Persist,
-    private readonly isBackground: () => boolean = () => false,
   ) {}
 
   /** Restore saved attachments (cold start). Items added before the load keep their place after the saved ones. */
@@ -354,8 +353,6 @@ export class AttachmentStore {
   private schedule(draftId: string): void {
     const key = this.storageKey(draftId);
     this.persist.schedule(key, SAVE_DELAY_MS, () => this.snapshot(draftId));
-    // A pending picker or paste can complete after the app's background flush.
-    if (this.isBackground()) void this.persist.flushDraft(key);
   }
 
   remaining(draftId: string): number {

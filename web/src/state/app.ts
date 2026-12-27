@@ -200,7 +200,7 @@ export class App {
     // A bundle can boot in the background, or change state while storage loads.
     this.appState = signal(bridge.hello.appState);
     this.disposers.push(bridge.on("app.state", (e) => this.onAppState(e.state)));
-    this.persist = new Persist(bridge);
+    this.persist = new Persist(bridge, () => this.appState.peek() === "background");
     this.client = new DaemonClient(bridge, {
       log: (level, message, data) => {
         dlog(`[client:${level}] ${message}`, data ?? "");
@@ -220,7 +220,7 @@ export class App {
     });
     this.generation.onSummaryPatch = (id, patch) => this.sidebar.patch(id, patch);
     this.paths = new PathCompletionStore(this.client);
-    this.attachments = new AttachmentStore(bridge, this.persist, () => this.appState.peek() === "background");
+    this.attachments = new AttachmentStore(bridge, this.persist);
     this.voice = new VoiceStore(this);
     this.queueOps = new QueueOps(this);
     this.turns = new TurnOps(this);

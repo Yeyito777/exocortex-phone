@@ -196,3 +196,50 @@ test("a browser paste in another draft blocks reload until its FileReader finish
   await app.updates.apply(true);
   expect(applied()).toBe(true);
 });
+
+test("unqueue confirmed after backgrounding saves the pulled caption together with its image", async () => {
+  const { bridge, daemon } = await boot();
+  const image = { mediaType: "image/png" as const, sizeBytes: 3, base64: "AQID" };
+  const q = { id: "q1", convId: "c1", source: "daemon" as const, timing: "next-turn" as const, createdAt: 1, text: "pull", images: [image] };
+  app.handleEvent({ type: "queue_updated", messages: [q] });
+  const pulling = app.queueOps.pullBack(q);
+  await until(() => daemon.types().includes("unqueue_message"));
+  bridge.emit({ type: "app.state", state: "background" });
+  await until(() => app.appState.peek() === "background" && !app.persist.hasPendingDrafts);
+  daemon.reply(daemon.received.find(c => c.type === "unqueue_message")!, { type: "ack" });
+  expect(await pulling).toBe(true);
+  // WKWebView may suspend timers now. Both writes must already be dispatched.
+  expect(bridge.storage.has("attachments/c1")).toBe(true);
+  expect(bridge.storage.has("drafts/c1")).toBe(true);
+  expect(JSON.parse(bridge.storage.get("drafts/c1")!).text).toBe("pull");
+});
+
+test("a refusal arriving after the background flush keeps the caption beside its photo", async () => {
+  const { bridge, daemon } = await boot();
+  app.openConversation("c1");
+  app.drafts.set("c1", "bus");
+  app.attachments.set("c1", [{ id: "a", kind: "image", name: "a.png", mediaType: "image/png", sizeBytes: 3, base64: "AQID" }]);
+  const sending = app.submit("bus");
+  await until(() => daemon.types().includes("send_message"));
+  bridge.emit({ type: "app.state", state: "background" });
+  await until(() => app.appState.peek() === "background" && !app.persist.hasPendingDrafts);
+  daemon.reply(daemon.received.find(c => c.type === "send_message")!, { type: "error", message: "no" });
+  expect(await sending).toBe(false);
+  expect(bridge.storage.has("attachments/c1")).toBe(true);
+  expect(bridge.storage.has("drafts/c1")).toBe(true);
+  expect(JSON.parse(bridge.storage.get("drafts/c1")!).text).toBe("bus");
+});
+
+test("a background new-chat acknowledgement removes only the consumed draft options before suspension", async () => {
+  const { bridge, daemon } = await boot();
+  app.openConversation(null);
+  app.generation.setDraftConfig(app.currentDraftId(), { effort: "low" });
+  const sending = app.submit("bus /queue 5m");
+  await until(() => daemon.types().includes("queue_message"));
+  bridge.emit({ type: "app.state", state: "background" });
+  await until(() => app.appState.peek() === "background" && !app.persist.hasPendingDrafts);
+  expect(bridge.storage.has("draftcfg/draft.root")).toBe(true);
+  daemon.reply(daemon.received.find(c => c.type === "queue_message")!, { type: "ack" });
+  expect(await sending).toBe(true);
+  expect(bridge.storage.has("draftcfg/draft.root")).toBe(false);
+});

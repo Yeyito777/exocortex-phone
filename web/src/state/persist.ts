@@ -39,8 +39,9 @@ export class Persist {
   private timers = new Map<string, ReturnType<typeof setTimeout>>();
   private pendingValues = new Map<string, Producer>();
   private readonly draftWrites = new Set<Promise<void>>();
+  private backgroundDrafts?: Set<string>;
 
-  constructor(private readonly bridge: Bridge) {}
+  constructor(private readonly bridge: Bridge, private readonly isBackground: () => boolean = () => false) {}
 
   async getJSON<T>(key: string): Promise<T | null> {
     try {
@@ -114,6 +115,21 @@ export class Persist {
     const existing = this.timers.get(key);
     if (existing) clearTimeout(existing);
     this.pendingValues.set(key, produce);
+    if (isDraft(key) && this.isBackground()) {
+      // A late refusal, pullback or picker can arrive after the background
+      // flush. Dispatch its text, files and options together before timers
+      // suspend. Keep the usual ordering behind any in-flight write.
+      this.timers.delete(key);
+      if (!this.backgroundDrafts) {
+        const keys = this.backgroundDrafts = new Set<string>();
+        queueMicrotask(() => {
+          this.backgroundDrafts = undefined;
+          void this.flush(undefined, keys);
+        });
+      }
+      this.backgroundDrafts.add(key);
+      return;
+    }
     this.timers.set(key, setTimeout(() => void this.flushKey(key), delayMs));
   }
 
