@@ -40,6 +40,8 @@ export interface InlineEnv {
   convId: string | null;
   streaming: boolean;
   queueTargets: QueueTargetSource;
+  /** Bounds of literal targets preceding a possible shorthand, in prompt order. */
+  queueTargetLengths?: readonly number[];
 }
 
 export interface InlineResult {
@@ -84,6 +86,7 @@ export function parseInline(text: string, env: InlineEnv): InlineResult {
   const fastModes: FastMode[] = [];
   const notices: string[] = [];
   let queue: QueueWaitTarget | undefined;
+  let queueIndex = 0;
   let modelChanged = false;
   let changed = false;
   const reject = (error: string): InlineResult => ({ text, modelChanged: false, efforts: [], fastModes: [], error, notices: [] });
@@ -133,7 +136,10 @@ export function parseInline(text: string, env: InlineEnv): InlineResult {
       continue;
     }
     if (cmd.word === "/queue") {
-      const target = matchQueueTarget(env.queueTargets, text, cmd.end);
+      // A completed modifier must not extend a name: “Ask /effort hi”
+      // still waits for Ask even if a chat called “Ask /effort high” exists.
+      const length = env.queueTargetLengths?.[queueIndex++];
+      const target = matchQueueTarget(env.queueTargets, length === undefined ? text : text.slice(0, cmd.end + length), cmd.end);
       queue = target?.target ?? { type: "global" };
       const end = target?.end ?? cmd.end;
       spans.push({ start: cmd.start, end });

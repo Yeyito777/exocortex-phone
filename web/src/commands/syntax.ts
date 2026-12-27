@@ -137,12 +137,18 @@ export function isCommandSuggestion(env: SlashEnv, item: CompletionItem): boolea
 }
 
 /** Expand typed shorthands on submit ("/mod opus" → full command; inline modifier args). */
-export function resolveShorthands(env: SlashEnv, text: string): string {
+export function resolveShorthands(env: SlashEnv, text: string, queueTargetLengths?: number[]): string {
   const shorthands = findSlashShorthands(text, {
     prompt: (raw) => leadingSuggestions(env, raw),
     inlineRoots: new Set(INLINE_COMMANDS.map((c) => c.name).filter((n) => n !== "/queue")),
     inlineArgs: (root) => ({ ...env.macros.args, ...env.inlineArgs(root) }),
-    queueTargetEnd: env.queueTargetEnd,
+    queueTargetEnd: (raw, end) => {
+      const targetEnd = env.queueTargetEnd(raw, end);
+      // Earlier expansions shift absolute offsets. The exact target itself
+      // stays literal, including a zero-length match for global idle.
+      queueTargetLengths?.push((targetEnd ?? end) - end);
+      return targetEnd;
+    },
   });
   let out = text;
   for (const { start, end, replacement } of [...shorthands].reverse()) out = out.slice(0, start) + replacement + out.slice(end);

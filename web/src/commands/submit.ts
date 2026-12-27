@@ -87,7 +87,8 @@ export async function submitPrompt(app: App, text: string, opts: SubmitOptions =
   }
 
   const env = slashEnv(app, scope);
-  const resolved = resolveShorthands(env, text.trim());
+  const queueTargetLengths: number[] = [];
+  const resolved = resolveShorthands(env, text.trim(), queueTargetLengths);
   const inv = invocation(resolved, env.macros);
   if (inv) {
     const command = getCommand(inv.name);
@@ -120,6 +121,7 @@ export async function submitPrompt(app: App, text: string, opts: SubmitOptions =
     convId: scope.convId,
     streaming: app.isStreaming(scope.convId),
     queueTargets: { conversations: app.sidebar.conversations.value, folders: app.sidebar.folders.value },
+    queueTargetLengths,
   });
   if (inline.error) return fail(inline.error);
 

@@ -212,6 +212,39 @@ describe("messages: escapes, macros, inline modifiers (PAR-203, 207, 209)", () =
     });
   }
 
+  for (const target of ["Ask", "No match"]) {
+    test(`expanding a modifier after /queue ${target} cannot select a longer conversation name`, async () => {
+      const { daemon, app } = await ready({ conversations: [summary("c1"), summary("c2", { title: "Ask" }),
+        summary("c3", { title: target + " /effort medium" })] });
+      daemon.on("queue_message", (cmd, d) => d.reply(cmd, { type: "ack" }));
+      await inChat(app);
+      expect(await app.submit("check /queue " + target + " /effort med")).toBe(true);
+      const waitTarget = target === "Ask" ? { type: "conversation", convId: "c2" } : { type: "global" };
+      expect(sent(daemon, "queue_message")[0]).toMatchObject({ text: target === "Ask" ? "check" : "check No match", waitTarget });
+      expect(sent(daemon, "set_effort")[0]?.effort).toBe("medium");
+    });
+  }
+
+  test("a leading /queue keeps the current target while expanding the next modifier", async () => {
+    const { daemon, app } = await ready({ conversations: [summary("c1"), summary("c2", { title: "Ask" }),
+      summary("c3", { title: "Ask /effort medium" })] });
+    daemon.on("queue_message", (cmd, d) => d.reply(cmd, { type: "ack" }));
+    await inChat(app);
+    expect(await app.submit("/queue Ask /effort med check")).toBe(true);
+    expect(sent(daemon, "queue_message")[0]).toMatchObject({ text: "check", waitTarget: { type: "conversation", convId: "c2" } });
+    expect(sent(daemon, "set_effort")[0]?.effort).toBe("medium");
+  });
+
+  test("an earlier expansion and a delay keep later queue matches aligned", async () => {
+    const { daemon, app } = await ready({ conversations: [summary("c1"), summary("c2", { title: "Ask" }),
+      summary("c3", { title: "Ask /effort low" })] });
+    daemon.on("queue_message", (cmd, d) => d.reply(cmd, { type: "ack" }));
+    await inChat(app);
+    expect(await app.submit("check /effort med /queue 1h /queue Ask /effort lo")).toBe(true);
+    expect(sent(daemon, "queue_message")[0]).toMatchObject({ text: "check", waitTarget: { type: "conversation", convId: "c2" } });
+    expect(sent(daemon, "set_effort")).toEqual([]);
+  });
+
   test("/queue captures the selected quote before waiting on a model setting", async () => {
     const { daemon, app } = await ready();
     await inChat(app);
