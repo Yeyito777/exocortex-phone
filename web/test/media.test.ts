@@ -946,6 +946,31 @@ const USER = (text: string, startedAt: number, extra: Record<string, unknown> = 
 const AI = (text: string, startedAt: number): DisplayEntry => ({ type: "ai", blocks: [{ type: "text", text }], metadata: { startedAt, endedAt: startedAt + 1, model: "m", tokens: 5 } } as DisplayEntry);
 
 describe("turns", () => {
+  for (const change of ["call", "turn", "tokens"] as const) {
+    test(`a slow upload cannot redirect Move tool to background after a ${change} update`, async () => {
+      const { app, bridge, daemon } = await ready();
+      const start = (turn: string, call: string) => app.handleEvent({
+        type: "streaming_started", convId: "c1", provider: "anthropic", model: "m", startedAt: 123,
+        streamTurnId: turn, snapshotKind: "heartbeat",
+        blocks: [{ type: "tool_call", toolCallId: call, toolName: "bash", input: {}, summary: call }],
+      });
+      start("turn1", "call1");
+      let release!: () => void;
+      bridge.handlers["channel.write"] = p => {
+        if (p.data.includes("list_tasks")) return new Promise<void>(resolve => { release = resolve; });
+      };
+      daemon.on("background_tool", (cmd, d) => d.reply(cmd, { type: "ack" }));
+      app.client.send({ type: "list_tasks" });
+      await until(() => !!release);
+      const moving = app.turns.backgroundTool("c1");
+      if (change === "tokens") app.handleEvent({ type: "tokens_update", convId: "c1", tokens: 50 });
+      else start(change === "turn" ? "turn2" : "turn1", change === "call" ? "call2" : "call1");
+      release();
+      await moving;
+      expect(daemon.types().filter(t => t === "background_tool")).toHaveLength(change === "tokens" ? 1 : 0);
+    });
+  }
+
   for (const prefix of ["drafts/", "attachments/"]) {
     test(`rewind cannot overwrite unread ${prefix} during a partial restore`, async () => {
       const key = prefix + "c1";

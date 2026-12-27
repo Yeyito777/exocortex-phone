@@ -40,6 +40,7 @@ try {
         bridge.handlers["channel.write"] = ({ data, channelId }) => {
           const cmd = JSON.parse(data);
           if (cmd.type === "ping") bridge.channels.get(channelId)?.push(JSON.stringify({ type: "pong", reqId: cmd.reqId }));
+          if (cmd.type === "abort" || cmd.type === "background_tool") bridge.channels.get(channelId)?.push(JSON.stringify({ type: "ack", reqId: cmd.reqId }));
         };
         storage.set("ui", JSON.stringify({ page: "chat", openConvId: "c1" }));
         storage.set("cache/sidebar", JSON.stringify(sidebar));
@@ -129,6 +130,35 @@ try {
   assert.equal(await page.locator(".att-remove").count(), 0);
   console.log("Draft discard respects active imports and changes during confirmation.");
 
+  // A static action sheet can outlive both the foreground tool and the
+  // entire turn. It must not operate on their replacements.
+  const replace = (turn: string, tool: string) => page.evaluate(({ turn, tool }) => {
+    const app = (window as any).__exoApp as App;
+    app.handleEvent({ type: "streaming_started", convId: "c1", provider: "anthropic", model: "m", startedAt: 123,
+      streamTurnId: turn, snapshotKind: "heartbeat",
+      blocks: [{ type: "tool_call", toolCallId: tool, toolName: "bash", input: {}, summary: tool }] });
+  }, { turn, tool });
+  const tapMenu = async (name: string, change?: () => Promise<void>) => {
+    await menu.tap();
+    const action = page.locator(".action-list").getByRole("button", { name, exact: true });
+    await action.waitFor();
+    await change?.();
+    await action.tap();
+    await closed();
+  };
+  const mutations = () => page.evaluate(() => {
+    const bridge = (window as any).__exoApp.bridge as FakeBridge;
+    return bridge.calls.filter(c => c.method === "channel.write").map(c => JSON.parse((c.params as { data: string }).data))
+      .filter(c => c.type === "abort" || c.type === "background_tool").map(c => [c.type, c.expectedTurnId ?? null]);
+  });
+  await replace("first", "one");
+  await tapMenu("Move tool to background", () => replace("first", "two"));
+  await tapMenu("Stop", () => replace("next", "two"));
+  assert.deepEqual(await mutations(), []);
+  await tapMenu("Move tool to background");
+  await tapMenu("Stop");
+  assert.deepEqual(await mutations(), [["background_tool", null], ["abort", "next"]]);
+  console.log("Menu actions target the original turn and running tools.");
   await page.locator(".row-user:not(.failed-send) .thumb").click();
   await page.getByRole("button", { name: "Retry", exact: true }).click();
   await page.waitForFunction(() => document.documentElement.dataset.requests === "2" ||

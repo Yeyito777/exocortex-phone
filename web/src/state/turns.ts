@@ -53,6 +53,20 @@ export class TurnOps {
 
   // ── stop / background ────────────────────────────────────────────
 
+  /** An open action sheet can outlive the turn it offered to stop. */
+  stopFromMenu(convId: string): () => Promise<void> {
+    const original = this.app.transcripts.peek(convId)?.current.pending?.metadata;
+    return async () => {
+      const now = this.app.transcripts.peek(convId)?.current.pending?.metadata;
+      const same = original?.streamTurnId ? original.streamTurnId === now?.streamTurnId : original?.startedAt === now?.startedAt;
+      if (!same || !this.app.isStreaming(convId)) {
+        this.app.ui.toast("This response is no longer running.", "warning");
+        return;
+      }
+      await this.stop(convId);
+    };
+  }
+
   /** The logical turn survives a daemon restart. Older daemons only supply its clock. */
   async stop(convId: string): Promise<void> {
     if (this.stopping.peek().has(convId)) {
@@ -87,21 +101,30 @@ export class TurnOps {
   }
 
   /** `background_tool` (PAR-265): move the running tool call to the background. */
-  async backgroundTool(convId: string): Promise<void> {
+  async backgroundTool(convId: string, target = this.runningTools(convId)): Promise<void> {
+    const requireCurrent = () => {
+      if (!target || target !== this.runningTools(convId)) throw new Error("The running tools changed.");
+    };
     try {
-      await this.app.client.request({ type: "background_tool", convId }, { accept: (e) => e.type === "ack" });
+      requireCurrent();
+      await this.app.client.request({ type: "background_tool", convId }, { accept: (e) => e.type === "ack", beforeWrite: requireCurrent });
       this.app.haptic("light");
     } catch (err) {
       this.app.ui.toast(`Could not background the tool: ${err instanceof Error ? err.message : String(err)}`, "error");
     }
   }
 
-  /** A tool call is running in the live turn. */
-  toolRunning(convId: string): boolean {
-    const p = this.app.transcripts.peek(convId)?.pending.value;
-    if (!p) return false;
-    const done = new Set(p.blocks.filter((b) => b.type === "tool_result").map((b) => (b as { toolCallId: string }).toolCallId));
-    return p.blocks.some((b) => b.type === "tool_call" && !done.has(b.toolCallId));
+  /** The daemon backgrounds the foreground group. Bind the menu action to
+   * these calls, even if another upload delays the native write. */
+  runningTools(convId: string): string | null {
+    const p = this.app.transcripts.peek(convId)?.pending.peek();
+    if (!p) return null;
+    const running = new Set<string>();
+    for (const block of p.blocks) {
+      if (block.type === "tool_call") running.add(block.toolCallId);
+      if (block.type === "tool_result") running.delete(block.toolCallId);
+    }
+    return running.size ? JSON.stringify([p.metadata.streamTurnId ?? p.metadata.startedAt, ...running]) : null;
   }
 
   // ── rewind ────────────────────────────────────────────────────────

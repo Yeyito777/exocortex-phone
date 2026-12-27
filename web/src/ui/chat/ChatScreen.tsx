@@ -88,7 +88,7 @@ function ChatHeader({ convId }: { convId: string | null }) {
       message: [`${label}${effort ? ` · ${effort}` : ""}`, ctx != null ? `${ctx.toLocaleString("en-US")} context tokens` : null].filter(Boolean).join(" · "),
       actions: [
         // Frequent first: stop, model, find, the feature panels; then reload, export, copy, discard.
-        ...(streaming ? [{ label: "Stop", icon: <IconStop />, run: () => app.abort(convId) }] : []),
+        ...(streaming ? [{ label: "Stop", icon: <IconStop />, run: app.turns.stopFromMenu(convId) }] : []),
         modelMenuAction(app, convId, draftId),
         ...findInChatAction(app, convId),
         ...chatMenuActions(app, convId),

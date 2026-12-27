@@ -144,9 +144,10 @@ export function openEditPicker(app: App, convId: string): void {
 }
 
 // Chat menu: Edit… (PAR-268) and, while a tool runs, Move tool to background (PAR-265).
-registerChatMenuActions("turns", (app, convId) => [
-  ...(app.isStreaming(convId) && app.turns.toolRunning(convId)
-    ? [{ label: "Move tool to background", icon: <IconBackground />, run: () => app.turns.backgroundTool(convId) }]
-    : []),
-  { label: "Edit…", detail: app.viewOf(convId) === "chat" ? "" : "Rewind a sent message or edit the queue", icon: <IconPencil />, run: () => openEditPicker(app, convId) },
-]);
+registerChatMenuActions("turns", (app, convId) => {
+  const target = app.turns.runningTools(convId);
+  return [
+    ...(target ? [{ label: "Move tool to background", icon: <IconBackground />, run: () => app.turns.backgroundTool(convId, target) }] : []),
+    { label: "Edit…", detail: app.viewOf(convId) === "chat" ? "" : "Rewind a sent message or edit the queue", icon: <IconPencil />, run: () => openEditPicker(app, convId) },
+  ];
+});
