@@ -39,6 +39,7 @@ const TEXT_EXTENSIONS = new Set([
 export const ATTACH_ERRORS = {
   tooMany: `You can attach up to ${MAX_ATTACHMENTS} items to one message.`,
   tooLarge: "Choose a file smaller than 24 MB.",
+  imageTooLarge: `Choose an image no larger than ${MAX_IMAGE_BYTES / (1024 * 1024)} MB.`,
   unsupported: "This file type cannot be attached yet. Choose an image, PDF, or text-based file.",
   invalidImage: "The selected image could not be decoded.",
   unreadable: "The selected file could not be read as text.",
@@ -186,7 +187,7 @@ export function fromMediaFile(file: MediaFile, name = file.name): ComposerAttach
   const mime = (file.mimeType || "").toLowerCase();
   if (mime.startsWith("image/")) {
     if (!IMAGE_TYPES.includes(mime as ImageMediaType) || !file.base64) throw new AttachError(ATTACH_ERRORS.invalidImage);
-    if (file.sizeBytes > MAX_IMAGE_BYTES) throw new AttachError(ATTACH_ERRORS.tooLarge);
+    if (file.sizeBytes > MAX_IMAGE_BYTES) throw new AttachError(ATTACH_ERRORS.imageTooLarge);
     return {
       id: uuid(), kind: "image", name, mediaType: mime as ImageMediaType, base64: file.base64, sizeBytes: file.sizeBytes,
       ...(file.width ? { width: file.width } : {}), ...(file.height ? { height: file.height } : {}),

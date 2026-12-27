@@ -1,7 +1,7 @@
 import { afterEach, expect, test } from "bun:test";
 import { FakeBridge, fakeWAV } from "../src/bridge/fake";
 import { base64ToBytes, bytesToBase64, parseWav } from "../src/util/wav";
-import { ATTACH_ERRORS, fromMediaFile } from "../src/state/attachments";
+import { ATTACH_ERRORS, fromMediaFile, MAX_IMAGE_BYTES } from "../src/state/attachments";
 import { onComposerPaste } from "../src/ui/media/ComposerMedia";
 import type { Event } from "../src/daemon/types";
 import { App } from "../src/state/app";
@@ -303,6 +303,29 @@ test("a photo picker that loses its last slot to a paste reports the skipped pho
   expect(await picking).toBe(0);
   expect(store.get("c1")).toHaveLength(6);
   expect(store.errorFor("c1").peek()).toBe(ATTACH_ERRORS.tooMany);
+});
+
+test("an oversized clipboard image is rejected before allocating a base64 copy", async () => {
+  const { app } = await ready();
+  const original = Object.getOwnPropertyDescriptor(globalThis, "FileReader");
+  let read = false;
+  class Reader {
+    onerror?: () => void;
+    readAsDataURL() { read = true; this.onerror?.(); }
+  }
+  Object.defineProperty(globalThis, "FileReader", { configurable: true, value: Reader });
+  try {
+    const files = [{ type: "image/png", name: "large.png", size: MAX_IMAGE_BYTES + 1 }];
+    onComposerPaste(app, "c1", {
+      clipboardData: { files, types: ["Files"] }, preventDefault() {},
+    } as unknown as ClipboardEvent);
+    await until(() => !app.attachments.hasImports, 250);
+    expect(read).toBe(false);
+    expect(app.attachments.errorFor("c1").peek()).toContain("4 MB");
+  } finally {
+    if (original) Object.defineProperty(globalThis, "FileReader", original);
+    else Reflect.deleteProperty(globalThis, "FileReader");
+  }
 });
 
 for (const outcome of ["full", "abort", "error"]) {

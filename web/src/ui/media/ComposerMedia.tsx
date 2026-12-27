@@ -11,7 +11,7 @@
  * transcripts land there even after the user switched chats (PAR-189).
  */
 import { useEffect, useRef } from "preact/hooks";
-import { ATTACH_ERRORS, AttachError, fromMediaFile, MAX_ATTACHMENTS, type ComposerAttachment } from "../../state/attachments";
+import { ATTACH_ERRORS, AttachError, fromMediaFile, MAX_ATTACHMENTS, MAX_IMAGE_BYTES, type ComposerAttachment } from "../../state/attachments";
 import { VOICE_TEXT } from "../../state/voice";
 import { useApp } from "../context";
 import { IconCamera, IconCheck, IconClose, IconDoc, IconMic, IconPaste, IconPause, IconPhoto, IconPlay, IconPlus, IconWarning } from "../icons";
@@ -266,6 +266,8 @@ async function addBrowserFiles(app: ReturnType<typeof useApp>, draftId: string, 
     let error: string | null = files.length > room ? ATTACH_ERRORS.tooMany : null;
     for (const [i, f] of files.slice(0, room).entries()) {
       try {
+        // Clipboard files bypass the native picker's image resizing.
+        if (f.size > MAX_IMAGE_BYTES) throw new AttachError(ATTACH_ERRORS.imageTooLarge);
         const base64 = await new Promise<string>((resolve, reject) => {
           const r = new FileReader();
           r.onload = () => resolve(String(r.result).replace(/^data:[^,]*,/, ""));
