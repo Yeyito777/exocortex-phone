@@ -1343,8 +1343,8 @@ export class App {
     return reply;
   }
 
-  /** A send that failed gives its reply back, unless he picked another meanwhile. */
-  private restoreReply(convId: string, reply: MessageQuote): void {
+  /** Return the reply with a refused or pulled-back message unless he picked another meanwhile. */
+  restoreReply(convId: string, reply: MessageQuote): void {
     if (this.chatReplies.peek().has(convId)) return;
     const next = new Map(this.chatReplies.peek());
     next.set(convId, reply);

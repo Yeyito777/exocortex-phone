@@ -12,7 +12,7 @@ import { orderQueued, queueLabel as tuiQueueLabel } from "../chat/queue-labels";
 import type { App } from "../../state/app";
 import { ImageStrip } from "../chat/blocks";
 import { QuoteRow } from "../chat/sent";
-import { queuedReplyTarget, quoteFor } from "../../state/chat-reply";
+import { queuedReplyTarget } from "../../state/chat-reply";
 import { useApp } from "../context";
 import { IconArrowDown, IconArrowUp, IconCopy, IconPencil, IconReply, IconRewind, IconTrash } from "../icons";
 import { openActionSheet } from "../overlay/overlay";
@@ -75,7 +75,7 @@ export function QueuedRow({ q, delivered = false, group = null }: { q: QueuedMes
   const waking = app.queueOps.delivering.value.has(q.id);
   if (delivered) {
     // His reply (queue_message.replyTo): the quote he picked, else the message its id names.
-    const quote = q.replyTo ? app.queuedReplies.get(q.id) ?? quoteFor(app.transcripts.peek(q.convId)?.current.messages ?? [], q.replyTo, app.sidebar.queueByConv.value.get(q.convId)) : null;
+    const quote = app.queueOps.replyFor(q);
     const agent = app.sidebar.conversations.value.get(q.convId)?.title?.split("\n")[0] || "agent";
     return (
       <div class={`row-user delivered${removing ? " removing" : ""}${groupClass(group)}`} data-key={`q:${q.id}`}>

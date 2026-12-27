@@ -15,6 +15,7 @@ import { showNotice } from "../commands/run";
 import { newConversationId, uuid } from "../util/id";
 import type { App, SendOrigin } from "./app";
 import { fromImageAttachments, splitEnvelopes } from "./attachments";
+import { quoteFor } from "./chat-reply";
 
 export const QUEUE_TIMEOUT_MS = 20_000;
 
@@ -23,7 +24,7 @@ export const QUEUE_CHANGED = "This message changed or was removed.";
 /** A peer can edit an entry in place while an action sheet or editor stays open. */
 export function sameQueuedContent(a: QueuedMessageInfo, b: QueuedMessageInfo | undefined): boolean {
   if (a === b) return true;
-  if (!b || a.id !== b.id || a.convId !== b.convId || a.text !== b.text || a.timing !== b.timing) return false;
+  if (!b || a.id !== b.id || a.convId !== b.convId || a.text !== b.text || a.timing !== b.timing || a.replyTo !== b.replyTo) return false;
   const left = a.images ?? [], right = b.images ?? [];
   return left.length === right.length && left.every((image, i) =>
     image.mediaType === right[i]!.mediaType && image.base64 === right[i]!.base64);
@@ -55,6 +56,11 @@ export class QueueOps {
   watchDeliveries(): () => void {
     return effect(() => {
       const queue = this.app.sidebar.queue.value;
+      const quotes = this.app.queuedReplies;
+      if (quotes.size) {
+        const live = new Set(queue.map(q => q.id));
+        for (const id of quotes.keys()) if (!live.has(id)) quotes.delete(id);
+      }
       const before = this.delivering.peek();
       if (!queue.length && !before.size) return;
       const next = new Set<string>();
@@ -177,6 +183,14 @@ export class QueueOps {
     }
   }
 
+  /** The quote shown on the bubble, including replies queued by a peer. */
+  replyFor(q: QueuedMessageInfo) {
+    if (!q.replyTo) return null;
+    const picked = this.app.queuedReplies.get(q.id);
+    if (picked?.id === q.replyTo) return picked;
+    return quoteFor(this.app.transcripts.peek(q.convId)?.current.messages ?? [], q.replyTo, this.app.sidebar.queueByConv.value.get(q.convId));
+  }
+
   /**
    * Pull a queued item back into the composer (TUI Ctrl+W on a queued item):
    * unqueue it, then restore its text, documents and images into the chat's draft.
@@ -184,9 +198,12 @@ export class QueueOps {
   async pullBack(q: QueuedMessageInfo): Promise<boolean> {
     this.pulls++;
     try {
+      // The same update can retire the reply and its target.
+      const reply = this.replyFor(q);
       if (!await this.remove(q)) return false;
       const { text, files } = splitEnvelopes(q.text);
       this.app.restoreDraft(q.convId, text, [...files, ...fromImageAttachments(q.images ?? [])]);
+      if (reply) this.app.restoreReply(q.convId, reply);
       return true;
     } finally {
       this.pulls--;

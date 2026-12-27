@@ -4,7 +4,7 @@ import { FakeBridge, fakeWAV } from "../src/bridge/fake";
 import type { DisplayEntry, Event, ImageAttachment } from "../src/daemon/types";
 import { App } from "../src/state/app";
 import { queueTimingOptions } from "../src/state/queue-ops";
-import { PROVIDER_IDS } from "../src/daemon/protocol/messages";
+import { chatMessageId, PROVIDER_IDS } from "../src/daemon/protocol/messages";
 import { LONG_CHRONO_SLEEP_THRESHOLD_MS } from "../src/daemon/protocol/chrono";
 import {
   AttachmentStore, ATTACH_ERRORS, MAX_DOCUMENT_TEXT, fileEnvelope, fromMediaFile, resolveText, splitEnvelopes, type FileItem,
@@ -630,6 +630,54 @@ describe("queue", () => {
     expect(await app.queueOps.pullBack(app.queueOps.entry("q1")!)).toBe(true);
     expect(app.drafts.get("c1")).toBe("text q1\ndraft");
     expect(app.attachments.get("c1").map((a) => a.kind)).toEqual(["image"]);
+  });
+
+  const picked = { id: "picked", author: "agent" as const, excerpt: "Which bus?", at: 7 };
+  test("Edit in composer carries the original queued reply through the next send", async () => {
+    const { app, daemon } = await ready();
+    daemon.on("queue_message", (cmd, d) => {
+      if (cmd.type !== "queue_message") return;
+      d.push({ type: "queue_updated", messages: [entry(cmd.queueId!, { text: cmd.text, replyTo: cmd.replyTo })] });
+      d.reply(cmd, { type: "ack" });
+    });
+    expect(await app.queueMessage("c1", "my reply", "message-end", undefined, {}, picked)).toBe(true);
+    const q = app.sidebar.queue.peek()[0]!;
+    daemon.on("unqueue_message", (cmd, d) => {
+      d.push({ type: "queue_updated", messages: [], settledQueueIds: [q.id] });
+      d.reply(cmd, { type: "ack" });
+    });
+    expect(await app.queueOps.pullBack(q)).toBe(true);
+    expect(app.drafts.get("c1")).toBe("my reply");
+    expect(app.chatReplies.peek().get("c1")).toEqual(picked);
+    expect(app.queuedReplies.has(q.id)).toBe(false);
+    daemon.on("send_message", (cmd, d) => d.reply(cmd, { type: "ack" }));
+    expect(await app.submit("my edited reply")).toBe(true);
+    expect(daemon.received.find(c => c.type === "send_message")).toMatchObject({ text: "my edited reply", replyTo: picked.id });
+  });
+
+  for (const fresh of [false, true]) {
+    test(`pulling back a peer's reply ${fresh ? "respects a newer selection" : "recovers the target before it leaves the queue"}`, async () => {
+      const { app, daemon } = await ready();
+      const targetId = chatMessageId("first");
+      const reply = entry("second", { replyTo: targetId });
+      app.handleEvent({ type: "queue_updated", messages: [entry("first"), reply] });
+      const pending = app.queueOps.pullBack(reply);
+      await until(() => daemon.types().includes("unqueue_message"));
+      if (fresh) app.chatReplies.value = new Map([["c1", picked]]);
+      daemon.push({ type: "queue_updated", messages: [], settledQueueIds: ["first", "second"] });
+      expect(await pending).toBe(true);
+      expect(app.chatReplies.peek().get("c1")).toEqual(fresh ? picked : { id: targetId, author: "owner", excerpt: "text first", at: 1 });
+    });
+  }
+
+  test("a queue action can't pull back text whose reply target changed", async () => {
+    const { app, daemon } = await ready();
+    const older = entry("q", { replyTo: "old" });
+    app.handleEvent({ type: "queue_updated", messages: [entry("q", { replyTo: "new" })] });
+    daemon.on("unqueue_message", (cmd, d) => d.reply(cmd, { type: "ack" }));
+    expect(await app.queueOps.pullBack(older)).toBe(false);
+    expect(daemon.types()).not.toContain("unqueue_message");
+    expect(app.drafts.get("c1")).toBe("");
   });
 
   test("pulling a queued image into a full draft keeps every attachment across reload and enforces the send limit", async () => {
