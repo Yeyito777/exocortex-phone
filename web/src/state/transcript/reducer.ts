@@ -476,9 +476,15 @@ function onSentMessage(state: TranscriptState, text: string, metadata: MessageMe
   if (color) msg.color = color;
   const p = state.pending;
   if (p && hasVisibleBlocks(p.blocks)) {
-    const answered = new Set(p.blocks.flatMap((b) => (b.type === "tool_result" ? [b.toolCallId] : [])));
-    const call = [...p.blocks].reverse().find((b) => b.type === "tool_call" && isCall(b.toolName) && !answered.has(b.toolCallId));
-    if (call?.type === "tool_call") return { ...state, tail: [...state.tail, { ...msg, afterCall: call.toolCallId }] };
+    // An earlier result with the same id cannot answer a later call.
+    const answered = new Set<string>();
+    for (let i = p.blocks.length - 1; i >= 0; i--) {
+      const b = p.blocks[i]!;
+      if (b.type === "tool_result") answered.add(b.toolCallId);
+      else if (b.type === "tool_call" && isCall(b.toolName) && !answered.has(b.toolCallId)) {
+        return { ...state, tail: [...state.tail, { ...msg, afterCall: b.toolCallId }] };
+      }
+    }
   }
   const s = commitPendingSegment(state);
   return { ...s, messages: [...s.messages, msg] };

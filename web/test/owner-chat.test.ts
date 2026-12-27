@@ -65,6 +65,22 @@ describe("sent messages in the live stream", () => {
     expect(s.messages.filter((m) => m.key === "s:150")).toHaveLength(1);
   });
 
+  test("a prior result with a reused id does not split a newer send from its result", () => {
+    const first = { ...call, toolName: "bash" } as Event;
+    const earlier = { ...result, toolName: "bash", output: "earlier" } as Event;
+    const before = [start, first, earlier, call, message].reduce(reduceTranscript, emptyTranscript(C));
+    expect(before.tail).toMatchObject([{ key: "s:150", afterCall: "t1" }]);
+    const after = reduceTranscript(before, result);
+    expect(after.tail).toEqual([]);
+    expect(after.messages).toMatchObject([
+      { kind: "assistant", blocks: [{ type: "tool_call" }, { output: "earlier" }, { type: "tool_call" }, { output: "sent" }] },
+      { kind: "system", key: "s:150" },
+    ]);
+    const late = [start, call, result, message].reduce(reduceTranscript, emptyTranscript(C));
+    expect(late.tail).toEqual([]);
+    expect(late.messages.at(-1)?.key).toBe("s:150");
+  });
+
   test("with no call running it goes in at once", () => {
     const s = [start, message].reduce(reduceTranscript, emptyTranscript(C));
     expect(s.messages.at(-1)?.key).toBe("s:150");
