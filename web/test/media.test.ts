@@ -179,6 +179,18 @@ describe("attachments", () => {
     });
   }
 
+  test("a legacy stream start cannot mask the rejection of our same-clock photo in the same batch", async () => {
+    const { app, daemon } = await ready();
+    daemon.on("send_message", (cmd, d) => {
+      if (cmd.type !== "send_message") return;
+      d.push({ type: "streaming_started", convId: "c1", startedAt: cmd.startedAt, provider: "openai", model: "m", streamTurnId: "terminal" },
+        { type: "error", reqId: cmd.reqId, convId: "c1", message: "Already streaming" });
+    });
+    expect(await app.sendMessage("c1", "phone", [IMG], { fromChat: true })).toBe(false);
+    expect(app.failedSends.value[0]).toMatchObject({ text: "phone", images: [IMG] });
+    expect(app.transcripts.get("c1").current.pending?.metadata.streamTurnId).toBe("terminal");
+  });
+
   test("tagged terminal echoes and history keep an identical phone prompt pending until its own echo", async () => {
     const { app } = await ready();
     const store = app.transcripts.get("c1");

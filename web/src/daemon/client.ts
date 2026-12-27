@@ -614,18 +614,9 @@ export class DaemonClient {
     for (const l of this.eventListeners) {
       try { l(events); } catch (err) { this.log("error", "event listener threw", errorText(err)); }
     }
+    // A peer's patch or stream start can precede our refusal in the same
+    // native batch. Prefer an explicit reply over any broadcast match.
     for (const e of events) {
-      if (this.pending.size) {
-        for (const [id, p] of this.pending) {
-          // A peer's broadcast cannot confirm a command waiting behind an
-          // upload. Stop is different: completion makes the abort obsolete.
-          if (p.resolveOn?.(e) && (p.handedOff || p.type === "abort")) {
-            clearTimeout(p.timer);
-            this.pending.delete(id);
-            p.resolve(e);
-          }
-        }
-      }
       const reqId = (e as { reqId?: string }).reqId;
       if (!reqId) continue;
       const p = this.pending.get(reqId);
@@ -640,6 +631,18 @@ export class DaemonClient {
       clearTimeout(p.timer);
       this.pending.delete(reqId);
       p.resolve(e);
+    }
+    for (const e of events) {
+      if (!this.pending.size) break;
+      for (const [id, p] of this.pending) {
+        // A peer's broadcast cannot confirm a command waiting behind an
+        // upload. Stop is different: completion makes the abort obsolete.
+        if (p.resolveOn?.(e) && (p.handedOff || p.type === "abort")) {
+          clearTimeout(p.timer);
+          this.pending.delete(id);
+          p.resolve(e);
+        }
+      }
     }
   }
 

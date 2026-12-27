@@ -65,6 +65,17 @@ describe("verified mutations", () => {
     expect(lastToast(app)).toBe("Could not move “chat a”; the sidebar was restored.");
   });
 
+  test("a matching placement in a peer patch cannot mask our correlated move refusal", async () => {
+    const { app, daemon } = await ready();
+    daemon.on("move_sidebar_items", (cmd, d) => d.push(
+      { type: "sidebar_state_patched", conversations: [summary("a", { folderId: "f" })] },
+      { type: "conversations_list", reqId: cmd.reqId, conversations: [summary("a")], folders: [folder("f")] },
+    ));
+    expect(await app.sidebarActions.moveItems(["c:a"], "f")).toBe(false);
+    expect(app.sidebar.conversations.value.get("a")?.folderId).toBeNull();
+    expect(lastToast(app)).toContain("the sidebar was restored");
+  });
+
   test("offline folder counts match saved rows during an unconfirmed move", async () => {
     const { app, daemon, bridge } = await ready([
       summary("a", { folderId: "source", unread: true, unreadCount: 4 }),
@@ -147,6 +158,19 @@ describe("delete, undo, redo", () => {
   });
 
   for (const type of ["undo_delete", "redo_delete"] as const) {
+    test(`a peer patch cannot mask a refusal of ${type} after native handoff`, async () => {
+      const { app, daemon } = await ready();
+      daemon.on(type, (cmd, d) => d.push(
+        { type: "sidebar_state_patched", conversations: [summary("a", { title: "peer change" })] },
+        { type: "error", reqId: cmd.reqId, message: "empty trash" },
+      ));
+      const result = await (type === "undo_delete" ? app.sidebarActions.undoDelete() : app.sidebarActions.redoDelete());
+      expect(result).toBe(false);
+      expect(lastToast(app)).toContain("empty trash");
+      expect(app.sidebarActions.snackbar.peek()).toBeNull();
+      expect(app.sidebar.conversations.peek().get("a")?.title).toBe("peer change");
+    });
+
     test(`an unrelated sidebar patch cannot acknowledge ${type} before native handoff`, async () => {
       const { app, bridge, daemon } = await ready();
       let release!: () => void;
