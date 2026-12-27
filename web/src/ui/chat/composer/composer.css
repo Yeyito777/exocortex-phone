@@ -293,12 +293,16 @@
     overflow-y: auto;
     overscroll-behavior-y: contain;
   }
+  /* Apply flex-shrink immediately. The global 1ms reduced-motion
+     transition otherwise briefly leaves the two tap targets overlapping. */
+  .composer-wrap > * { transition-property: none; }
   .composer-wrap:has(.composer-notices, .draft-notices) > * { flex: none; }
   .composer-wrap:has(.composer-notices, .draft-notices) .composer { max-height: var(--island-min); }
   .composer-notices { order: 1; }
   .draft-notices { order: 2; }
   .composer-wrap:has(.composer-notices) .composer-error-close { height: 32px; margin-block: -6px; }
-  .saved-voice { padding: 0 6px; flex-wrap: nowrap; }
+  /* A 6px slide would cross the negative margin of the reply's ×. */
+  .composer-notices .saved-voice { padding: 0 6px; flex-wrap: nowrap; animation-name: voice-in; }
   .saved-voice-text { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
   .saved-voice-actions { flex: none; max-width: 100%; }
 

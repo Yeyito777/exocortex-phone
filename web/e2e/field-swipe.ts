@@ -172,6 +172,9 @@ try {
     const r = el.getBoundingClientRect();
     return el.contains(document.elementFromPoint(r.left + r.width / 2, r.top + r.height / 2));
   }), "the activity chip must not intercept Cancel reply");
+  // Even the first animation frame must keep the destructive target
+  // off Cancel reply. Freeze it so a fast renderer cannot mask overlap.
+  const freeze = await page.addStyleTag({ content: ".saved-voice { animation-play-state: paused !important; }" });
   await page.evaluate(async () => {
     const app = (window as any).__exoApp as App;
     await app.voice.start("c1");
@@ -185,6 +188,7 @@ try {
     const cancel = document.querySelector(".reply-bar-close")!.getBoundingClientRect();
     return r.bottom <= cancel.top || r.right <= cancel.left;
   }), "Discard recording overlaps Cancel reply");
+  await freeze.evaluate(el => (el as HTMLStyleElement).remove());
   // With very little height left, scroll up from Send to the saved clip.
   await rotate(true, 253);
   await checkSend(253);
