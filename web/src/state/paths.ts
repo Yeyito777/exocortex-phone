@@ -75,13 +75,18 @@ export class PathCompletionStore {
       accept: (e) => e.type === "path_directory_entries",
     }).then((e) => {
       for (const l of e.listings) this.store(l);
+      const hit = this.find(token);
+      return hit && e.listings.includes(hit.listing);
     }, (err: unknown) => {
       // Old daemons reject the command: an empty result, never a local fallback.
       // A timeout or lost connection is retried by the next keystroke instead.
-      if (err instanceof DaemonError) this.store({ directory: parts.directory, prefix: parts.prefix, entries: [] });
-    }).finally(() => {
+      if (!(err instanceof DaemonError)) return false;
+      this.store({ directory: parts.directory, prefix: parts.prefix, entries: [] });
+      return true;
+    }).then(updated => {
       this.inflight.delete(reqId);
-      this.version.value += 1;
+      // Invalidating the picker without new data repeats the failed request.
+      if (updated) this.version.value += 1;
     });
   }
 

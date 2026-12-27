@@ -84,7 +84,6 @@ export function Composer({ draftId, convId }: { draftId: string; convId: string 
   const exts = composerExtensions();
   const pageVisible = app.ui.page.value === "chat";
   void app.ui.keyboard.value; // re-measure the picker when the keyboard moves
-  void app.paths.version.value;
 
   const text = edit.text;
   const hasText = text.trim().length > 0;
@@ -96,9 +95,12 @@ export function Composer({ draftId, convId }: { draftId: string; convId: string 
   const unknownCommand = !!inv && !command && !INLINE_NAMES.has(inv.name);
 
   // ── completion ──────────────────────────────────────────────────
-  const ctx: CompletionContext | null = edit.composing ? null : completionContext(text, edit.caret, edit.selectionEnd);
+  const canSuggest = edit.focused && pageVisible && !replacing && !edit.composing
+    && edit.caret === edit.selectionEnd && dismissedFor !== text;
+  const ctx: CompletionContext | null = canSuggest ? completionContext(text, edit.caret, edit.selectionEnd) : null;
   const slashItems = useMemo<SlashCompletion[]>(() => (env && ctx?.kind === "slash" ? suggestionsFor(env, ctx) : []), [env, ctx?.kind, ctx?.query, ctx?.leading]);
-  const pathItems = ctx?.kind === "path" ? app.paths.matches(ctx.query) : null;
+  const path = ctx?.kind === "path" ? ctx.query : null;
+  const pathItems = useMemo(() => path ? app.paths.matches(path) : null, [path, ready, path && app.paths.version.value]);
   const items: readonly CompletionItem[] = ctx?.kind === "path" ? pathItems ?? [] : slashItems;
   const split = useMemo(() => {
     if (!env || ctx?.kind !== "slash") return { commands: [] as CompletionItem[], macros: [] as CompletionItem[] };
@@ -123,8 +125,7 @@ export function Composer({ draftId, convId }: { draftId: string; convId: string 
   const headH = Math.max(HEAD_H, Math.ceil(12 * 1.5 * scale + 8));
   const desired = (items.length ? headH + Math.min(items.length, 3) * rowH : headH) + (hint ? hintHeight(hint.text, scale) : 0);
   const pickerHeight = Math.min(avail, MAX_PICKER_H * Math.max(1, Math.min(scale, 1.6)), desired);
-  const pickerWanted = edit.focused && pageVisible && !replacing && !edit.composing && edit.caret === edit.selectionEnd
-    && dismissedFor !== text && (items.length > 0 || !!hint || (ctx?.kind === "path" && pathItems === null));
+  const pickerWanted = canSuggest && (items.length > 0 || !!hint || (path !== null && pathItems === null));
   const pickerOpen = pickerWanted && pickerHeight >= MIN_PICKER_H;
 
   // The keyboard commits its layout after the lift, often with no

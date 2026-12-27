@@ -83,6 +83,14 @@ try {
         let fullSize = 0;
         const request = app.client.request.bind(app.client);
         Object.defineProperty(app.client, "request", { value: (cmd: Parameters<typeof request>[0], options?: Parameters<typeof request>[1]) => {
+          if (cmd.type === "list_path_directory") {
+            const prefixes: string[] = (window as any).pathRequests ??= [];
+            prefixes.push(cmd.prefix);
+            if (prefixes.length === 1) return Promise.reject(new Error("Timed out"));
+            return Promise.resolve({ type: "path_directory_entries", reqId: cmd.reqId, listings: [
+              { directory: cmd.directory, prefix: cmd.prefix, entries: [{ type: "file", name: "plans.txt" }] },
+            ] });
+          }
           if (cmd.type !== "get_image") return request(cmd, options);
           const broken = cmd.width === 2048 && ++fullSize === 1;
           document.documentElement.dataset.requests = String(fullSize);
@@ -109,6 +117,22 @@ try {
   assert.equal(await editor.inputValue(), "new caption");
   assert.equal(await page.locator(".att-remove").count(), 0);
   console.log("The failed photo reopened after launch without changing the newer draft.");
+
+  // Opening a chat must not query a saved path until he edits it.
+  // A dropped listing should wait for new input instead of retrying itself.
+  const requests = () => page.evaluate(async () => {
+    await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)));
+    return (window as any).pathRequests ?? [];
+  });
+  await page.evaluate(() => ((window as any).__exoApp as App).drafts.set("c1", "look at ~/pla"));
+  const beforeFocus = await requests();
+  await editor.focus();
+  const afterTimeout = await requests();
+  assert.deepEqual({ beforeFocus, afterTimeout }, { beforeFocus: [], afterTimeout: ["pla"] });
+  await page.keyboard.insertText("n");
+  await page.locator(".picker-row", { hasText: "plans.txt" }).tap();
+  assert.equal(await editor.inputValue(), "look at ~/plans.txt ");
+  assert.deepEqual(await requests(), ["pla", "plan"]);
 
   await editor.fill("caption");
   await page.evaluate(() => {
