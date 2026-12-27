@@ -18,6 +18,7 @@ import type { TranscriptStore } from "../../state/transcripts";
 import { useApp } from "../context";
 import { IconChevronRight, IconCopy, IconOpen } from "../icons";
 import { openReader } from "../reader";
+import { trimNewlines, trimTrailingNewlines } from "./newlines";
 import { Markdown } from "./Markdown";
 import { isExpanded, toggleExpanded } from "./expansion";
 import { collapseToolCall, toolCallDisplay, type ToolCallDisplay } from "./tools/display";
@@ -74,7 +75,7 @@ registerBlockRenderer("text", ({ block, ctx }) => {
 
 registerBlockRenderer<ThinkingBlock>("thinking", ({ block, ctx }) => {
   // Claude ends each thinking block with "\n\n"; edge newlines are not content.
-  const text = block.text.replace(/^\n+|\n+$/g, "");
+  const text = trimNewlines(block.text);
   if (!text.trim() && !ctx.growing) return null;
   const open = isExpanded(ctx.convId, ctx.key, ctx.app.settings.value.value.expandThinking);
   const lastLine = ctx.growing && !open ? text.slice(text.lastIndexOf("\n") + 1) : "";
@@ -208,7 +209,7 @@ function ToolOutput({ ctx, toolCallId, result, title, out }: { ctx: BlockContext
   let body: ComponentChildren;
   if (!result) body = <div class="tool-pending meta">{ctx.live ? "Running…" : "No result"}</div>;
   else if (out.output !== null) {
-    const output = out.output.replace(/\n+$/, "");
+    const output = trimTrailingNewlines(out.output);
     if (!output) body = <div class="tool-pending meta">No output.</div>;
     else {
       const clipped = output.length > TOOL_OUTPUT_PREVIEW;

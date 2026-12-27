@@ -4,6 +4,7 @@
  * (old app: Core/ChatModels.swift `userContent`). The transcript shows them as
  * file chips; the body is the extracted text the model saw (PAR-114).
  */
+import { trimNewlines } from "./newlines";
 import { trailingDocuments } from "../../util/file-envelopes";
 
 export type UserPart = { kind: "text"; text: string } | { kind: "file"; name: string; sizeBytes: number; truncated: boolean; body: string };
@@ -35,7 +36,7 @@ export function splitUserText(text: string): UserPart[] {
     pushText(text.slice(cursor, m.index));
     const name = decodeName(m[1] ?? "");
     // The body starts with "[Attached file: name]"; the rest is the extracted text.
-    const body = documents ? m[4]! : (m[4] ?? "").replace(/^\s*\[Attached file: [^\n]*\]\n?/, "").replace(/^\n+|\n+$/g, "");
+    const body = documents ? m[4]! : trimNewlines((m[4] ?? "").replace(/^\s*\[Attached file: [^\n]*\]\n?/, ""));
     parts.push({ kind: "file", name, sizeBytes: Number(m[2] ?? 0), truncated: m[3] === "true", body });
     cursor = m.index + m[0].length;
   }

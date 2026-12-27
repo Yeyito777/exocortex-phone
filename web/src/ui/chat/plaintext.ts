@@ -5,6 +5,7 @@
  */
 import type { Block, ExternalToolStyle, ToolDisplayInfo } from "../../daemon/types";
 import type { Msg } from "../../state/transcript/model";
+import { trimNewlines, trimTrailingNewlines } from "./newlines";
 import { plainUserText } from "./fileenvelope";
 import { toolCallDisplay } from "./tools/display";
 
@@ -20,15 +21,13 @@ export interface PlainTextEnv {
 function blockText(b: Block, env: PlainTextEnv): string {
   switch (b.type) {
     case "text":
-      return b.text.replace(/^\n+|\n+$/g, "");
     case "thinking":
-      return b.text.replace(/^\n+|\n+$/g, "");
+      return trimNewlines(b.text);
     case "tool_call":
       return toolCallDisplay(b, env.tools, env.styles).lines.map((l) => l.text).join("\n");
     case "tool_result": {
       if (!env.withOutputs) return "";
-      const out = (b.output || env.outputs?.get(b.toolCallId) || "").replace(/\n+$/, "");
-      return out;
+      return trimTrailingNewlines(b.output || env.outputs?.get(b.toolCallId) || "");
     }
     default:
       return "";

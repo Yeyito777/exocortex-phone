@@ -18,6 +18,7 @@ import { BlockView, ImageStrip, type BlockContext } from "./blocks";
 import { disclosureSet, isExpanded, toggleExpanded } from "./expansion";
 import { transcriptControl } from "./control";
 import { formatBytes, splitUserText } from "./fileenvelope";
+import { trimTrailingNewlines } from "./newlines";
 import { Markdown } from "./Markdown";
 import { metadataLabel, metadataParts, metadataText, metadataWhen } from "./metadata";
 import { openMessageActions, registerMessageAction, type MessageActionContext } from "./message-actions";
@@ -398,7 +399,7 @@ function displayBlocks(blocks: readonly Block[], hidden: ReadonlySet<number> | n
     if (hidden?.has(index)) return;
     const last = out[out.length - 1];
     if (b.type === "thinking" && last?.block.type === "thinking") {
-      const prev = last.block.text.replace(/\n+$/, "");
+      const prev = trimTrailingNewlines(last.block.text);
       out[out.length - 1] = { block: { type: "thinking", text: prev ? `${prev}\n\n${b.text.replace(/^\n+/, "")}` : b.text }, index: last.index };
     } else out.push({ block: b, index });
   });

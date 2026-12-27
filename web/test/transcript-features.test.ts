@@ -227,6 +227,17 @@ describe("find in chat (PAR-331)", () => {
 });
 
 describe("copy / export (PAR-142, PAR-333)", () => {
+  test("long interior blank runs survive trimming and tool output keeps leading whitespace", () => {
+    const gap = "\n".repeat(32_768);
+    const thinking = "  before" + gap + "after  ";
+    const output = "\n\tline" + gap + "line\r";
+    const msg: AssistantMsg = { kind: "assistant", key: "a:gaps", metadata: meta(1, 2), blocks: [
+      { type: "thinking", text: "\n\n" + thinking + "\n" },
+      { type: "tool_result", toolCallId: "t", toolName: "bash", output: output + "\n\n", isError: false },
+    ] };
+    expect(msgPlainText(msg, { ...env, withOutputs: true })).toBe(thinking + "\n\n" + output);
+  });
+
   test("message plain text joins blocks by blank lines; export is ROLE\\ntext", () => {
     const a: AssistantMsg = { kind: "assistant", key: "a:1", metadata: meta(1, 2), blocks: [
       { type: "thinking", text: "\nhmm\n\n" },
