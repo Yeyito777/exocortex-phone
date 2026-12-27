@@ -6,12 +6,38 @@ import { isOwnerPrompt, SENT_MESSAGE_KIND, type MessageQuote, type QueuedMessage
 import { chatMessageId } from "../daemon/protocol/messages";
 import type { Msg, UserMsg } from "./transcript/model";
 
+/** Same one-level labels as !?[label](url). All openings before the
+ * first ] share that close, so a failed match can skip them together. */
+function linkLabels(text: string): string {
+  const out: string[] = [];
+  let start = 0;
+  let open = text.indexOf("[");
+  while (open !== -1) {
+    const close = text.indexOf("]", open + 1);
+    if (close === -1) break;
+    if (text[close + 1] !== "(") {
+      open = text.indexOf("[", close + 1);
+      continue;
+    }
+    const end = text.indexOf(")", close + 2);
+    if (end === -1) break;
+    if (open > start) out.push(text.slice(start, text[open - 1] === "!" ? open - 1 : open));
+    if (close > open + 1) out.push(text.slice(open + 1, close));
+    start = end + 1;
+    open = text.indexOf("[", start);
+  }
+  if (!start) return text;
+  out.push(text.slice(start));
+  return out.join("");
+}
+
 /** One plain line of a quoted message: markdown marks and newlines out (TUI plainExcerpt). */
 export function plainExcerpt(text: string): string {
-  return text
-    .replace(/!?\[([^\]]*)\]\([^)]*\)/g, "$1")
+  return linkLabels(text)
     .replace(/(\*\*|__|`+|~~)/g, "")
-    .replace(/^\s*(#{1,6}|>|[-*+])\s+/gm, "")
+    // Indent only on this line. Scanning every later blank line from
+    // every line start in a long pasted document stalls the swipe.
+    .replace(/^[^\S\r\n\u2028\u2029]*(#{1,6}|>|[-*+])\s+/gm, "")
     .replace(/\s+/g, " ")
     .trim();
 }

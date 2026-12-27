@@ -250,6 +250,14 @@ describe("talking through tools (Exocortex 6716fe81, docs/owner-chat.md)", () =>
     const { plainExcerpt } = await import("../src/ui/chat/sent");
     expect(plainExcerpt("**Book** the `Copa` flight\n- 19th\n[link](http://x)")).toBe("Book the Copa flight 19th link");
   });
+  test("quoted documents with long blank sections and incomplete links still make one plain line", async () => {
+    const { plainExcerpt } = await import("../src/state/chat-reply");
+    const broken = "[".repeat(32_000);
+    const incomplete = "[source](".repeat(4_000);
+    expect(plainExcerpt("Before" + "\n ".repeat(16_000) + "next\n# [heading](url)\n" + broken)).toBe("Before next heading " + broken);
+    expect(plainExcerpt("![map](one)\r\n - [**next**](two)\n" + incomplete)).toBe("map next " + incomplete);
+    expect(plainExcerpt("[a[b](x) [unchanged] ![photo](y)\u2028 > more")).toBe("a[b [unchanged] photo more");
+  });
   test("Working and a reply's time count from his oldest unanswered message (ee0e0af3)", async () => {
     const { chatTurnMetadata } = await import("../src/ui/chat/fold");
     // A quiet turn he joined at 5000 counts from his message, not its own start.
