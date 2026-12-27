@@ -2503,6 +2503,8 @@ export type DisplayEntry =
 
 export interface ToolOutputInfo {
   toolCallId: string;
+  /** Matches a compact ToolResultBlock in the same history revision. */
+  outputRef?: string;
   output: string;
 }
 
