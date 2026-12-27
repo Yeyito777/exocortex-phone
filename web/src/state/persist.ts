@@ -60,10 +60,14 @@ export class ProtectedFiles {
     const damaged = new Set<string>();
     try {
       const values = await persist.readProtected(this.prefix, { damaged, retry: this.damaged });
-      return { values, finish: () => {
-        this.damaged = damaged;
-        this.state.value = damaged.size ? "failed" : "ok";
-      } };
+      return {
+        values,
+        invalid: (key: string) => { damaged.add(key); },
+        finish: () => {
+          this.damaged = damaged;
+          this.state.value = damaged.size ? "failed" : "ok";
+        },
+      };
     } catch {
       this.state.value = "failed";
       return null;

@@ -146,9 +146,14 @@ export class VoiceStore {
       for (const r of res.recordings) present.set(r.recordingId, r);
     } catch { /* keep everything we know about */ }
     const out = new Map(this.saved.peek());
-    for (const value of Object.values(read.values)) {
+    for (const [key, value] of Object.entries(read.values)) {
       const sv = value as Partial<SavedVoice>;
-      if (sv?.v !== 1 || typeof sv.draftId !== "string" || !Array.isArray(sv.segments)) continue;
+      if (sv?.v !== 1 || typeof sv.draftId !== "string" || this.key(sv.draftId) !== key
+        || (sv.current != null && (typeof sv.current !== "string" || !sv.current))
+        || !Array.isArray(sv.segments) || !sv.segments.every(s => typeof s?.recordingId === "string" && s.recordingId)) {
+        read.invalid(key);
+        continue;
+      }
       if (out.has(sv.draftId) || this.live.peek()?.storage.draftId === sv.draftId) continue;
       let segments = sv.segments;
       if (sv.current) segments = [...segments, { recordingId: sv.current, mimeType: "audio/wav", durationMs: 0, sizeBytes: 0, createdAt: sv.updatedAt ?? Date.now() }];

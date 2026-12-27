@@ -59,7 +59,10 @@ export class DraftStore {
     if (!read) return;
     for (const [key, value] of Object.entries(read.values)) {
       const d = value as Partial<Draft>;
-      if (typeof d?.text !== "string") continue;
+      if (typeof d?.text !== "string") {
+        read.invalid(key);
+        continue;
+      }
       const id = idFromStorage(key.slice("drafts/".length));
       const s = this.signalFor(id);
       if (!s.value) {

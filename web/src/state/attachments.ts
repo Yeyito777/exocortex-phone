@@ -248,8 +248,14 @@ export class AttachmentStore {
     batch(() => {
       for (const [key, value] of Object.entries(read.values)) {
         const saved = value as Partial<Saved>;
-        if (saved?.v !== 1 || !Array.isArray(saved.items)) continue;
-        const s = this.signalFor(saved.draftId ?? key.slice("attachments/".length));
+        const draftId = saved?.draftId ?? key.slice("attachments/".length);
+        if (saved?.v !== 1 || typeof draftId !== "string" || this.storageKey(draftId) !== key
+          || !Array.isArray(saved.items) || !saved.items.every(a => typeof a?.id === "string"
+            && (a.kind === "image" ? typeof a.base64 === "string" : a.kind === "file" && typeof a.text === "string"))) {
+          read.invalid(key);
+          continue;
+        }
+        const s = this.signalFor(draftId);
         const ids = new Set(s.value.map((a) => a.id));
         s.value = [...saved.items.filter((a) => !ids.has(a.id)), ...s.value];
       }

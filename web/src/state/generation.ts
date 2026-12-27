@@ -113,6 +113,10 @@ export class GenerationStore {
     if (!read) return;
     const next = new Map(this.configs.value);
     for (const [key, value] of Object.entries(read.values)) {
+      if (!value || typeof value !== "object" || Array.isArray(value)) {
+        read.invalid(key);
+        continue;
+      }
       const id = idFromStorage(key.slice("draftcfg/".length));
       const patch = this.beforeLoad.get(id);
       if (patch === null) continue;

@@ -1841,7 +1841,8 @@ export class App {
     this.failedStorage.loadState.value = "loading";
     try {
       const rows = (await this.persist.readProtected(FAILED_SENDS_KEY))[FAILED_SENDS_KEY];
-      this.mergeFailedSends(Array.isArray(rows) ? rows : []);
+      if (rows !== undefined && !Array.isArray(rows)) throw Error("Saved messages could not be read.");
+      this.mergeFailedSends(rows ?? []);
     } catch {
       this.failedStorage.loadState.value = "failed";
     }
