@@ -323,6 +323,39 @@ for (const changed of [true, false]) {
   });
 }
 
+for (const update of ["stream", "snapshot", "same"] as const) {
+  test(`a close queued behind an upload must not discard a peer follow-up on an older daemon (${update})`, async () => {
+    const { app, bridge, daemon } = await setup();
+    app.start();
+    await until(() => app.client.status.peek() === "ready");
+    const release = await holdWrite(app, bridge);
+    const first = { id: "s", query: "first", startedAt: 1, endedAt: 2, phase: "complete", text: "one", status: "Complete" } as const;
+    const second = { ...first, id: "peer", query: "second", startedAt: 3, endedAt: 4, text: "two" };
+    const base = { convId: "a", sessionId: "s" };
+    const btw = app.ops.btw;
+    const snapshot = { ...first, sessionId: "s", provider: "anthropic", model: "m" } as const;
+    if (update === "stream") app.handleEvent({ type: "btw_started", ...base, provider: "anthropic", model: "m", query: "first", startedAt: 1 });
+    else app.handleEvent({ type: "btw_snapshot", convId: "a", btw: { ...snapshot, turns: [first] } });
+    expect(btw.close("a")).toBe(true);
+    expect(btw.peek("a")).toBeNull();
+    if (update === "stream") {
+      app.handleEvent({ type: "btw_text_chunk", ...base, text: "one" });
+      app.handleEvent({ type: "btw_finished", ...base, endedAt: 2 });
+      expect(btw.peek("a")).toBeNull();
+      app.handleEvent({ type: "btw_followup_started", ...base, turnId: "peer", query: "second", startedAt: 3 });
+    } else app.handleEvent({ type: "btw_snapshot", convId: "a", btw: { ...snapshot, turns: update === "same" ? [first] : [first, second] } });
+    release();
+    await app.client.probe();
+    const closes = daemon.received.filter(c => c.type === "btw_close");
+    expect(closes).toHaveLength(update === "same" ? 1 : 0);
+    if (update !== "same") {
+      expect(btw.peek("a")?.turns.map(t => t.id)).toEqual(["s", "peer"]);
+      expect(btw.peek("a")?.turns[0]).toMatchObject({ text: "one", phase: "complete" });
+      expect(btw.replay.size).toBe(0);
+    }
+  });
+}
+
 test("only the matching live preview paints, never entering history or storage", async () => {
   const { app, daemon, loads } = await setup();
   app.start();

@@ -133,7 +133,9 @@ export function turnHasAnswer(t: BtwTurn): boolean {
 
 type BtwMutation = Extract<Command, { type: "btw_query" | "btw_followup" | "btw_close" }>;
 
-function questionId(command: Exclude<BtwMutation, { type: "btw_close" }>): string {
+type BtwQuestion = Exclude<BtwMutation, { type: "btw_close" }>;
+
+function questionId(command: BtwQuestion): string {
   return command.type === "btw_query" ? command.sessionId : command.turnId;
 }
 
@@ -201,6 +203,7 @@ export class BtwStore {
   private readonly panels = new Map<string, Signal<BtwPanel | null>>();
   private readonly drafts = new Map<string, Signal<string>>();
   private readonly unwritten = new WeakSet<BtwMutation>();
+  private readonly closing = new Map<string, { command: BtwMutation; panel: BtwPanel }>();
   readonly replay = new BtwMutationReplay();
   /** Bumps when any panel changes (cheap global subscription for chips). */
   readonly revision = signal(0);
@@ -233,6 +236,15 @@ export class BtwStore {
   private set(convId: string, next: BtwPanel | null): void {
     const s = this.panel(convId);
     if (s.peek() === next) return;
+    const closing = this.closing.get(convId);
+    const last = closing && next?.turns.at(-1);
+    if (closing && last && next?.sessionId === closing.panel.sessionId && !closing.panel.turns.some(t => t.id === last.id)) {
+      // A new question arrived while the close was still waiting for its
+      // first write. Older daemons only check the session, not the turn.
+      this.closing.delete(convId);
+      this.replay.forget(closing.command);
+      this.deps.refused(convId, "This aside changed. Review it before ending it.");
+    }
     s.value = next;
     this.revision.value += 1;
   }
@@ -270,7 +282,15 @@ export class BtwStore {
     if (!e.type.startsWith("btw_")) return false;
     const ev = e as BtwEvent;
     this.replay.settle(e);
-    this.set(ev.convId, reduceBtw(this.peek(ev.convId), ev));
+    const panel = this.peek(ev.convId);
+    const closing = this.closing.get(ev.convId);
+    if (!panel && closing && ev.type !== "btw_snapshot" && closing.panel.sessionId === ev.sessionId) {
+      // Keep the hidden answer current in case a peer's next question
+      // cancels our close. More text alone must not reopen the sheet.
+      const next = reduceBtw(closing.panel, ev);
+      if (next && next.turns.at(-1)?.id === closing.panel.turns.at(-1)?.id) closing.panel = next;
+      else this.set(ev.convId, next);
+    } else this.set(ev.convId, reduceBtw(panel, ev));
     return true;
   }
 
@@ -286,7 +306,7 @@ export class BtwStore {
     if (btwBusy(panel) || this.replay.pendingQuestion(convId)) return BTW_BUSY;
     if (panel) {
       const turnId = this.deps.uuid();
-      if (!this.mutate({
+      if (!this.sendQuestion({
         type: "btw_followup", convId, sessionId: panel.sessionId, expectedTurnId: panel.turns.at(-1)?.id, turnId, query: q, startedAt: now,
       })) return BTW_OFFLINE;
       this.set(convId, appendFollowup(panel, turnId, q, now));
@@ -294,7 +314,7 @@ export class BtwStore {
     }
     const sessionId = this.deps.uuid();
     const m = this.deps.model(convId);
-    if (!this.mutate({ type: "btw_query", sessionId, convId, query: q, startedAt: now, requireAbsent: true })) return BTW_OFFLINE;
+    if (!this.sendQuestion({ type: "btw_query", sessionId, convId, query: q, startedAt: now, requireAbsent: true })) return BTW_OFFLINE;
     this.set(convId, startingPanel(convId, sessionId, q, now, m.provider, m.model));
     return null;
   }
@@ -308,19 +328,24 @@ export class BtwStore {
     const pending = this.replay.pendingQuestion(convId);
     if (pending && (pending.sessionId !== panel.sessionId || questionId(pending) !== panel.turns.at(-1)?.id)) return false;
     this.set(convId, null);
-    let expectedTurnId = panel.turns.at(-1)?.id;
+    let beforeClose = panel;
     if (pending && this.unwritten.has(pending)) {
       // The confirmed discard beat this question to the bridge. Only a
       // follow-up has a previous, already durable session to close.
       this.replay.forget(pending);
       if (pending.type === "btw_query") return true;
-      expectedTurnId = panel.turns.at(-2)?.id;
+      beforeClose = { ...panel, turns: panel.turns.slice(0, -1) };
     }
-    this.mutate({ type: "btw_close", convId, sessionId: panel.sessionId, expectedTurnId });
+    const command: BtwMutation = {
+      type: "btw_close", reqId: `btw-${this.deps.uuid()}`, convId, sessionId: panel.sessionId, expectedTurnId: beforeClose.turns.at(-1)?.id,
+    };
+    this.replay.record(command);
+    const sent = this.deps.send(command, () => this.closing.get(convId)?.command === command && this.closing.delete(convId));
+    if (sent) this.closing.set(convId, { command, panel: beforeClose });
     return true;
   }
 
-  private canAsk(request: Exclude<BtwMutation, { type: "btw_close" }>): boolean {
+  private canAsk(request: BtwQuestion): boolean {
     this.unwritten.delete(request);
     if (this.replay.pendingQuestion(request.convId) !== request) return false;
     // A snapshot may replace the optimistic question. Allow the original
@@ -337,22 +362,19 @@ export class BtwStore {
     return false;
   }
 
-  private mutate(cmd: BtwMutation): boolean {
+  private sendQuestion(cmd: BtwQuestion): boolean {
     // With no channel a question was definitely never handed off. Keep
     // the text where it was typed instead of sending on a later reconnect.
     const request = { ...cmd, reqId: `btw-${this.deps.uuid()}` };
-    if (request.type === "btw_close") {
-      this.deps.send(request);
-    } else {
-      if (!this.deps.send(request, () => this.canAsk(request))) return false;
-      this.unwritten.add(request);
-    }
+    if (!this.deps.send(request, () => this.canAsk(request))) return false;
+    this.unwritten.add(request);
     this.replay.record(request);
     return true;
   }
 
   /** Only ambiguous writes should be replayed after a disconnect. */
   dropUnwritten(): void {
+    this.closing.clear();
     for (const cmd of this.replay.values()) {
       if (this.unwritten.has(cmd) && this.replay.forget(cmd)) this.restore(cmd, BTW_OFFLINE);
     }
