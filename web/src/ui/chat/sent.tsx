@@ -10,6 +10,7 @@ import type { FailedSend } from "../../state/app";
 import type { Msg, SystemMsg, UserMsg } from "../../state/transcript/model";
 import type { TranscriptStore } from "../../state/transcripts";
 import { plainExcerpt } from "../../state/chat-reply";
+import { confirmAction, openActionSheet } from "../overlay/overlay";
 import { useApp } from "../context";
 import { formatDuration } from "../format";
 import { useLocalDay, useSecondTick } from "../time";
@@ -207,7 +208,24 @@ export function ChatNoticeRow({ msg, at }: { msg: SystemMsg; at: number | null }
  * in, `waiting for sign-in` (F19).
  */
 export function FailedSendRow({ failed, sending = false }: { failed: FailedSend; sending?: boolean }) {
+  const app = useApp();
   const agent = useAgentName(failed.convId);
+  const kept = !sending && app.chatRecovery.rows.value.find(f => f.id === failed.id && f.convId === failed.convId);
+  const busy = !!kept && app.composer.submitting.value.has(failed.convId);
+  const restore = () => {
+    if (!kept) return;
+    const run = async () => {
+      try {
+        await app.chatRecovery.returnToDraft(kept);
+      } catch (error) {
+        app.ui.toast(error instanceof Error ? error.message : String(error), "warning");
+      }
+    };
+    if (kept.unconfirmed) openActionSheet({
+      message: "This message may have arrived.", actions: [{ label: "Return to draft", run }],
+    });
+    else void run();
+  };
   return (
     <div class={`row-user ${sending ? "held-send" : "failed-send"}`} data-key={`f:${failed.id}`}>
       {failed.replyTo && <QuoteRow quote={failed.replyTo} agent={agent} mine />}
@@ -217,6 +235,12 @@ export function FailedSendRow({ failed, sending = false }: { failed: FailedSend;
         ? <div class="automation-label meta held-label">{failed.reason === "sign-in" ? "waiting for sign-in" : "sending…"}</div>
         : failed.unconfirmed ? <div class="automation-label meta error-text">delivery unconfirmed</div>
         : <div class="automation-label meta error-text">✗ not delivered: {failed.reason || "refused"}</div>}
+      {kept && <div class="tool-actions">
+        <button class="tool-action" disabled={busy} onClick={restore}>Return to draft</button>
+        <button class="tool-action" disabled={busy} onClick={() => confirmAction({
+          title: "Discard this message?", confirm: "Discard", run: () => app.chatRecovery.dismiss(kept),
+        })}>Discard</button>
+      </div>}
     </div>
   );
 }

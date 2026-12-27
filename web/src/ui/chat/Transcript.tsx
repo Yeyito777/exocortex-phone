@@ -497,10 +497,12 @@ function TranscriptBody({ store, state, previewing }: { store: TranscriptStore; 
   const today = useLocalDay();
   const allFailed = app.failedSends.value;
   const allHeld = app.heldSends.value;
+  const kept = app.chatRecovery.rows.value;
   const failedHere = useMemo(() => (chat ? [
     ...allFailed.filter((f) => f.convId === store.convId),
+    ...kept.filter((f) => f.convId === store.convId),
     ...allHeld.filter((h) => h.convId === store.convId).map((h): FailedSend & { sending: true } => ({ id: h.id, convId: h.convId, at: h.at, text: h.text, ...(h.images ? { images: h.images } : {}), ...(h.replyTo ? { replyTo: h.replyTo } : {}), reason: h.waitingFor, restored: false, sending: true })),
-  ] : []), [chat, allFailed, allHeld, store.convId]);
+  ] : []), [chat, allFailed, allHeld, kept, store.convId]);
   // His plain queued bubbles at the bottom, as the chat shows them (sent, in order).
   const chatQueued = useMemo(() => (chat ? orderQueued(queued.filter(ownerWords)) : []), [chat, queued]);
   const queuedSinceAt = useMemo(() => chatQueued.length ? Math.min(...chatQueued.map((q) => q.createdAt)) : null, [chatQueued]);

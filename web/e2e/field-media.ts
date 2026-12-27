@@ -55,6 +55,15 @@ try {
         storage.set("chat/failedSends", JSON.stringify([failed]));
         storage.set("drafts/c1", JSON.stringify({ text: "new caption", updatedAt: Date.now() }));
         const photo = { mediaType: "image/png", base64: good, sizeBytes: good!.length };
+        if (location.search.includes("recovery=1")) {
+          const scope = JSON.stringify([bridge.ssh.host, bridge.ssh.hostKeyFingerprint]);
+          const row = { v: 1, scope, convId: "c1", at: Date.now() + 1, order: 1 };
+          storage.set("chat/heldSends/first", JSON.stringify({ ...row, id: "first", text: "dictated",
+            attachments: [{ ...photo, kind: "image", id: "img", name: "plot.png" }],
+            replyTo: { id: "original", author: "agent", excerpt: "Which one?", at: 1 } }));
+          storage.set("chat/heldSends/second", JSON.stringify({ ...row, id: "second", text: "in flight", order: 2,
+            attachments: [], attempt: { id: "wire", startedAt: 10 } }));
+        }
         const key = "chat/failedImages/camera";
         storage.set(key, JSON.stringify({ ...failed, images: [photo] }));
         const photosReady = new Promise<void>(resolve => { (window as any).releasePhotos = resolve; });
@@ -342,6 +351,44 @@ try {
   await page.locator(".zoom-img").waitFor();
   assert.deepEqual(errors, []);
   console.log("Offline viewer decoded a fresh image after Retry.");
+  await page.goto("https://offline.test/?bridge=fake&safe=47,34&recovery=1");
+  await page.waitForFunction(() => !!(window as any).releasePhotos);
+  await page.evaluate(() => (window as any).releasePhotos());
+  const held = page.locator(".failed-send", { hasText: "dictated" });
+  const uncertain = page.locator(".failed-send", { hasText: "in flight" });
+  const back = held.getByRole("button", { name: "Return to draft", exact: true });
+  await back.waitFor();
+  assert.match(await uncertain.innerText(), /delivery unconfirmed/);
+  assert.match(await held.innerText(), /kept on this phone/);
+  assert.equal(await page.getByRole("button", { name: "Return to draft", exact: true }).count(), 2);
+  await back.tap();
+  await page.getByText("Finish or clear the current draft first.", { exact: true }).waitFor();
+  assert.equal(await editor.inputValue(), "new caption");
+  await uncertain.getByText("Return to draft", { exact: true }).tap();
+  await page.getByText("This message may have arrived.", { exact: true }).waitFor();
+  await page.locator(".action-item.cancel").tap();
+  await closed();
+  await uncertain.getByText("Discard", { exact: true }).tap();
+  await page.locator(".action-item.cancel").tap();
+  await closed();
+  assert.ok(await uncertain.isVisible());
+  await uncertain.getByText("Discard", { exact: true }).tap();
+  await page.locator(".action-item.destructive", { hasText: "Discard" }).tap();
+  await closed();
+  await uncertain.waitFor({ state: "detached" });
+  await editor.fill("");
+  await back.tap();
+  await held.waitFor({ state: "detached" });
+  assert.equal(await editor.inputValue(), "dictated");
+  assert.equal(await page.locator(".att-remove").count(), 1);
+  assert.match(await reply.innerText(), /Which one/);
+  assert.equal(await page.locator(".failed-send").count(), 1);
+  assert.equal(await page.evaluate(() => {
+    const bridge = ((window as any).__exoApp as App).bridge as FakeBridge;
+    return bridge.calls.filter(c => c.method === "channel.write" && ["send_message", "queue_message"].includes(JSON.parse((c.params as any).data).type)).length;
+  }), 0);
+  assert.deepEqual(errors, []);
+  console.log("Held copies returned or discarded independently without sending or replacing a draft.");
 } finally {
   await browser.close();
 }
