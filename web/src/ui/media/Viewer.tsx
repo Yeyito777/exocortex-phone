@@ -82,10 +82,10 @@ export function Viewer({ state }: { state: ViewerState }) {
       setDragY(Math.max(0, dy));
     }
   };
-  const onTouchEnd = () => {
+  const onTouchEnd = (e: TouchEvent) => {
     const d = drag.current;
     drag.current = null;
-    if (d?.active && dragY > 110) close();
+    if (e.type === "touchend" && d?.active && dragY > 110) close();
     else setDragY(0);
   };
 

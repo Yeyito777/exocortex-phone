@@ -112,6 +112,15 @@ try {
   await page.evaluate(() => (window as any).releasePhotos());
   await page.locator(".failed-send .thumb").tap();
   await page.locator(".zoom-img").waitFor();
+  const touch = await page.context().newCDPSession(page);
+  // A system interruption after crossing the dismissal threshold must
+  // restore the photo, just like cancellation of a sheet drag.
+  await page.locator(".viewer-layer.shown").waitFor();
+  await touch.send("Input.dispatchTouchEvent", { type: "touchStart", touchPoints: [{ x: 185, y: 240 }] });
+  await touch.send("Input.dispatchTouchEvent", { type: "touchMove", touchPoints: [{ x: 185, y: 400 }] });
+  await page.waitForFunction(() => document.querySelector<HTMLElement>(".viewer-pager")?.style.transform);
+  await touch.send("Input.dispatchTouchEvent", { type: "touchCancel", touchPoints: [] });
+  await page.waitForFunction(() => document.querySelector<HTMLElement>(".viewer-layer.shown .viewer-pager")?.style.transform === "");
   await page.locator(".viewer-close").tap();
   await page.locator(".zoom-img").waitFor({ state: "detached" });
   assert.equal(await editor.inputValue(), "new caption");
@@ -431,7 +440,6 @@ try {
     app.sidebar.replaceAll([first, { ...first, id: "other", title: "Other" }], []);
   });
   // The end of a held touch goes to the old viewer, now detached.
-  const touch = await page.context().newCDPSession(page);
   await touch.send("Input.dispatchTouchEvent", { type: "touchStart", touchPoints: [{ x: 185, y: 360 }] });
   const touching = () => page.evaluate(() => ((window as any).__exoApp as App).ui.touching.peek());
   assert.equal(await touching(), true);
