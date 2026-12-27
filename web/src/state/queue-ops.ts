@@ -191,7 +191,7 @@ export class QueueOps {
       id: queueId, convId, text: opts.text, timing: "message-end", source: "global-idle", target, waitTarget: opts.waitTarget, createdAt: Date.now(),
       ...(images ? { images } : {}), ...(opts.command ? { command: opts.command } : {}),
     });
-    app.drafts.clear(draftId);
+    if (newChat) app.drafts.clear(draftId);
     app.haptic("light");
     try {
       await app.client.request({

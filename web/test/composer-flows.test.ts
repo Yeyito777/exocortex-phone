@@ -638,3 +638,40 @@ test("an idle sidebar cannot clear a direct send before its receipt arrives", as
   daemon.reply(daemon.received.find(c => c.type === "send_message")!, { type: "ack" });
   expect(await delivery).toBe(true);
 });
+
+const firstPhoto = { kind: "image", id: "first", name: "x.png", mediaType: "image/png", sizeBytes: 3, base64: "AQID" } as const;
+const nextPhoto = { ...firstPhoto, id: "next", base64: "BAUG" };
+
+for (const mode of ["direct", "idle", "text only", "settings", "rejected"] as const) {
+  test(`edits during an inline setting change belong to the next draft (${mode})`, async () => {
+    const { app, daemon } = await ready();
+    await inChat(app);
+    daemon.on("set_effort", () => {});
+    for (const cmd of ["send_message", "queue_message"]) daemon.on(cmd, (c, d) => d.reply(c, { type: "ack" }));
+    const text = mode === "settings" ? "/effort low /effort medium" : "look /effort medium" + (mode === "idle" ? " /queue" : "");
+    const firstReply = { id: "a", author: "agent" as const, excerpt: "first", at: 1 };
+    const nextReply = { ...firstReply, id: "b" };
+    app.drafts.set("c1", text);
+    if (mode !== "settings" && mode !== "text only") app.attachments.set("c1", [firstPhoto]);
+    app.chatReplies.value = new Map([["c1", firstReply]]);
+    const sending = app.submit(text);
+    await until(() => daemon.types().includes("set_effort"));
+    app.drafts.set("c1", "next caption");
+    app.attachments.add("c1", [nextPhoto]);
+    app.chatReplies.value = new Map([["c1", nextReply]]);
+    daemon.reply(daemon.received.find(c => c.type === "set_effort")!, mode === "rejected"
+      ? { type: "error", message: "not allowed" } : { type: "ack" });
+    expect(await sending).toBe(mode !== "rejected");
+    const out = [...sent(daemon, "send_message"), ...sent(daemon, "queue_message")];
+    if (mode === "settings" || mode === "rejected") expect(out).toEqual([]);
+    else {
+      expect(out).toHaveLength(1);
+      if (mode === "text only") expect(out[0]?.images).toBeUndefined();
+      else expect(out[0]?.images).toMatchObject([{ base64: firstPhoto.base64 }]);
+      if (mode === "direct") expect(out[0]?.replyTo).toBe(firstReply.id);
+    }
+    expect(app.drafts.get("c1")).toBe(mode === "rejected" ? text + "\nnext caption" : "next caption");
+    expect(app.attachments.get("c1")).toEqual(mode === "rejected" ? [firstPhoto, nextPhoto] : [nextPhoto]);
+    expect(app.chatReplies.peek().get("c1")).toEqual(nextReply);
+  });
+}

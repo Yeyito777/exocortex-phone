@@ -40,7 +40,7 @@ export interface Delivery {
   origin: SendOrigin;
   /** `/queue [target]`: the daemon's idle queue instead of a send. */
   idle?: { waitTarget: QueueWaitTarget; command?: QueuedCommandInvocation };
-  /** The chat message it replies to (a held send keeps its own; else the conversation's reply bar). */
+  /** The chat message it replies to (captured from the reply bar at submit). */
   reply?: MessageQuote;
 }
 
@@ -66,9 +66,14 @@ export async function submitPrompt(app: App, text: string, opts: SubmitOptions =
     return false;
   };
 
+  const deliver = (body: string, route: Pick<Delivery, "timing" | "idle">, prepare?: () => Promise<boolean>) => app.deliver({
+    convId: scope.convId, body, origin: { restoreText: text, draftId: scope.draftId },
+    ...route, ...(images ? { images } : {}),
+  }, prepare);
+
   // `//` sends one literal slash and skips commands, modifiers and macros.
   const literal = unescapeLiteral(text);
-  if (literal !== null) return deliver(app, scope, literal.trim(), text, opts.timing, images);
+  if (literal !== null) return deliver(literal.trim(), { timing: opts.timing });
 
   const env = slashEnv(app, scope);
   const resolved = resolveShorthands(env, text.trim());
@@ -113,7 +118,7 @@ export async function submitPrompt(app: App, text: string, opts: SubmitOptions =
   if (inline.queue && QUEUEABLE.has(primaryName) && primary === primaryName) {
     if (!scope.convId) return fail(`${primaryName} needs an existing conversation.`);
     if (hasAttachments) return fail("Slash commands cannot carry attachments. Remove them or send a regular message.");
-    return deliver(app, scope, primary, text, undefined, undefined, { waitTarget: inline.queue, command: { name: primaryName } });
+    return deliver(primary, { idle: { waitTarget: inline.queue, command: { name: primaryName } } });
   }
 
   // Images need a vision-capable model (after any /model modifier).
@@ -122,39 +127,37 @@ export async function submitPrompt(app: App, text: string, opts: SubmitOptions =
     return fail(`Image inputs are not supported by ${target.provider}/${target.model}. Remove the attachment or switch to a vision-capable model.`);
   }
 
-  if (inline.selection) {
+  const selection = inline.selection;
+  const convId = scope.convId;
+  const prepare = selection && convId ? async () => {
     try {
-      if (scope.convId) await app.generation.applyToConversation(scope.convId, inline.selection);
-      else app.generation.patchDraftConfig(scope.draftId, inline.modelChanged
-        ? { provider: inline.selection.provider, model: inline.selection.model, effort: inline.selection.effort, fastMode: inline.selection.fastMode }
-        : { ...(inline.efforts.length ? { effort: inline.selection.effort } : {}), ...(inline.fastModes.length ? { fastMode: inline.selection.fastMode } : {}) });
+      await app.generation.applyToConversation(convId, selection);
     } catch (err) {
       return fail(errorText(err));
     }
     for (const n of inline.notices) showNotice(app, scope, n);
+    return true;
+  } : undefined;
+  if (selection && !convId) {
+    app.generation.patchDraftConfig(scope.draftId, inline.modelChanged
+      ? { provider: selection.provider, model: selection.model, effort: selection.effort, fastMode: selection.fastMode }
+      : { ...(inline.efforts.length ? { effort: selection.effort } : {}), ...(inline.fastModes.length ? { fastMode: selection.fastMode } : {}) });
+    for (const n of inline.notices) showNotice(app, scope, n);
   }
 
-  let body = inline.text.trim();
-  if (inline.queue) {
-    if (!body && !hasAttachments) {
-      app.drafts.clear(scope.draftId);
+  if (!primary && !hasAttachments) {
+    // Consume only this invocation. He can edit the next draft during a settings request.
+    app.drafts.clear(scope.draftId);
+    if (prepare && !await prepare()) {
+      app.restoreDraft(scope.draftId, text);
+      return false;
+    }
+    if (inline.queue) {
       showNotice(app, scope, "Nothing to queue.", { level: "warning" });
       return false;
     }
-    return deliver(app, scope, expandMacros(body, app.daemon.macroEnvironment.value), text, undefined, images, { waitTarget: inline.queue });
-  }
-  if (!body && !hasAttachments) {
-    // Only modifiers: settings changed, nothing to send.
-    app.drafts.clear(scope.draftId);
     return true;
   }
-  body = expandMacros(body, app.daemon.macroEnvironment.value);
-  return deliver(app, scope, body, text, opts.timing, images);
-}
-
-function deliver(app: App, scope: CommandScope, body: string, original: string, timing: QueueTiming | undefined, images: ImageAttachment[] | undefined, idle?: Delivery["idle"]): Promise<boolean> {
-  return app.deliver({
-    convId: scope.convId, body, origin: { restoreText: original, draftId: scope.draftId },
-    ...(timing ? { timing } : {}), ...(images ? { images } : {}), ...(idle ? { idle } : {}),
-  });
+  const body = expandMacros(primary, app.daemon.macroEnvironment.value);
+  return deliver(body, inline.queue ? { idle: { waitTarget: inline.queue } } : { timing: opts.timing }, prepare);
 }

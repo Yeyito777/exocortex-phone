@@ -1017,7 +1017,7 @@ export class App {
    * attachments (images inline, documents as text envelopes): new chat,
    * direct send, timed queue while streaming, or the daemon's idle queue.
    */
-  async deliver(d: Delivery): Promise<boolean> {
+  async deliver(d: Delivery, prepare?: () => Promise<boolean>): Promise<boolean> {
     const draftId = d.origin.draftId ?? this.currentDraftId();
     if (this.turns.isRewinding(d.convId)) {
       this.ui.toast(TURN_TEXT.rewinding, "warning");
@@ -1028,26 +1028,32 @@ export class App {
       this.attachments.errorFor(draftId).value = ATTACH_ERRORS.tooMany;
       return false;
     }
-    if (!attachments.length) return this.deliverNow(d);
     if (this.attachments.importingFor(draftId).peek() > 0) return false;
-    if (submissionBytes(d.body, attachments) > MAX_MESSAGE_BYTES) {
+    if (attachments.length && submissionBytes(d.body, attachments) > MAX_MESSAGE_BYTES) {
       this.attachments.errorFor(draftId).value = ATTACH_ERRORS.budget;
       return false;
     }
     const body = attachments.some((a) => a.kind === "file") ? resolveText(d.body, attachments) : d.body;
     const images = [...(d.images ?? []), ...toImageAttachments(attachments)];
-    this.attachments.clear(draftId);
+    // Claim one complete submission before a modifier can wait on the wire.
+    // Anything typed, attached or quoted after this point belongs to the next one.
+    if (attachments.length) this.attachments.clear(draftId);
+    if (d.convId) this.drafts.clear(draftId);
+    const reply = d.idle || !d.convId ? undefined : d.reply ?? this.takeReply(d.convId);
     const fromChat = !!d.convId && !d.idle && (d.origin.fromChat ?? this.viewOf(d.convId) === "chat");
     const origin = { ...d.origin, draftId, fromChat, restoreAttachments: attachments };
-    const ok = await this.deliverNow({ ...d, origin, body, ...(images.length ? { images } : {}) });
+    if (prepare && !await prepare()) {
+      this.restoreDraft(draftId, origin.restoreText ?? d.body, attachments);
+      if (reply && d.convId) this.restoreReply(d.convId, reply);
+      return false;
+    }
+    const ok = await this.deliverNow({ ...d, origin, body, reply, ...(images.length ? { images } : {}) });
     // Chat restores a caption, its photos and its reply together in recordFailedSend.
-    if (!ok && !fromChat) this.attachments.restore(draftId, attachments);
+    if (!ok && !fromChat && attachments.length) this.attachments.restore(draftId, attachments);
     return ok;
   }
 
-  private deliverNow({ convId, body, timing, images, origin, idle, reply: held }: Delivery): Promise<boolean> {
-    // His reply (the reply bar, or a held send's own): it goes with this send.
-    const reply = idle || !convId ? undefined : held ?? (origin.fromHeld ? undefined : this.takeReply(convId));
+  private deliverNow({ convId, body, timing, images, origin, idle, reply }: Delivery): Promise<boolean> {
     // The chat with the link down: his bubble shows `sending…` with no Working row, and goes once it's back (F9);
     // to a model not signed in, `waiting for sign-in`, and goes from there once it can (F19).
     if (!idle && convId && (origin.fromChat ?? this.viewOf(convId) === "chat")) {
@@ -1120,7 +1126,6 @@ export class App {
     if (chat && !send.fromHeld) this.clearFailedSends(convId);
     const summary = this.sidebar.conversations.value.get(convId);
     store.dispatch({ type: "local_send", text, startedAt, ...identity, ...(summary?.model ? { model: summary.model } : {}), ...(images ? { images } : {}), ...(reply ? { replyTo: reply } : {}) });
-    if (!send.fromHeld) this.drafts.clear(convId);
     this.haptic("light");
     try {
       // Older daemons can acknowledge by starting the turn alone. Once a peer
@@ -1163,7 +1168,6 @@ export class App {
     // A new send from the chat clears the bubbles of earlier refused ones.
     if (send.fromChat && !send.fromHeld) this.clearFailedSends(convId);
     this.sidebar.addOptimisticQueue(optimistic);
-    if (!send.fromHeld) this.drafts.clear(convId);
     this.haptic("light");
     try {
       await this.client.request({ type: "queue_message", queueId, convId, text, timing, ...(images?.length ? { images } : {}), ...(reply ? { replyTo: reply.id } : {}) }, {
@@ -1310,7 +1314,6 @@ export class App {
   private holdSend(convId: string, text: string, images: ImageAttachment[] | undefined, origin: SendOrigin, waitingFor: HeldSend["waitingFor"], reply?: MessageQuote): boolean {
     this.clearFailedSends(convId);
     this.heldSends.value = [...this.heldSends.peek(), { id: uuid().toLowerCase(), convId, at: Date.now(), text, ...(images?.length ? { images } : {}), origin, waitingFor, ...(reply ? { replyTo: reply } : {}) }];
-    this.drafts.clear(origin.draftId ?? convId);
     this.haptic("light");
     // Retried when the link, a sign-in or a conversation's model changes.
     this.heldWatch ??= effect(() => {
