@@ -81,10 +81,45 @@ try {
     }];
     app.queueOps.update = () => new Promise<void>((_, reject) => { w.rejectSave = () => reject(Error("offline")); });
   });
+  await page.setViewportSize({ width: 844, height: 390 });
+  await page.evaluate(() => {
+    const root = document.documentElement.style;
+    root.setProperty("--sat", "0px");
+    root.setProperty("--sab", "21px");
+    root.setProperty("--sal", "59px");
+    root.setProperty("--sar", "59px");
+  });
   await page.getByLabel("Queued message actions").tap();
-  await page.locator(".action-item", { hasText: /^Edit…/ }).tap();
+  const edit = page.locator(".action-item", { hasText: /^Edit…/ });
+  const iconLeft = await edit.locator(".action-icon").evaluate(el => el.getBoundingClientRect().left);
+  await edit.tap();
   const queued = page.getByLabel("Queued message text");
   await queued.fill("edited");
+  const edges = await queued.evaluate(el => {
+    const r = el.getBoundingClientRect();
+    return [r.left, innerWidth - r.right];
+  });
+  // A system gesture can interrupt a downward swipe past the close
+  // threshold. The editor must return, with the unsaved change intact.
+  const shifted = await page.getByRole("dialog", { name: "Edit queued message" }).evaluate(el => {
+    const grab = el.querySelector(".sheet-grabber")!;
+    for (const [type, clientY] of [["touchstart", 60], ["touchmove", 330], ["touchcancel", 330]] as const) {
+      const finger = new Touch({ identifier: 1, target: grab, clientX: 400, clientY });
+      grab.dispatchEvent(new TouchEvent(type, { bubbles: true, touches: type === "touchcancel" ? [] : [finger], changedTouches: [finger] }));
+      if (type === "touchmove" && !(el as HTMLElement).style.transform) throw Error("drag did not start");
+    }
+    return (el as HTMLElement).style.transform;
+  });
+  assert.deepEqual({ shifted, safe: [iconLeft, ...edges].every(edge => edge >= 59) }, { shifted: "", safe: true });
+  assert.equal(await queued.inputValue(), "edited");
+  await page.setViewportSize({ width: 390, height: 844 });
+  await page.evaluate(() => {
+    const root = document.documentElement.style;
+    root.setProperty("--sat", "47px");
+    root.setProperty("--sab", "34px");
+    root.removeProperty("--sal");
+    root.removeProperty("--sar");
+  });
   await page.locator(".sheet-form .btn.primary").tap();
   await page.locator(".sheet-form .spinner").waitFor();
   const blocked = async () => ({

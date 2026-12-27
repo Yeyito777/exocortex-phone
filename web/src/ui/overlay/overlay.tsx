@@ -119,13 +119,13 @@ function SheetFrame({ entry }: { entry: OverlayEntry }) {
     sheet.current.style.transition = "none";
     sheet.current.style.transform = `translateY(${d.dy}px)`;
   };
-  const onTouchEnd = () => {
+  const finishDrag = (cancelled: boolean) => {
     const d = drag.current;
     drag.current = null;
     if (!sheet.current) return;
     sheet.current.style.transition = "";
     sheet.current.style.transform = "";
-    if (d && d.dy > 90) dismiss();
+    if (!cancelled && d && d.dy > 90) dismiss();
   };
   const dismiss = () => {
     if (entry.canClose && !entry.canClose()) return;
@@ -135,7 +135,8 @@ function SheetFrame({ entry }: { entry: OverlayEntry }) {
     <div class={`overlay${shown && !closing ? " shown" : ""}`}>
       <div class="overlay-backdrop" onClick={dismiss} />
       <div class={`sheet${entry.tall ? " tall" : ""}`} ref={sheet} role="dialog" aria-label={entry.title}>
-        <div class="sheet-grabber" onTouchStart={onTouchStart} onTouchMove={onTouchMove} onTouchEnd={onTouchEnd}>
+        <div class="sheet-grabber" onTouchStart={onTouchStart} onTouchMove={onTouchMove}
+          onTouchEnd={() => finishDrag(false)} onTouchCancel={() => finishDrag(true)}>
           <span />
           {entry.title && <div class="sheet-title eyebrow">{entry.title}</div>}
         </div>
