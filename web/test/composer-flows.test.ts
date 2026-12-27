@@ -6,6 +6,7 @@ import { submitPrompt } from "../src/commands/submit";
 import { openReader } from "../src/ui/reader";
 import type { Event } from "../src/daemon/types";
 import { App } from "../src/state/app";
+import { ATTACH_ERRORS, MAX_MESSAGE_BYTES } from "../src/state/attachments";
 import { parseDraftConfig } from "../src/state/generation";
 import { PROVIDERS } from "./providers";
 import { FakeDaemon, summary } from "./fake-daemon";
@@ -118,6 +119,18 @@ describe("messages: escapes, macros, inline modifiers (PAR-203, 207, 209)", () =
     expect(sent(daemon, "send_message")[0]!.text).toBe("please Go ahead and implement that");
     expect(app.drafts.get("c1")).toBe("please /go");
     expect(app.composer.error("c1")).toBe("Not sent: boom");
+  });
+
+  test("a macro expansion over the 12 MiB budget never leaves the composer", async () => {
+    const { daemon, app } = await ready();
+    daemon.on("send_message", (cmd, d) => d.reply(cmd, { type: "ack" }));
+    await inChat(app);
+    const body = "x".repeat(MAX_MESSAGE_BYTES - 4) + " /go";
+    app.drafts.set("c1", body);
+    expect(await app.submit(body)).toBe(false);
+    expect(daemon.types()).not.toContain("send_message");
+    expect(app.drafts.get("c1") === body).toBe(true);
+    expect(app.composer.error("c1")).toBe(ATTACH_ERRORS.budget);
   });
 
   test("inline modifiers apply in order (set_effort) and are stripped from the message", async () => {

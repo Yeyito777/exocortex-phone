@@ -22,6 +22,8 @@ export interface MacroCatalog {
   /** Argument lists keyed by "/name" or "/name arg …". */
   args: Record<string, CompletionItem[]>;
   expansions: Record<string, string>;
+  /** Longest prefix to look up, including the root. */
+  maxWords: number;
 }
 
 const PLACEHOLDERS: Record<string, string> = {
@@ -67,7 +69,8 @@ export function macroCatalog(env: MacroEnvironment | null | undefined): MacroCat
   const dirs = [...(e?.installedToolDirs ?? [])].sort((a, b) => shortName(a).localeCompare(shortName(b)));
   args["/tool uninstall"] = dirs.map((dir) => ({ name: shortName(dir), desc: dir }));
   if (template) for (const dir of dirs) expansions[`/tool uninstall ${shortName(dir)}`] = fill(template, e, dir);
-  const catalog: MacroCatalog = { items: MACRO_TEMPLATE.items.map((i) => ({ ...i, desc: fill(i.desc, e) })), args, expansions };
+  const maxWords = Object.keys(expansions).reduce((n, key) => Math.max(n, key.split(" ").length), 3);
+  const catalog: MacroCatalog = { items: MACRO_TEMPLATE.items.map((i) => ({ ...i, desc: fill(i.desc, e) })), args, expansions, maxWords };
   cache = { env: e, catalog };
   return catalog;
 }
@@ -77,20 +80,20 @@ const MACRO_RE = /(?<=^|\s)(\/[\w-]+(?:[ \t]+[\w-]+)*)/gm;
 /** Expand macros anywhere in `text` (TUI `expandMacros`). URLs and paths are untouched. */
 export function expandMacros(text: string, env: MacroEnvironment | null | undefined): string {
   if (!text.includes("/")) return text;
-  const { expansions } = macroCatalog(env);
+  const { expansions, maxWords } = macroCatalog(env);
   return text.replace(MACRO_RE, (full) => {
-    const words = full.split(/[ \t]+/);
+    // The match can run through a pasted paragraph. Only the catalog's
+    // longest key can match. Leave the trailing words out of the search.
+    const normalized = full.replace(/[ \t]+/g, " ");
+    const words = normalized.split(" ", maxWords);
     if (words[0] === "/tool" && words[1] === "uninstall" && words[2] && !expansions[words.slice(0, 3).join(" ")]) {
       const expansion = `Uninstall the ${words[2]} external tool on the connected daemon host. Locate its exact installed directory under that daemon's external-tools directory; verify the tool identity rather than guessing its path. Move it into that daemon's external-tools trash directory (create it if needed and use a timestamp suffix to avoid overwriting). Do not delete it outright. Check its README for extra cleanup steps and walk me through them if needed.`;
-      const rest = words.slice(3).join(" ");
-      return rest ? `${expansion} ${rest}` : expansion;
+      return expansion + normalized.slice(words.slice(0, 3).join(" ").length);
     }
     for (let len = words.length; len >= 1; len--) {
-      const exp = expansions[words.slice(0, len).join(" ")];
-      if (exp !== undefined) {
-        const rest = words.slice(len).join(" ");
-        return rest ? `${exp} ${rest}` : exp;
-      }
+      const key = words.slice(0, len).join(" ");
+      const exp = expansions[key];
+      if (exp !== undefined) return exp + normalized.slice(key.length);
     }
     return full;
   });

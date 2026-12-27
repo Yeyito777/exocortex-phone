@@ -50,6 +50,26 @@ describe("macros (PAR-207/208)", () => {
     // Expansion text containing a slash word is not expanded again.
     expect(expandMacros("/todo", ENV_PATHS)).toBe("Make a <name>-todo.md for this with items - [ ] and finish it sequentially.");
   });
+  test("a long pasted paragraph after a macro only probes possible catalog prefixes", () => {
+    const catalog = macroCatalog(ENV_PATHS);
+    const original = catalog.expansions;
+    const depth = Math.max(...Object.keys(original).map(k => k.split(" ").length));
+    let probes = 0;
+    catalog.expansions = new Proxy(original, {
+      get(target, key) {
+        probes++;
+        return Reflect.get(target, key);
+      },
+    });
+    try {
+      const words = "notes ".repeat(500).trim();
+      const input = `please /plan other ${words}\n/unknown ${words}`;
+      expect(expandMacros(input, ENV_PATHS)).toBe(`please ${original["/plan other"]} ${words}\n/unknown ${words}`);
+      expect(probes).toBeLessThanOrEqual(2 * depth);
+    } finally {
+      catalog.expansions = original;
+    }
+  });
   test("/tool uninstall <name> for a tool not in the catalog keeps the explicit request", () => {
     expect(expandMacros("/tool uninstall twitter now", ENV_PATHS)).toStartWith("Uninstall the twitter external tool on the connected daemon host.");
   });

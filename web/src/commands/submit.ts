@@ -135,6 +135,9 @@ export async function submitPrompt(app: App, text: string, opts: SubmitOptions =
   // Images need a vision-capable model (after any /model modifier).
   if (!acceptsImages(inline.selection ?? g)) return false;
 
+  const body = expandMacros(primary, app.daemon.macroEnvironment.value);
+  if (body !== text && textOverBudget(body)) return fail(ATTACH_ERRORS.budget);
+
   const selection = inline.selection;
   const convId = scope.convId;
   const prepare = selection && convId ? async () => {
@@ -166,6 +169,5 @@ export async function submitPrompt(app: App, text: string, opts: SubmitOptions =
     }
     return true;
   }
-  const body = expandMacros(primary, app.daemon.macroEnvironment.value);
   return deliver(body, inline.queue ? { idle: { waitTarget: inline.queue } } : { timing: opts.timing }, prepare);
 }
