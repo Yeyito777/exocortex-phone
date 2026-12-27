@@ -6,7 +6,7 @@ import { computed, signal } from "@preact/signals";
 import type { SSHState } from "../bridge/types";
 import type { Event, MessageQuote } from "../daemon/types";
 import type { App, FailedSend, HeldSend } from "./app";
-import { fromImageAttachments, toImageAttachments, type ComposerAttachment } from "./attachments";
+import { toImageAttachments, type ComposerAttachment } from "./attachments";
 import { storageId, type DraftLoadState } from "./drafts";
 import { HELD_SENDS_PREFIX, keySegment } from "./persist";
 import { messageKey, someReceipt } from "./receipts";
@@ -92,9 +92,7 @@ export class ChatRecovery {
    * attachments, even for a message with no caption. */
   async protect(send: HeldSend, attempt?: HeldAttempt): Promise<boolean> {
     const { scope, id, convId, at, text, replyTo, origin } = send;
-    const files = origin.restoreAttachments ?? [];
-    const extra = (send.images?.length ?? 0) - files.filter(f => f.kind === "image").length;
-    const attachments = extra > 0 ? [...fromImageAttachments(send.images!.slice(0, extra)), ...files] : files;
+    const attachments = origin.restoreAttachments ?? [];
     const original = origin.restoreText !== text ? origin.restoreText : undefined;
     const record: StoredSend = { v: 1, id, scope, convId, at, order: send.order, text, original, attachments, replyTo, attempt };
     const key = keyFor(id);

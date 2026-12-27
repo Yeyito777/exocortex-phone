@@ -19,7 +19,7 @@ import type {
   QueueTiming,
   ToolOutputsLoadedEvent,
 } from "../daemon/types";
-import { AttachmentStore, ATTACH_ERRORS, MAX_ATTACHMENTS, MAX_MESSAGE_BYTES, resolveText, submissionBytes, toImageAttachments, type ComposerAttachment } from "./attachments";
+import { AttachmentStore, ATTACH_ERRORS, MAX_ATTACHMENTS, MAX_MESSAGE_BYTES, fromImageAttachments, resolveText, submissionBytes, toImageAttachments, type ComposerAttachment } from "./attachments";
 import { DaemonInfoStore, type DaemonInfoSnapshot } from "./daemon-info";
 import { DraftStore, newDraftId, type DraftLoadState, type RestoredPrompt } from "./drafts";
 import { ImageStore } from "./images";
@@ -1143,16 +1143,19 @@ export class App {
     const reply = !d.convId || d.idle?.command ? undefined
       : d.reply ?? (d.idle ? this.chatReplies.peek().get(d.convId) : this.takeReply(d.convId));
     const fromChat = !!d.convId && !d.idle && (d.origin.fromChat ?? this.viewOf(d.convId) === "chat");
-    const origin = { ...d.origin, draftId, fromChat, restoreAttachments: attachments };
+    // Explicit submission images go on the wire before the composer tray.
+    // Include them once in every recovery path, in that same order.
+    const restoreAttachments = d.images?.length ? [...fromImageAttachments(d.images), ...attachments] : attachments;
+    const origin = { ...d.origin, draftId, fromChat, restoreAttachments };
     const waiting = d.convId && this.creating.get(d.convId);
     if (waiting) {
       const confirmed = await new Promise<boolean>(resolve => {
-        waiting.push({ text: origin.restoreText ?? d.body, attachments, resolve });
+        waiting.push({ text: origin.restoreText ?? d.body, attachments: restoreAttachments, resolve });
       });
       if (!confirmed) return false; // newConversation recovered it with the draft
     }
     if (prepare && !await prepare()) {
-      this.restoreDraft(draftId, origin.restoreText ?? d.body, attachments);
+      this.restoreDraft(draftId, origin.restoreText ?? d.body, restoreAttachments);
       if (reply && d.convId && !d.idle) this.restoreReply(d.convId, reply);
       return false;
     }

@@ -673,3 +673,34 @@ test("a cold offline send protects the on-disk composer while the native host is
   expect(app.drafts.get("c1")).toBe("sent early");
   expect(app.attachments.get("c1")).toEqual([image]);
 });
+
+test("an unstored hold retains explicit images as well as the composer's files", async () => {
+  const { app, daemon, bridge, close } = await phone();
+  app.daemon.authByProvider.value = { anthropic: false };
+  app.attachments.set("c1", [file]);
+  app.chatReplies.value = new Map([["c1", quote]]);
+  bridge.handlers["storage.set"] = ({ key }) => { if (key.startsWith("chat/heldSends/")) throw Error("full"); };
+  const { mediaType, sizeBytes, base64 } = image;
+  expect(await app.submit("look", { images: [{ mediaType, sizeBytes, base64 }] })).toBe(false);
+  expect(app.attachments.get("c1")).toMatchObject([{ mediaType, base64 }, file]);
+  expect(transmissions(daemon)).toEqual([]);
+  const cold = await phone(await close());
+  expect(cold.app.drafts.get("c1")).toBe("look");
+  expect(cold.app.attachments.get("c1")).toMatchObject([{ mediaType, base64 }, file]);
+  expect(cold.app.chatReplies.peek().get("c1")).toEqual(quote);
+  expect(cold.app.chatRecovery.rows.peek()).toEqual([]);
+});
+
+for (const queued of [false, true]) {
+  test(`an explicit image stays with the refused ${queued ? "queue" : "direct"} draft`, async () => {
+    const { app, daemon, close } = await phone();
+    app.sidebar.upsert(summary("c1", { ownerChat: true, streaming: queued }));
+    daemon.on(queued ? "queue_message" : "send_message", (cmd, d) => d.reply(cmd, { type: "error", message: "refused" }));
+    const { mediaType, sizeBytes, base64 } = image;
+    app.attachments.set("c1", [file]);
+    expect(await app.submit("draft", { images: [{ mediaType, sizeBytes, base64 }] })).toBe(false);
+    expect(app.attachments.get("c1")).toMatchObject([{ mediaType, base64 }, file]);
+    const cold = await phone(await close());
+    expect(cold.app.attachments.get("c1")).toMatchObject([{ mediaType, base64 }, file]);
+  });
+}
