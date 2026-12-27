@@ -806,25 +806,32 @@ function onHistoryUpdated(state: TranscriptState, ev: HistoryUpdatedEvent): Tran
   const { instructions, msgs } = entriesToMsgs(ev.entries, evWindow.startIndex, evWindow.startBlockIndex);
   let window = evWindow;
   let body = msgs;
-  // A fetched prefix can end inside the very first entry of this update.
-  const keepPrefix = state.loaded && !ev.resetHistoryWindow && (
+  // A large new reply can advance the newest page past entire entries or
+  // blocks we never loaded. Keep the new cursor in that case: inheriting
+  // the old one would make the missing stretch unreachable by paging.
+  if (state.loaded && !ev.resetHistoryWindow && (
     state.window.startIndex < evWindow.startIndex ||
     (state.window.startIndex === evWindow.startIndex && state.window.startBlockIndex < evWindow.startBlockIndex)
-  );
-  if (keepPrefix) {
+  )) {
     const prefix = state.messages.filter((m) => m.kind !== "instructions" && m.idx !== undefined && m.idx < evWindow.startIndex);
-    if (evWindow.startBlockIndex > 0 && body[0]?.kind === "assistant") {
+    let contiguous = prefix.at(-1)?.idx === evWindow.startIndex - 1;
+    if (evWindow.startBlockIndex > 0) {
+      contiguous = false;
+      const first = body[0];
       const local = state.messages.find((m): m is AssistantMsg => m.kind === "assistant" && m.idx === evWindow.startIndex);
-      if (local) {
-        const head = local.blocks.slice(0, Math.max(0, evWindow.startBlockIndex - (local.blockStart ?? 0)));
-        const first = body[0] as AssistantMsg;
-        const joined: AssistantMsg = { ...first, blocks: [...head, ...first.blocks] };
+      const count = evWindow.startBlockIndex - (local?.blockStart ?? 0);
+      if (first?.kind === "assistant" && local && local.metadata?.startedAt === first.metadata?.startedAt
+        && count > 0 && count <= local.blocks.length) {
+        const joined: AssistantMsg = { ...first, blocks: [...local.blocks.slice(0, count), ...first.blocks] };
         if (local.blockStart) joined.blockStart = local.blockStart; else delete joined.blockStart;
         body = [joined, ...body.slice(1)];
+        contiguous = true;
       }
     }
-    body = [...prefix, ...body];
-    window = { ...state.window, total: evWindow.total };
+    if (contiguous) {
+      body = [...prefix, ...body];
+      window = { ...state.window, total: evWindow.total };
+    }
   }
   const instr = instructions ?? (state.messages.find((m) => m.kind === "instructions") ?? null);
   let messages: Msg[] = instr ? [instr, ...body] : body;

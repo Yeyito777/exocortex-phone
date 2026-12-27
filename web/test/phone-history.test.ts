@@ -262,6 +262,41 @@ test.each([false, true])("Load all & search pages through a split reply (live ta
   expect(store.current.messages[1]).toMatchObject({ blocks: ["start", "middle", update ? "updated" : "end"].map((text) => ({ type: "text", text })) });
 });
 
+for (const gap of ["entries", "new reply", "longer reply"] as const) {
+  test(`Load all & search can fill a gap in a history update (${gap})`, async () => {
+    const { app, daemon } = await setup();
+    const ai = (...texts: string[]): DisplayEntry => ({ type: "ai", blocks: texts.map(text => ({ type: "text", text })), metadata: null });
+    const prefix = gap === "longer reply" ? [fresh, ai("start")] : [fresh];
+    const entry = gap === "entries" ? 2 : 1;
+    const block = gap === "entries" ? 0 : 2;
+    const cursors: number[][] = [];
+    daemon.on("load_conversation", (cmd, d) => d.reply(cmd, page(prefix, { historyTotalEntries: prefix.length, hasOlderHistory: false })));
+    daemon.on("load_conversation_history", (cmd, d) => {
+      if (cmd.type !== "load_conversation_history") return;
+      cursors.push([cmd.beforeEntryIndex, cmd.beforeBlockIndex ?? 0]);
+      d.reply(cmd, {
+        type: "conversation_history_loaded", convId: "a", entries: [fresh, ai("start", "needle")],
+        historyStartIndex: 0, historyStartUserIndex: 0, historyEndIndex: entry, historyEndBlockIndex: block,
+        historyTotalEntries: entry + 1, hasOlderHistory: false,
+      });
+    });
+    app.start();
+    app.openConversation("a");
+    const store = app.transcripts.get("a");
+    await until(() => store.current.loaded);
+    app.handleEvent({
+      type: "history_updated", convId: "a", entries: gap === "entries" ? [{ type: "user", text: "next" }] : [ai("end")],
+      historyStartIndex: entry, historyStartBlockIndex: block, historyStartUserIndex: 1, historyTotalEntries: entry + 1,
+      hasOlderHistory: true, contextTokens: null, toolOutputsIncluded: false,
+    });
+    await loadAllHistory(app, store);
+    expect(cursors).toEqual([[entry, block]]);
+    expect(searchMessages(store.current.messages, "needle", { tools: new Map(), styles: [] })).toHaveLength(1);
+    expect(store.current.messages.map(m => m.idx)).toEqual(gap === "entries" ? [0, 1, 2] : [0, 1]);
+    expect(store.current.window.hasOlder).toBe(false);
+  });
+}
+
 test("Load all & search stops on an ignored page with no cursor progress", async () => {
   const { app, daemon } = await setup();
   daemon.on("load_conversation", (cmd, d) => d.reply(cmd, page([fresh], {
