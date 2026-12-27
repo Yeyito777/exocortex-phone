@@ -430,9 +430,16 @@ try {
     const first = app.sidebar.conversations.peek().get("c1")!;
     app.sidebar.replaceAll([first, { ...first, id: "other", title: "Other" }], []);
   });
+  // The end of a held touch goes to the old viewer, now detached.
+  const touch = await page.context().newCDPSession(page);
+  await touch.send("Input.dispatchTouchEvent", { type: "touchStart", touchPoints: [{ x: 185, y: 360 }] });
+  const touching = () => page.evaluate(() => ((window as any).__exoApp as App).ui.touching.peek());
+  assert.equal(await touching(), true);
   await notify("other");
   await page.waitForFunction(() => document.querySelector(".chat-title-text")?.textContent === "Other");
   await page.locator(".viewer-layer").waitFor({ state: "detached" });
+  await touch.send("Input.dispatchTouchEvent", { type: "touchEnd", touchPoints: [] });
+  assert.equal(await touching(), false, "releasing a detached photo must not block updates");
   await menu.tap();
   await page.locator(".action-list").waitFor();
   await notify("c1");

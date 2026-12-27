@@ -37,11 +37,21 @@ function installErrorForwarding(bridge: Bridge): void {
 }
 
 function installGestureTracking(app: App): void {
-  const set = (v: boolean) => { if (app.ui.touching.peek() !== v) app.ui.touching.value = v; };
-  const onTouch = (e: TouchEvent) => set(e.touches.length > 0);
-  window.addEventListener("touchstart", onTouch, { passive: true, capture: true });
-  window.addEventListener("touchend", onTouch, { passive: true, capture: true });
-  window.addEventListener("touchcancel", onTouch, { passive: true, capture: true });
+  // A notification or live render can remove the touched row, photo or
+  // menu. The finger still releases on the original target, outside window.
+  const release = (event: Event) => {
+    const e = event as TouchEvent;
+    if (!e.targetTouches.length) {
+      e.target?.removeEventListener("touchend", release, true);
+      e.target?.removeEventListener("touchcancel", release, true);
+    }
+    app.ui.touching.value = e.touches.length > 0;
+  };
+  window.addEventListener("touchstart", (e) => {
+    app.ui.touching.value = true;
+    e.target?.addEventListener("touchend", release, { passive: true, capture: true });
+    e.target?.addEventListener("touchcancel", release, { passive: true, capture: true });
+  }, { passive: true, capture: true });
 }
 
 function installKeyboardLayout(app: App): void {

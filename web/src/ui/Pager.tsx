@@ -130,20 +130,6 @@ export function Pager({ children }: { children: [ComponentChildren, ComponentChi
     if (t) touch.current = { x: t.clientX, y: t.clientY, decided: false, revision: app.ui.navigationRevision };
     dragging.current = true;
     programmatic.current = null; // the finger takes over
-
-    // Replacing the touched chat or row leaves touchend targeted at its
-    // detached node. Neither the pager nor window's gesture tracker sees it.
-    const target = e.target;
-    if (!(target instanceof Element)) return;
-    const release = (event: Event) => {
-      target.removeEventListener("touchend", release);
-      target.removeEventListener("touchcancel", release);
-      if (target.isConnected || (event as TouchEvent).touches.length) return;
-      app.ui.touching.value = false;
-      onTouchEnd();
-    };
-    target.addEventListener("touchend", release, { passive: true });
-    target.addEventListener("touchcancel", release, { passive: true });
   };
   const onTouchMove = (e: TouchEvent) => {
     const t = e.touches[0];
@@ -163,7 +149,9 @@ export function Pager({ children }: { children: [ComponentChildren, ComponentChi
       }
     }
   };
-  const onTouchEnd = () => {
+  // The global tracker also sees releases on unmounted chat rows.
+  useLayoutEffect(() => app.ui.touching.subscribe(touching => {
+    if (touching || !dragging.current) return;
     dragging.current = false;
     // A link from one Chat to another leaves page unchanged, so the
     // page effect alone cannot distinguish it from the old back swipe.
@@ -182,7 +170,7 @@ export function Pager({ children }: { children: [ComponentChildren, ComponentChi
       if (settleTimer.current) clearTimeout(settleTimer.current);
       settleTimer.current = setTimeout(settle, 110);
     }
-  };
+  }), [app]);
 
   return (
     <div
@@ -191,8 +179,6 @@ export function Pager({ children }: { children: [ComponentChildren, ComponentChi
       onScroll={onScroll}
       onTouchStart={onTouchStart}
       onTouchMove={onTouchMove}
-      onTouchEnd={onTouchEnd}
-      onTouchCancel={onTouchEnd}
     >
       {children.map((child, i) => {
         const section = (
