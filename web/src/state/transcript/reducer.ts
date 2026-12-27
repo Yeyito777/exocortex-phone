@@ -40,7 +40,7 @@ import {
   type TranscriptState,
   type UserMsg,
 } from "./model";
-import { applyDisplayBlocks, elidedRef, keepFetched } from "./elided";
+import { applyDisplayBlocks, elidedRef, keepFetched, sameAssistantWork } from "./elided";
 
 /** Local (client-originated) actions. */
 export type TranscriptAction =
@@ -727,7 +727,10 @@ function onLoaded(state: TranscriptState, ev: ConversationLoadedEvent): Transcri
   // pages the reader has loaded when the new window continues them exactly.
   if (state.loaded && window.startIndex > state.window.startIndex && window.startBlockIndex === 0 && body[0]) {
     const local = state.messages.find((m) => m.idx === window.startIndex);
-    if (local && local.key === body[0].key && !(local.kind === "assistant" && local.blockStart)) {
+    const first = body[0];
+    if (local && local.key === first.key && (local.kind === "assistant"
+      ? !local.blockStart && first.kind === "assistant" && sameAssistantWork(local, first)
+      : sameMsg(local, first))) {
       const prefix = state.messages.filter((m) => m.kind !== "instructions" && m.idx !== undefined && m.idx < window.startIndex);
       body = [...prefix, ...body];
       window = { ...state.window, total: window.total };

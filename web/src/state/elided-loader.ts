@@ -8,7 +8,7 @@
  */
 import { DaemonError, type DaemonClient } from "../daemon/client";
 import type { DisplayBlocksLoadedEvent, ElidedBlockRef } from "../daemon/types";
-import { MAX_RANGES_PER_REQUEST, elidedRefs, rangesFor, refKey, stillElided, type BlockRange } from "./transcript/elided";
+import { MAX_RANGES_PER_REQUEST, elidedRefs, rangesFor, refKey, sameAssistantWork, stillElided, type BlockRange } from "./transcript/elided";
 import type { Msg } from "./transcript/model";
 import type { TranscriptStore, Transcripts } from "./transcripts";
 
@@ -60,11 +60,14 @@ export class ElidedLoader {
     return this.fill(convId, (msgs, skip) => elidedRefs(msgs, skip));
   }
 
-  /** A message's work, e.g. before copying it; resolves with the message as it is then. */
+  /** Copy or share the selected response, even if a refresh reuses its render key. */
   async fillMessage(convId: string, msg: Msg): Promise<Msg> {
     if (msg.kind !== "assistant") return msg;
-    await this.fillRefs(convId, elidedRefs([msg]));
-    return this.transcripts.peek(convId)?.current.messages.find((m) => m.key === msg.key) ?? msg;
+    const refs = elidedRefs([msg]);
+    if (!refs.length) return msg;
+    await this.fillRefs(convId, refs);
+    const current = this.transcripts.peek(convId)?.current.messages.find(m => m.key === msg.key);
+    return current?.kind === "assistant" && sameAssistantWork(msg, current) ? current : msg;
   }
 
   /** Rows that show elided blocks ask for them; one request per frame's worth of rows. */

@@ -357,6 +357,17 @@ for (const source of ["open", "older", "pushed"] as const) {
   });
 }
 
+test("a reused user clock cannot keep the old prefix after an offline rewind", () => {
+  const user = (messageId: string): DisplayEntry => ({
+    type: "user", text: "again", metadata: { startedAt: 12, endedAt: 12, model: "m", tokens: 1, messageId },
+  });
+  const store = new TranscriptStore("a");
+  store.dispatch(page([original, user("old")]));
+  store.dispatch(page([user("new")], { historyStartIndex: 1, historyTotalEntries: 2, hasOlderHistory: true }));
+  expect(store.current.window.startIndex).toBe(1);
+  expect(store.current.messages).toMatchObject([{ metadata: { messageId: "new" } }]);
+});
+
 test("a reset discards a split prefix even when the entry number is unchanged", () => {
   const store = new TranscriptStore("a");
   store.dispatch(page([original], { historyStartIndex: 1, historyStartBlockIndex: 1, hasOlderHistory: true }));

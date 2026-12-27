@@ -106,6 +106,27 @@ export function applyDisplayBlocks(msgs: Msg[], ranges: readonly LoadedRange[]):
 }
 
 /**
+ * A render key may be just the absolute index (legacy history), or a
+ * reused clock after an offline rewind. Check the overlapping work before
+ * inheriting any of it. Folded calls retain their IDs, thinking does not.
+ */
+export function sameAssistantWork(old: AssistantMsg, next: AssistantMsg): boolean {
+  if (old === next) return true;
+  const a = old.blockStart ?? 0, b = next.blockStart ?? 0;
+  const end = Math.min(a + old.blocks.length, b + next.blocks.length);
+  let identified = old.metadata?.startedAt !== undefined && old.metadata.startedAt === next.metadata?.startedAt;
+  for (let i = Math.max(a, b); i < end; i++) {
+    const left = old.blocks[i - a]!, right = next.blocks[i - b]!;
+    if (left.type !== right.type) return false;
+    if (left.type === "tool_call" || left.type === "tool_result") {
+      if (left.toolCallId !== (right as typeof left).toolCallId) return false;
+      identified = true;
+    } else if (!elidedRef(left) && !elidedRef(right) && left.text !== (right as typeof left).text) return false;
+  }
+  return identified;
+}
+
+/**
  * A reload (reconnect, history_updated, reopen) brings folded pages again:
  * work already fetched for the same message stays in.
  */
@@ -114,6 +135,11 @@ export function keepFetched(prev: readonly Msg[], next: Msg[]): Msg[] {
   const before = new Map<string, AssistantMsg>();
   for (const m of prev) if (m.kind === "assistant" && m.idx !== undefined) before.set(m.key, m);
   if (!before.size) return next;
+  for (const m of next) {
+    if (m.kind !== "assistant") continue;
+    const old = before.get(m.key);
+    if (old && !sameAssistantWork(old, m)) before.delete(m.key);
+  }
   return patch(next, (m, ref) => {
     const old = before.get(m.key);
     if (!old || old.idx !== ref.entry) return undefined;

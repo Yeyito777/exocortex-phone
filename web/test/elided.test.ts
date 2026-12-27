@@ -110,6 +110,45 @@ describe("elided blocks: reducer", () => {
     expect((s.messages[1] as AssistantMsg).blocks).toEqual((FULL[3] as { blocks: Block[] }).blocks);
   });
 
+  for (const clock of ["missing", "reused"]) {
+    test(`a reconnect with a ${clock} clock cannot reuse work or prefix from a replaced turn`, () => {
+      const metadata = clock === "missing" ? null : md(12);
+      const turn = (id: string): DisplayEntry => ({
+        type: "ai", metadata, blocks: [think("plan " + id), call(id, "ls"), result(id), text("done")],
+      });
+      const previous = reduceTranscript(emptyTranscript(C), loadedEvent([user(10), turn("old")]));
+      const replacement = turn("new");
+      const current = reduceTranscript(previous, loadedEvent([elide(replacement, 1)], {
+        historyStartIndex: 1, historyStartUserIndex: 1, historyTotalEntries: 2, hasOlderHistory: true,
+      }));
+      expect(current.window.startIndex).toBe(1);
+      expect(current.messages).toHaveLength(1);
+      const ranges = rangesFor(elidedRefs(current.messages));
+      expect(ranges).toEqual([{ entry: 1, start: 0, end: 2 }]);
+      const filled = reduceTranscript(current, answer({ type: "load_display_blocks", convId: C, ranges }, [user(20), replacement]));
+      expect(filled.messages[0]).toMatchObject({ blocks: [{ type: "thinking", text: "plan new" }, call("new", "ls"), result("new"), text("done")] });
+    });
+  }
+
+  test("a reset at the same position does not graft old thinking onto new tool calls", () => {
+    const previous = reduceTranscript(emptyTranscript(C), loadedEvent(FULL));
+    const replacement: DisplayEntry = {
+      type: "ai", metadata: md(11), blocks: [think("new plan"), call("new", "ls"), result("new"), text("done")],
+    };
+    const current = reduceTranscript(previous, { ...loadedEvent([user(10), elide(replacement, 1)]), type: "history_updated", resetHistoryWindow: true });
+    expect(elidedRefs(current.messages).map(r => r.block)).toEqual([0, 1]);
+  });
+
+  test("a folded reload with identical calls keeps the loaded prefix and work even on a legacy turn", () => {
+    const legacy: DisplayEntry = { type: "ai", metadata: null, blocks: [think("plan"), call("a", "ls"), result("a"), text("done")] };
+    const previous = reduceTranscript(emptyTranscript(C), loadedEvent([user(10), legacy]));
+    const current = reduceTranscript(previous, loadedEvent([elide(legacy, 1)], {
+      historyStartIndex: 1, historyStartUserIndex: 1, historyTotalEntries: 2, hasOlderHistory: true,
+    }));
+    expect(current.messages).toEqual(previous.messages);
+    expect(current.window.startIndex).toBe(0);
+  });
+
   test("display_blocks_loaded fills the transcript; a reload keeps what was fetched", () => {
     let s = reduceTranscript(emptyTranscript(C), loadedEvent(FOLDED));
     s = reduceTranscript(s, { type: "display_blocks_loaded", convId: C, ranges: [{ entry: 3, start: 0, blocks: (FULL[3] as { blocks: Block[] }).blocks.slice(0, 4) }] });
@@ -258,6 +297,19 @@ describe("elided blocks: app", () => {
       if (!delayed) expect(elidedRefs(store.current.messages.slice(0, 2))).toHaveLength(3);
     });
   }
+
+  test("a pending Share cannot substitute another response with the same clock", async () => {
+    const { app, store, blockRequests, release } = await openFolded({ hold: true });
+    await until(() => blockRequests.length > 0);
+    const selected = store.current.messages[3]!;
+    const shared = app.elided.fillMessage(C, selected);
+    const replacement: DisplayEntry = {
+      type: "ai", metadata: md(21), blocks: [think("different"), call("fresh", "ls"), result("fresh"), text("other reply")],
+    };
+    app.handleEvent({ ...loadedEvent([...FULL.slice(0, 3), replacement]), type: "history_updated", resetHistoryWindow: true });
+    release();
+    expect(await shared).toBe(selected);
+  });
 
   test("a message's work comes in before it is copied", async () => {
     const { app, store, release } = await openFolded({ hold: true });
