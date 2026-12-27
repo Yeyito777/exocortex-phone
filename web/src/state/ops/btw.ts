@@ -150,6 +150,10 @@ export class BtwMutationReplay {
 
   values(): BtwMutation[] { return [...this.unresolved.values()]; }
 
+  forget(command: BtwMutation): boolean {
+    return this.unresolved.get(command.convId) === command && this.unresolved.delete(command.convId);
+  }
+
   pendingQuestion(convId: string) {
     const pending = this.unresolved.get(convId);
     return pending?.type === "btw_close" ? undefined : pending;
@@ -186,7 +190,7 @@ export class BtwMutationReplay {
 }
 
 export interface BtwDeps {
-  send(cmd: Command): boolean;
+  send(cmd: Command, canWrite?: () => boolean): boolean;
   uuid(): string;
   refused(convId: string, message: string): void;
   model(convId: string): { provider: string; model: string };
@@ -196,6 +200,7 @@ export interface BtwDeps {
 export class BtwStore {
   private readonly panels = new Map<string, Signal<BtwPanel | null>>();
   private readonly drafts = new Map<string, Signal<string>>();
+  private readonly unwritten = new WeakSet<BtwMutation>();
   readonly replay = new BtwMutationReplay();
   /** Bumps when any panel changes (cheap global subscription for chips). */
   readonly revision = signal(0);
@@ -239,10 +244,11 @@ export class BtwStore {
       draft.value = command.query + (draft.peek() ? "\n" + draft.peek() : "");
       // An error can also arrive on its own, without a fresh snapshot.
       const panel = this.peek(convId);
-      if (panel?.phase === "starting" && panel.sessionId === command.sessionId && panel.turns.at(-1)?.id === questionId(command)) {
-        const turns = panel.turns.slice(0, -1);
-        const prior = turns.at(-1);
-        this.set(convId, prior ? { ...panel, turns, phase: prior.phase } : null);
+      if (panel?.sessionId === command.sessionId) {
+        // A peer may already have appended its own question after ours.
+        const turns = panel.turns.filter(t => t.id !== questionId(command));
+        const last = turns.at(-1);
+        if (turns.length !== panel.turns.length) this.set(convId, last ? { ...panel, turns, phase: last.phase } : null);
       }
     }
     this.deps.refused(convId, message);
@@ -300,17 +306,55 @@ export class BtwStore {
     const pending = this.replay.pendingQuestion(convId);
     if (pending && (pending.sessionId !== panel.sessionId || questionId(pending) !== panel.turns.at(-1)?.id)) return false;
     this.set(convId, null);
-    this.mutate({ type: "btw_close", convId, sessionId: panel.sessionId, expectedTurnId: panel.turns.at(-1)?.id });
+    let expectedTurnId = panel.turns.at(-1)?.id;
+    if (pending && this.unwritten.has(pending)) {
+      // The confirmed discard beat this question to the bridge. Only a
+      // follow-up has a previous, already durable session to close.
+      this.replay.forget(pending);
+      if (pending.type === "btw_query") return true;
+      expectedTurnId = panel.turns.at(-2)?.id;
+    }
+    this.mutate({ type: "btw_close", convId, sessionId: panel.sessionId, expectedTurnId });
     return true;
+  }
+
+  private canAsk(request: Exclude<BtwMutation, { type: "btw_close" }>, previous?: string): boolean {
+    this.unwritten.delete(request);
+    if (this.replay.pendingQuestion(request.convId) !== request) return false;
+    // A snapshot may replace the optimistic question. Allow the original
+    // state or our own turn, but never follow up on a peer's replacement.
+    const panel = this.peek(request.convId);
+    if (request.type === "btw_query") {
+      if (!panel || panel.sessionId === request.sessionId) return true;
+    } else if (panel?.sessionId === request.sessionId) {
+      const last = panel.turns.at(-1)?.id;
+      if (last === request.turnId || (!btwBusy(panel) && last === previous)) return true;
+    }
+    this.replay.forget(request);
+    this.restore(request, "This aside changed before the question was sent.");
+    return false;
   }
 
   private mutate(cmd: BtwMutation): boolean {
     // With no channel a question was definitely never handed off. Keep
     // the text where it was typed instead of sending on a later reconnect.
     const request = { ...cmd, reqId: `btw-${this.deps.uuid()}` };
-    if (!this.deps.send(request) && cmd.type !== "btw_close") return false;
+    if (request.type === "btw_close") {
+      this.deps.send(request);
+    } else {
+      const previous = this.peek(cmd.convId)?.turns.at(-1)?.id;
+      if (!this.deps.send(request, () => this.canAsk(request, previous))) return false;
+      this.unwritten.add(request);
+    }
     this.replay.record(request);
     return true;
+  }
+
+  /** Only ambiguous writes should be replayed after a disconnect. */
+  dropUnwritten(): void {
+    for (const cmd of this.replay.values()) {
+      if (this.unwritten.has(cmd) && this.replay.forget(cmd)) this.restore(cmd, BTW_OFFLINE);
+    }
   }
 
   /** After every reconnect handshake: re-send what the daemon has not confirmed. */

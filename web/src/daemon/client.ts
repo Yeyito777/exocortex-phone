@@ -256,10 +256,10 @@ export class DaemonClient {
 
   // ── commands ──────────────────────────────────────────────────────
 
-  /** Fire-and-forget. Returns false when there is no channel (nothing was sent). */
-  send(cmd: Command): boolean {
+  /** Fire-and-forget. A missing channel or a failed check at handoff skips the write. */
+  send(cmd: Command, canWrite?: () => boolean): boolean {
     if (!this.channelId || this.statusS.value === "connecting") return false;
-    this.write(cmd);
+    this.write(cmd, undefined, canWrite);
     return true;
   }
 
@@ -448,12 +448,12 @@ export class DaemonClient {
     if (retry && !this.stopped) this.scheduleRetry();
   }
 
-  private write(cmd: Command, pending?: Pending): void {
+  private write(cmd: Command, pending?: Pending, canWrite?: () => boolean): void {
     const channelId = this.channelId;
     if (!channelId) return;
     const data = JSON.stringify(cmd) + "\n";
     this.writeChain = this.writeChain.then(() => {
-      if (this.channelId !== channelId) return;
+      if (this.channelId !== channelId || (canWrite && !canWrite())) return;
       // An earlier write may have held the channel past this request's
       // timeout. After suspension even its timer may not have run yet.
       if (pending) {

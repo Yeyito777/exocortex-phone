@@ -65,7 +65,7 @@ export class Ops {
     this.notify = new CompletionNotifier(app);
     this.diagnostics = new DiagnosticsStore(app.bridge, app.persist, app.client.ssh);
     this.btw = new BtwStore({
-      send: (cmd) => app.client.send(cmd),
+      send: (cmd, canWrite) => app.client.send(cmd, canWrite),
       uuid: () => uuid().toLowerCase(),
       refused: (convId, message) => {
         if (app.ui.openConvId.peek() === convId) app.ui.toast(message, "warning");

@@ -35,6 +35,16 @@ async function setup() {
   return { app, bridge, daemon, loads };
 }
 
+async function holdWrite(app: App, bridge: FakeBridge) {
+  let release!: () => void;
+  bridge.handlers["channel.write"] = ({ data }) => {
+    if (data.includes("list_tasks")) return new Promise<void>(resolve => { release = resolve; });
+  };
+  app.client.send({ type: "list_tasks" });
+  await until(() => !!release);
+  return release;
+}
+
 test("opening before the channel connects requests only the last selection, once", async () => {
   const { app, daemon, loads } = await setup();
   app.openConversation("b");
@@ -52,12 +62,7 @@ test("a blocked write cannot make superseded opens subscribe to chats the reader
   const { app, bridge, loads } = await setup();
   app.start();
   await until(() => app.client.status.peek() === "ready");
-  let release!: () => void;
-  bridge.handlers["channel.write"] = ({ data }) => {
-    if (data.includes("list_tasks")) return new Promise<void>(resolve => { release = resolve; });
-  };
-  app.client.send({ type: "list_tasks" });
-  await until(() => !!release);
+  const release = await holdWrite(app, bridge);
   app.openConversation("a");
   app.openConversation("b");
   app.openConversation("a");
@@ -243,6 +248,70 @@ test("end aside is bound to the reviewed turn and late refusals cannot settle a 
   expect(btw.draft("a").peek()).toBe("");
   expect(app.ui.toasts.peek().filter(t => t.text === refused.refusal)).toHaveLength(1);
 });
+
+for (const kind of ["start", "followup"] as const) {
+  for (const change of ["disconnect", "peer", "end"] as const) {
+    test(`an aside ${kind} behind an upload cannot leak through after ${change}`, async () => {
+      const { app, bridge, daemon } = await setup();
+      app.start();
+      await until(() => app.client.status.peek() === "ready");
+      const release = await holdWrite(app, bridge);
+      const btw = app.ops.btw;
+      const start = (sessionId: string) => {
+        app.handleEvent({ type: "btw_started", convId: "a", sessionId, query: "first", provider: "anthropic", model: "m", startedAt: 1 });
+        app.handleEvent({ type: "btw_finished", convId: "a", sessionId, endedAt: 2 });
+      };
+      if (kind === "followup") start("original");
+      expect(btw.ask("a", "my question")).toBeNull();
+      btw.draft("a").value = "newer";
+      if (change === "disconnect") {
+        bridge.dropSSH();
+        await until(() => app.client.status.peek() !== "ready");
+        bridge.setSSH({ state: "connected" });
+        await until(() => daemon.opens === 2 && app.client.status.peek() === "ready");
+      } else if (change === "peer") {
+        start("peer");
+      } else expect(btw.close("a")).toBe(true);
+      release();
+      await app.client.probe();
+      expect(daemon.types().filter(t => t === "btw_query" || t === "btw_followup")).toEqual([]);
+      expect(btw.draft("a").peek()).toBe(change === "end" ? "newer" : "my question\nnewer");
+      const close = daemon.received.find(c => c.type === "btw_close");
+      if (change === "end" && kind === "followup") {
+        expect(close).toMatchObject({ sessionId: "original", expectedTurnId: "original" });
+      } else {
+        expect(close).toBeUndefined();
+        expect(btw.replay.size).toBe(0);
+      }
+      const remaining = change === "peer" ? "peer" : change === "disconnect" && kind === "followup" ? "original" : undefined;
+      expect(btw.peek("a")?.sessionId).toBe(remaining);
+    });
+  }
+}
+
+for (const changed of [true, false]) {
+  test(`a follow-up waiting behind an upload rechecks the last reviewed question (changed: ${changed})`, async () => {
+    const { app, bridge, daemon } = await setup();
+    app.start();
+    await until(() => app.client.status.peek() === "ready");
+    const release = await holdWrite(app, bridge);
+    const btw = app.ops.btw;
+    const base = { convId: "a", sessionId: "s" };
+    const snapshot = { type: "btw_snapshot", convId: "a", btw: { sessionId: "s", query: "first", provider: "anthropic", model: "m", startedAt: 1, endedAt: 2, phase: "complete", status: "Complete", text: "done" } } as const;
+    app.handleEvent(snapshot);
+    expect(btw.ask("a", "my question")).toBeNull();
+    if (changed) {
+      app.handleEvent({ type: "btw_followup_started", ...base, query: "peer", turnId: "second", startedAt: 3 });
+      app.handleEvent({ type: "btw_finished", ...base, turnId: "second", endedAt: 4 });
+    } else app.handleEvent(snapshot);
+    release();
+    await app.client.probe();
+    const sent = daemon.received.filter(c => c.type === "btw_followup");
+    expect(sent).toHaveLength(changed ? 0 : 1);
+    expect(btw.draft("a").peek()).toBe(changed ? "my question" : "");
+    expect(btw.peek("a")?.turns.map(t => t.query)).toEqual(changed ? ["first", "peer"] : ["first"]);
+  });
+}
 
 test("only the matching live preview paints, never entering history or storage", async () => {
   const { app, daemon, loads } = await setup();

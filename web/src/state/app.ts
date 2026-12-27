@@ -387,6 +387,7 @@ export class App {
         if (ms > 16) dlog(`[app] slow event batch ${ms.toFixed(1)} ms`, events.map((e) => e.type).join(","));
       }),
       this.client.onConnected((ctx) => this.onConnected(ctx)),
+      this.client.status.subscribe(status => { if (status === "offline") this.ops.btw.dropUnwritten(); }),
       this.bridge.on("keyboard", (e) => { const { type: _t, ...k } = e; this.ui.keyboard.value = k; }),
       this.bridge.on("audio.level", (e) => this.voice.onLevel(e)),
       this.bridge.on("audio.interrupted", (e) => void this.voice.onInterrupted(e)),
