@@ -112,11 +112,46 @@ try {
       if (scenario === "tail") assert.ok(Math.abs(stats.bottom) <= 1);
       const layoutCpuMs = session ? Math.round(await layoutMs() - before) : undefined;
       console.log(dir, scenario, JSON.stringify({ ...stats, layoutCpuMs }));
+      if (scenario === "middle") {
+        assert.ok(stats.chars < text.length * 2, "editing one line must not recopy the whole draft on each frame");
+      }
       await editor.selectText();
     }
     const expected = await editor.inputValue();
     await page.reload();
     await page.waitForFunction(expected => document.querySelector<HTMLTextAreaElement>(".composer-grow textarea")?.value === expected, expected);
+    // Independently measure the full text at a caret deep inside a
+    // capped draft. Exercise wrapping, moving lines and width changes.
+    const checkCaret = async (at: number) => {
+      const result = await editor.evaluate(async (el: HTMLTextAreaElement, at) => {
+        el.focus();
+        el.setSelectionRange(at, at);
+        el.dispatchEvent(new Event("selectionchange", { bubbles: true }));
+        await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)));
+        const mirror = document.querySelector<HTMLElement>(".composer-mirror")!;
+        const full = mirror.cloneNode(false) as HTMLElement;
+        const marker = document.createElement("span");
+        marker.textContent = "\u200b";
+        full.append(el.value.slice(0, at), marker, el.value.slice(at) + " ");
+        mirror.after(full);
+        const rect = marker.getBoundingClientRect();
+        const top = rect.top - full.getBoundingClientRect().top - el.scrollTop;
+        full.remove();
+        return { top, bottom: top + rect.height, height: el.clientHeight };
+      }, at);
+      assert.ok(result.top >= -1 && result.bottom <= result.height + 1, `hidden caret at ${at}: ${JSON.stringify(result)}`);
+    };
+    const prefix = "An example with a long wrapped sentence, a café and a tab.\t\n".repeat(180);
+    const para = "長い文 several words 📝 and another longword".repeat(12);
+    await editor.fill(prefix + para + "\ntrailing\n".repeat(180));
+    await checkCaret(prefix.length + 3);
+    await checkCaret(prefix.length + para.length - 3);
+    await page.setViewportSize({ width: 844, height: 390 });
+    await checkCaret(prefix.length + 20);
+    await checkCaret(prefix.length + para.length);
+    await page.setViewportSize({ width: 390, height: 844 });
+    await checkCaret(prefix.length - 1);
+    await checkCaret(prefix.length);
     // Crossing the cap must grow/shrink normally. Highlighted text is visible
     // through the editor, so it always needs the full mirror.
     const heights: number[] = [];

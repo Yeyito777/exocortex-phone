@@ -69,6 +69,7 @@ export function Editor(props: Props) {
   const mirror = useRef<HTMLDivElement>(null);
   const grow = useRef<HTMLDivElement>(null);
   const restoredPrefix = useRef("");
+  const linePosition = useRef<{ prefix: string; width: number; height: string; top: number } | null>(null);
   const live = useRef(props);
   live.current = props;
   const st = useRef({ composing: false, touching: false, lastTouchEnd: -Infinity, lastUserScroll: -Infinity, selfScroll: false, revealQueued: false, emitQueued: false, slash: false, capped: false, painted: null as string | null });
@@ -125,6 +126,7 @@ export function Editor(props: Props) {
     // The short sizing placeholder couldn't scroll. Match the editor as soon
     // as the mirror becomes visible, even during manual-scroll grace.
     if (st.current.capped && spans.length && ta.current) m.scrollTop = ta.current.scrollTop;
+    if (!full) linePosition.current = null;
     st.current.capped = full;
     // Autocorrect/capitalisation off for commands (PAR-181).
     const slash = text.trimStart().startsWith("/");
@@ -150,9 +152,29 @@ export function Editor(props: Props) {
     const kept = [...m.childNodes];
     const marker = document.createElement("span");
     marker.textContent = "\u200b";
-    m.replaceChildren(text.slice(0, caret), marker, `${text.slice(caret)} `);
+    let base: number;
+    if (st.current.capped) {
+      // Hard breaks isolate wrapping. When editing one line of a long
+      // draft, measure only that line after locating it once. Keep enough
+      // blank lines in the hidden mirror for the six-row sizing cap.
+      const start = caret ? text.lastIndexOf("\n", caret - 1) + 1 : 0;
+      const end = text.indexOf("\n", caret);
+      const prefix = text.slice(0, start);
+      const width = m.getBoundingClientRect().width;
+      const height = getComputedStyle(m).lineHeight;
+      const prev = linePosition.current;
+      const reuse = prev && prev.width === width && prev.height === height && prev.prefix === prefix;
+      const line = document.createElement("span");
+      line.append(text.slice(start, caret), marker, end < 0 ? `${text.slice(caret)} ` : text.slice(caret, end));
+      m.replaceChildren(reuse ? "" : prefix, line, FULL_HEIGHT);
+      const top = line.getBoundingClientRect().top;
+      base = reuse ? top - prev.top : m.getBoundingClientRect().top - m.scrollTop;
+      if (!reuse) linePosition.current = { prefix, width, height, top: top - base };
+    } else {
+      m.replaceChildren(text.slice(0, caret), marker, `${text.slice(caret)} `);
+      base = m.getBoundingClientRect().top - m.scrollTop;
+    }
     const rect = marker.getBoundingClientRect();
-    const base = m.getBoundingClientRect().top - m.scrollTop;
     m.replaceChildren(...kept);
     return rect.height ? { top: rect.top - base, bottom: rect.bottom - base } : null;
   };
