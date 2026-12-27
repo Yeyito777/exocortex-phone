@@ -186,6 +186,52 @@ test("a completed tool round that moved into history while offline leaves the li
   expect(store.current.messages.filter((m) => m.kind === "assistant")).toHaveLength(1);
 });
 
+for (const change of ["different body", "error", "name", "input", "later round", "compact"] as const) {
+  test(`a repeated call id in a live snapshot keeps only compatible local output (${change})`, async () => {
+    const { daemon, store, page, reconnect } = await runningTurn();
+    const old = "sent to an earlier destination";
+    daemon.push({ type: "tool_call", convId: "c", ...call }, { type: "tool_result", convId: "c", ...result, output: old });
+    await until(() => store.current.pending?.blocks.length === 2);
+    const toolName = change === "name" ? "bash" : call.toolName;
+    const output = change === "different body" ? "replaced" : "";
+    const blocks: Block[] = [
+      { type: "tool_call", ...call, toolName, input: change === "input" ? { text: "different" } : {} },
+      { type: "tool_result", ...result, toolName, output, isError: change === "error" },
+    ];
+    if (change === "later round") {
+      // The loaded page has the original full output, then a heartbeat
+      // advances the committed offset before the next history refresh.
+      page.pendingAI!.blocks = [{ type: "tool_call", ...call }, { type: "tool_result", ...result, output: old }];
+      await reconnect();
+      daemon.push({ type: "streaming_started", convId: "c", snapshotKind: "heartbeat", provider: "anthropic", model: "m",
+        startedAt: 1, streamTurnId: "turn", blockOffset: 2, blocks });
+      await until(() => store.current.pending?.blockOffset === 2);
+    } else {
+      page.pendingAI!.blocks = blocks;
+      await reconnect();
+    }
+    const expected = change === "compact" ? old : output;
+    expect(store.current.pending?.blocks[1]).toMatchObject({ toolName, output: expected, isError: change === "error" });
+  });
+}
+
+for (const change of ["input", "offset", "compatible"] as const) {
+  test(`a longer heartbeat cannot replace a newer live call from another occurrence (${change})`, async () => {
+    const { daemon, store } = await runningTurn();
+    const extra = { type: "text" as const, text: "more" };
+    const blocks: Block[] = [
+      { type: "tool_call", ...call, input: change === "input" ? { text: "different" } : {} },
+      { type: "tool_result", ...result, output: "" }, extra,
+    ];
+    daemon.push({ type: "tool_call", convId: "c", ...call }, { type: "tool_result", convId: "c", ...result },
+      { type: "streaming_started", convId: "c", snapshotKind: "heartbeat", provider: "anthropic", model: "m",
+        startedAt: 1, streamTurnId: "turn", blockOffset: change === "offset" ? 2 : 0, blocks },
+      { type: "context_update", convId: "c", contextTokens: 9 });
+    await until(() => store.current.contextTokens === 9);
+    expect(store.current.pending?.blocks).toEqual(change === "compatible" ? [...round, extra] : round);
+  });
+}
+
 for (const prefix of ["", "first "]) {
   test(`a retry while offline can restart a turn with prefix ${JSON.stringify(prefix)}`, async () => {
     const { daemon, store, page, reconnect } = await runningTurn();

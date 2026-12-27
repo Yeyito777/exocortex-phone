@@ -12,6 +12,8 @@ import type {
   MessageMetadata,
   ModelId,
   ProviderId,
+  ToolCallBlock,
+  ToolResultBlock,
   UserMessageAutomation,
   UserMessageContextCheckpoint,
 } from "../../daemon/types";
@@ -286,6 +288,17 @@ export function hasVisibleBlocks(blocks: readonly Block[]): boolean {
   return blocks.some(isVisibleBlock);
 }
 
+function sameCall(a: ToolCallBlock, b: ToolCallBlock): boolean {
+  return a.toolCallId === b.toolCallId && a.toolName === b.toolName
+    && (!!a.elided || !!b.elided || sameWireValue(a.input, b.input));
+}
+
+function sameResult(a: ToolResultBlock, b: ToolResultBlock): boolean {
+  return a.toolCallId === b.toolCallId && a.isError === b.isError
+    && (!a.toolName || !b.toolName || a.toolName === b.toolName)
+    && (a.outputRef === undefined || b.outputRef === undefined || a.outputRef === b.outputRef);
+}
+
 /**
  * Whether `snapshot` is a strict extension of `local`: every local block maps
  * in order onto a snapshot block (text by prefix, tools by id) and the snapshot
@@ -303,10 +316,10 @@ export function isStrictExtension(local: readonly Block[], snapshot: readonly Bl
       if (!st.startsWith(l.text)) return false;
       if (st.length > l.text.length) longer = true;
     } else if (l.type === "tool_call") {
-      if (l.toolCallId !== (s as typeof l).toolCallId) return false;
+      if (!sameCall(l, s as typeof l)) return false;
     } else if (l.type === "tool_result") {
       const so = (s as typeof l).output;
-      if (l.toolCallId !== (s as typeof l).toolCallId || l.isError !== (s as typeof l).isError) return false;
+      if (!sameResult(l, s as typeof l)) return false;
       if (!(so.startsWith(l.output) || l.output.startsWith(so))) return false;
       if (so.length > l.output.length) longer = true;
     }
@@ -316,9 +329,16 @@ export function isStrictExtension(local: readonly Block[], snapshot: readonly Bl
 
 /** Snapshot blocks, keeping longer local tool outputs (compact snapshots carry output ""). */
 export function mergeSnapshot(local: readonly Block[], snapshot: Block[]): Block[] {
+  if (!local.length) return snapshot;
+  // A retry can replace a call at the same offset, reusing the provider id.
+  const replaced = new Set<string>();
   return snapshot.map((s, i) => {
     const l = local[i];
-    if (s.type === "tool_result" && l?.type === "tool_result" && l.toolCallId === s.toolCallId && l.output.length > s.output.length) {
+    if (s.type === "tool_call") {
+      if (l?.type !== "tool_call" || !sameCall(l, s)) replaced.add(s.toolCallId);
+      else replaced.delete(s.toolCallId);
+    } else if (s.type === "tool_result" && l?.type === "tool_result" && !replaced.has(s.toolCallId)
+      && sameResult(l, s) && l.output.length > s.output.length && l.output.startsWith(s.output)) {
       return { ...s, output: l.output };
     }
     return s;

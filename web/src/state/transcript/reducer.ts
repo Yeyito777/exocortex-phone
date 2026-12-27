@@ -124,11 +124,14 @@ export function reduceTranscript(state: TranscriptState, input: TranscriptInput)
       if (input.generationThroughput && (input.snapshotKind === "start" || input.generationThroughput)) {
         p = { ...p, metadata: { ...p.metadata, generationThroughput: input.generationThroughput } };
       }
+      const localOffset = p.blockOffset + p.committed.length;
       if (input.snapshotKind === "start") p = { ...p, blockOffset: input.blockOffset ?? 0, committed: [] };
       if (input.blocks) {
-        const adopt = p.hydrated || p.blocks.length === 0 || isStrictExtension(p.blocks, input.blocks);
+        const sameOffset = input.blockOffset === undefined || input.blockOffset === localOffset;
+        const adopt = p.hydrated || p.blocks.length === 0 || (sameOffset && isStrictExtension(p.blocks, input.blocks));
         if (adopt) {
-          p = { ...p, blocks: mergeSnapshot(p.blocks, input.blocks), hydrated: true };
+          const blocks = sameOffset ? mergeSnapshot(p.blocks, input.blocks) : input.blocks;
+          p = { ...p, blocks, hydrated: true };
           if (!p.committed.length && input.blockOffset !== undefined) p = { ...p, blockOffset: input.blockOffset };
         }
       }
