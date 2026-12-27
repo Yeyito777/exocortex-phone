@@ -308,6 +308,14 @@ describe("his replies (Exocortex aea60a80, docs/owner-chat.md \"His replies\")",
     expect(takesReply(wake("u:w", "[chrono] wake"))).toBe(false);
     expect(takesReply(ai("a:1", false))).toBe(false);
   });
+  test("a quote never ends halfway through an emoji at the excerpt limit", async () => {
+    const { chatQuoteOf } = await import("../src/state/chat-reply");
+    const prefix = "a".repeat(199);
+    expect(chatQuoteOf(his("u:1", prefix + "📎 file", 1000, "k3f9a"))?.excerpt).toBe(prefix);
+    expect(chatQuoteOf(sentMsg("s:1", prefix + "📎 file", "s7k2q"))?.excerpt).toBe(prefix);
+    const fits = "a".repeat(198) + "📎";
+    expect(chatQuoteOf(sentMsg("s:2", fits + " file", "s7k2q"))?.excerpt).toBe(fits);
+  });
   test("a photo-only message and an attachment-only send can be quoted before reload", async () => {
     const { chatQuoteOf } = await import("../src/state/chat-reply");
     const image = { mediaType: "image/png" as const, base64: "", imageId: "img", sizeBytes: 42 };

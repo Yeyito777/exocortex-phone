@@ -21,6 +21,7 @@
 import { effect, signal } from "@preact/signals";
 import type { NotificationAuthorization } from "../../bridge/types";
 import { AGENT_MESSAGE_KIND, SENT_MESSAGE_KIND, type ConversationLoadedEvent, type ConversationSummary, type ConversationUpdatedEvent, type DisplayEntry, type Event } from "../../daemon/types";
+import { clipText } from "../../util/text";
 import type { App } from "../app";
 import type { AssistantMsg } from "../transcript/model";
 
@@ -105,9 +106,12 @@ export function lastReplyText(entries: readonly DisplayEntry[]): string | null {
 /** First non-empty line of the last assistant text, trimmed to the banner size. */
 export function snippetFromText(text: string | null | undefined): string | null {
   if (!text) return null;
-  const line = text.split("\n").map((l) => l.replace(/^[#>*\-\s`]+/, "").trim()).find(Boolean);
-  if (!line) return null;
-  return line.length > SNIPPET_MAX ? `${line.slice(0, SNIPPET_MAX - 1)}…` : line;
+  // Skip blank and markup-only lines without splitting a whole reply.
+  const start = text.search(/[^#>*\-\s`]/);
+  if (start < 0) return null;
+  const end = text.indexOf("\n", start);
+  const line = text.slice(start, end < 0 ? undefined : end).trimEnd();
+  return line.length > SNIPPET_MAX ? `${clipText(line, SNIPPET_MAX - 1)}…` : line;
 }
 
 /**

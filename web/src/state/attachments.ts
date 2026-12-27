@@ -19,6 +19,7 @@ import type { Bridge, MediaFile } from "../bridge/types";
 import type { ImageAttachment } from "../daemon/types";
 import type { ImageMediaType } from "../daemon/protocol/messages";
 import { uuid } from "../util/id";
+import { clipText } from "../util/text";
 import { inlineDocuments, trailingDocuments } from "../util/file-envelopes";
 import type { DraftLoadState } from "./drafts";
 import { keySegment, type Persist } from "./persist";
@@ -180,13 +181,6 @@ function decodeText(base64: string): string | null {
   try { return new TextDecoder("latin1").decode(bytes); } catch { return null; }
 }
 
-/** Cut at a code-point boundary. */
-function clip(text: string, max: number): string {
-  if (text.length <= max) return text;
-  const code = text.charCodeAt(max - 1);
-  return text.slice(0, code >= 0xd800 && code <= 0xdbff ? max - 1 : max);
-}
-
 /** Validate and convert one picked/pasted file. Throws AttachError with a user-facing message. */
 export function fromMediaFile(file: MediaFile, name = file.name): ComposerAttachment {
   if (file.sizeBytes > MAX_SOURCE_BYTES) throw new AttachError(ATTACH_ERRORS.tooLarge);
@@ -212,7 +206,7 @@ export function fromMediaFile(file: MediaFile, name = file.name): ComposerAttach
   }
   if (isPDF && !text.trim()) throw new AttachError(ATTACH_ERRORS.pdfNoText);
   if (text.length > MAX_DOCUMENT_TEXT) {
-    text = clip(text, MAX_DOCUMENT_TEXT);
+    text = clipText(text, MAX_DOCUMENT_TEXT);
     truncated = true;
   }
   return { id: uuid(), kind: "file", name, text, sizeBytes: file.sizeBytes, truncated, ...(file.pageCount ? { pageCount: file.pageCount } : {}) };

@@ -37,6 +37,18 @@ function calls(bridge: FakeBridge, method: string) {
   return bridge.calls.filter((c) => c.method === method).map((c) => c.params as Record<string, unknown>);
 }
 
+test("a clipped banner sends only whole characters to the native shell", async () => {
+  const { bridge, daemon } = await setup();
+  const prefix = "a".repeat(158);
+  daemon.on("load_conversation", (cmd, d) => d.reply(cmd, loaded("b", [{
+    type: "system", text: "\n### \n> **" + prefix + "📎 more\nsecond line",
+    metadata: { startedAt: 3, endedAt: 3, model: "m", tokens: 0, kind: "sent_message", sent: { route: "phone" } },
+  }])));
+  daemon.push({ type: "conversation_updated", summary: summary("b"), ownerMessage: true });
+  await until(() => calls(bridge, "notifications.post").length === 1);
+  expect(calls(bridge, "notifications.post")[0]?.body).toBe(prefix + "…");
+});
+
 test("background grace lasts through the last snippet and native notification delivery", async () => {
   const { bridge, daemon } = await setup();
   const work = () => calls(bridge, "shell.setBackgroundWork").map((p) => p.active);
