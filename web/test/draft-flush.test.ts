@@ -197,6 +197,23 @@ test("a browser paste in another draft blocks reload until its FileReader finish
   expect(applied()).toBe(true);
 });
 
+test("unqueue dispatches the only copy of text and photos without waiting for a debounce timer", async () => {
+  const { bridge, daemon } = await boot();
+  const image = { mediaType: "image/png" as const, sizeBytes: 3, base64: "AQID" };
+  const q = { id: "q1", convId: "c1", source: "daemon" as const, timing: "next-turn" as const, createdAt: 1, text: "pull", images: [image] };
+  app.handleEvent({ type: "queue_updated", messages: [q] });
+  daemon.on("unqueue_message", (cmd, d) => d.reply(cmd, { type: "ack" }));
+  expect(await app.queueOps.pullBack(q)).toBe(true);
+  const restored = new App(bridge);
+  try {
+    await restored.loadDraftStorage();
+    expect(restored.drafts.get("c1")).toBe("pull");
+    expect(restored.attachments.get("c1")).toMatchObject([image]);
+  } finally {
+    restored.dispose();
+  }
+});
+
 test("unqueue confirmed after backgrounding saves the pulled caption together with its image", async () => {
   const { bridge, daemon } = await boot();
   const image = { mediaType: "image/png" as const, sizeBytes: 3, base64: "AQID" };

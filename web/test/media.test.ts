@@ -725,6 +725,28 @@ describe("queue", () => {
     });
   }
 
+  for (const prefix of ["drafts/", "attachments/"]) {
+    test(`Edit in composer keeps the queued message while ${prefix} is unreadable`, async () => {
+      const { app, daemon, bridge } = await ready({ seed(b) {
+        b.storage.set("drafts/c1", JSON.stringify({ text: "newer", updatedAt: 1 }));
+        b.handlers["storage.list"] = p => { if (p.prefix === prefix) throw Error("locked"); };
+      } });
+      daemon.on("unqueue_message", (cmd, d) => d.reply(cmd, { type: "ack" }));
+      const pull = entry("pull", { images: [IMG] });
+      const discard = entry("discard");
+      app.handleEvent({ type: "queue_updated", messages: [pull, discard] });
+      expect(await app.queueOps.pullBack(pull)).toBe(false);
+      expect(daemon.types()).not.toContain("unqueue_message");
+      expect(app.queueOps.entry("pull")).toBeDefined();
+      expect(await app.queueOps.remove(discard)).toBe(true);
+      delete bridge.handlers["storage.list"];
+      await app.loadDraftStorage();
+      expect(await app.queueOps.pullBack(pull)).toBe(true);
+      expect(app.drafts.get("c1")).toBe("text pull\nnewer");
+      expect(app.attachments.get("c1")).toHaveLength(1);
+    });
+  }
+
   test("a queue action can't pull back text whose reply target changed", async () => {
     const { app, daemon } = await ready();
     const older = entry("q", { replyTo: "old" });

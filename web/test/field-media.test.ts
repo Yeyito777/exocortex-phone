@@ -819,10 +819,16 @@ for (const action of ["save", "cancel", "fail"] as const) {
     expect(await app.queueOps.pullBack(q)).toBe(true);
     if (action === "cancel") await voice.cancel("c1");
     delete bridge.handlers["storage.set"];
-    if (action === "fail") bridge.handlers["storage.set"] = ({ key }) => { if (key === "drafts/c1") throw new Error("full"); };
+    if (action === "fail") {
+      // The pullback also tries an immediate combined caption/photo flush.
+      bridge.handlers["storage.set"] = bridge.handlers["storage.setMany"] = ({ key, entries }) => {
+        if (key === "drafts/c1" || entries?.["drafts/c1"]) throw new Error("full");
+      };
+    }
     release!();
     await saving;
     delete bridge.handlers["storage.set"];
+    delete bridge.handlers["storage.setMany"];
     const prefix = action === "cancel" ? "queued\nprefix" : "queued";
     if (action !== "save") {
       expect(voice.savedFor("c1")).toBeDefined();

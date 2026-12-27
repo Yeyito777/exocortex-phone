@@ -17,6 +17,7 @@ import { newConversationId, uuid } from "../util/id";
 import type { App, SendOrigin } from "./app";
 import { fromImageAttachments, splitEnvelopes } from "./attachments";
 import { quoteFor } from "./chat-reply";
+import { storageId } from "./drafts";
 import { hasReceipt } from "./receipts";
 
 export const QUEUE_TIMEOUT_MS = 20_000;
@@ -142,7 +143,14 @@ export class QueueOps {
       const receipt = await this.app.client.request({ type: "unqueue_message", queueId, requirePresent: true, ...guard }, {
         beforeWrite: () => {
           this.requireCurrent(original);
-          if (pullBackText !== undefined) this.app.drafts.requireRestoreRoom(original.convId, pullBackText);
+          if (pullBackText !== undefined) {
+            // An edit while protected storage is unreadable would be kept
+            // only in memory, with no queued copy left after a relaunch.
+            if (!this.app.drafts.isLoaded || this.app.attachments.loadState.peek() !== "ok") {
+              throw new Error("Saved drafts must be available before editing in the composer.");
+            }
+            this.app.drafts.requireRestoreRoom(original.convId, pullBackText);
+          }
           sent = true;
         },
         timeoutMs: QUEUE_TIMEOUT_MS,
@@ -222,6 +230,9 @@ export class QueueOps {
       if (!await this.remove(q, text)) return false;
       this.app.restoreDraft(q.convId, text, [...files, ...fromImageAttachments(q.images ?? [])]);
       if (reply) this.app.restoreReply(q.convId, reply);
+      // This may now be the only copy. Dispatch both writes together,
+      // ordered behind earlier saves and retained for retry on failure.
+      void this.app.persist.flushDrafts([`drafts/${storageId(q.convId)}`, this.app.attachments.storageKey(q.convId)]);
       return true;
     } finally {
       this.pulls--;
