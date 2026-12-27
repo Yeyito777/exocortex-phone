@@ -25,6 +25,7 @@ import type { TranscriptionResultEvent } from "../daemon/types";
 import { base64ToBytes, bytesToBase64, concatWav, wavDataBytes } from "../util/wav";
 import type { App } from "./app";
 import { storageId } from "./drafts";
+import { uuid } from "../util/id";
 import { keySegment } from "./persist";
 
 export type VoicePhase = "idle" | "permission" | "recording" | "paused" | "transcribing";
@@ -52,7 +53,7 @@ export const VOICE_TEXT = {
 
 interface LiveSession {
   draftId: string;
-  recoveredFor?: string;
+  storage: Pick<SavedVoice, "draftId" | "recoveredFor">;
   phase: "permission" | "recording" | "paused";
   /** Finished native segments, in order. */
   segments: Recording[];
@@ -66,7 +67,7 @@ interface LiveSession {
 export interface SavedVoice {
   v: 1;
   draftId: string;
-  /** A failed provisional chat keeps its storage key but reopens on this draft. */
+  /** Present when the owning draft differs from the recording's storage key. */
   recoveredFor?: string;
   segments: Recording[];
   /** A native recording that was in progress when this was written (crash safety). */
@@ -148,7 +149,7 @@ export class VoiceStore {
     for (const value of Object.values(values)) {
       const sv = value as Partial<SavedVoice>;
       if (sv?.v !== 1 || typeof sv.draftId !== "string" || !Array.isArray(sv.segments)) continue;
-      if (out.has(sv.draftId) || this.live.peek()?.draftId === sv.draftId) continue;
+      if (out.has(sv.draftId) || this.live.peek()?.storage.draftId === sv.draftId) continue;
       let segments = sv.segments;
       if (sv.current) segments = [...segments, { recordingId: sv.current, mimeType: "audio/wav", durationMs: 0, sizeBytes: 0, createdAt: sv.updatedAt ?? Date.now() }];
       if (present) segments = segments.filter((s) => present!.has(s.recordingId)).map((s) => present!.get(s.recordingId)!);
@@ -175,8 +176,15 @@ export class VoiceStore {
     const cur = this.savedFor(draftId);
     if (cur) return cur.segments.some((s) => s.recordingId === recording.recordingId);
     if (this.live.peek()?.draftId === draftId) return false;
-    this.writeSaved(draftId, { v: 1, draftId, segments: [recording], updatedAt: recording.createdAt });
+    const storage = this.reserve(draftId);
+    this.writeSaved(storage.draftId, { v: 1, ...storage, segments: [recording], updatedAt: recording.createdAt });
     return true;
+  }
+
+  /** A chat can surface after losing its creation reply. Its original key
+   * still belongs to the follow-up recovered onto the new-chat draft. */
+  private reserve(draftId: string): LiveSession["storage"] {
+    return this.saved.peek().has(draftId) ? { draftId: `clip-${uuid()}`, recoveredFor: draftId } : { draftId };
   }
 
   private key(draftId: string): string {
@@ -197,9 +205,9 @@ export class VoiceStore {
     const live = this.live.peek();
     if (!live) return;
     if (!live.segments.length && !live.current) return;
-    const sv: SavedVoice = { v: 1, draftId: live.draftId, recoveredFor: live.recoveredFor, segments: live.segments, ...(live.current ? { current: live.current } : {}), updatedAt: Date.now() };
+    const sv: SavedVoice = { v: 1, ...live.storage, segments: live.segments, ...(live.current ? { current: live.current } : {}), updatedAt: Date.now() };
     // Kept out of `saved` while live (the strip shows instead of the retry banner).
-    void this.app.persist.setJSON(this.key(live.draftId), sv);
+    void this.app.persist.setJSON(this.key(sv.draftId), sv);
   }
 
   // ── recording ─────────────────────────────────────────────────────
@@ -232,7 +240,7 @@ export class VoiceStore {
     err.value = null;
     this.dismissKeyboard();
     const attempt = ++this.attemptSeq;
-    this.live.value = { draftId, phase: "permission", segments: [], current: null, currentStartedAt: 0, attempt };
+    this.live.value = { draftId, storage: this.reserve(draftId), phase: "permission", segments: [], current: null, currentStartedAt: 0, attempt };
     let granted = false;
     try {
       const res = await this.app.bridge.call("audio.permission", { request: true });
@@ -354,7 +362,7 @@ export class VoiceStore {
     const segments = last && live.current === last.recordingId ? [...live.segments, last] : live.segments;
     batch(() => {
       this.live.value = null;
-      this.writeSaved(live.draftId, segments.length ? { v: 1, draftId: live.draftId, recoveredFor: live.recoveredFor, segments, updatedAt: Date.now() } : null);
+      this.writeSaved(live.storage.draftId, segments.length ? { v: 1, ...live.storage, segments, updatedAt: Date.now() } : null);
     });
   }
 
@@ -448,7 +456,7 @@ export class VoiceStore {
       // replies the user may already have recorded again in the same chat.
       batch(() => {
         this.live.value = null;
-        this.writeSaved(draftId, null);
+        this.writeSaved(live.storage.draftId, null);
         this.errorFor(draftId).value = null;
         this.elapsedMs.value = 0;
         this.samples.value = new Array(WAVEFORM_SAMPLES).fill(0);
@@ -477,7 +485,7 @@ export class VoiceStore {
     if (live?.draftId === from) {
       // Persist before waiting for native stop. Keep the session's identity
       // so pause/finish/suspend still join a single in-flight stop.
-      live.recoveredFor = to;
+      live.storage.recoveredFor = to;
       this.persistLive();
       void this.suspend();
       return;
@@ -485,8 +493,8 @@ export class VoiceStore {
     // Cancel before moving draft text: an insertion still awaiting storage
     // must be undone, and no late transcript can land on the vanished chat.
     if (this.jobs.peek().has(from)) void this.cancel(from);
-    const clip = this.saved.peek().get(from);
-    if (clip) this.writeSaved(from, { ...clip, recoveredFor: to });
+    const clip = this.savedFor(from);
+    if (clip) this.writeSaved(clip.draftId, { ...clip, recoveredFor: to });
   }
 
   /** Discard the draft's saved recording (explicit user action). */

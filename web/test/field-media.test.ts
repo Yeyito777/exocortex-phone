@@ -648,3 +648,54 @@ test("a pending removal cannot erase the next saved recording in the same draft"
   expect(bridge.storage.has("voice/c1")).toBe(true);
   expect(JSON.parse(bridge.storage.get("voice/c1")!).segments).toMatchObject([{ recordingId: id }]);
 });
+
+for (const second of ["saved", "cancelled", "imported"] as const) {
+  test(`a chat found after losing its creation reply can have a separate ${second} recording`, async () => {
+    const { app, voice, bridge, daemon } = await ready();
+    app.openConversation(null);
+    const draft = app.currentDraftId();
+    const send = app.submit("open");
+    await until(() => daemon.types().includes("new_conversation"));
+    const id = app.currentDraftId();
+    await voice.start(id);
+    const first = bridge.recordingId!;
+    await voice.suspend();
+    bridge.dropSSH();
+    expect(await send).toBe(false);
+    expect(voice.savedFor(draft)?.segments[0]?.recordingId).toBe(first);
+    // Creation actually succeeded. Its sidebar row arrives on the next connection.
+    daemon.on("ping", (c, d) => {
+      d.reply(c, { type: "pong" });
+      d.push({ type: "conversations_list", conversations: [summary(id)], folders: [] });
+    });
+    bridge.setSSH({ state: "connected" });
+    await until(() => app.client.status.peek() === "ready" && app.sidebar.conversations.peek().has(id));
+    app.openConversation(id);
+    let other: string;
+    if (second === "imported") {
+      await bridge.call("audio.start");
+      const imported = bridge.stopFakeRecording();
+      other = imported.recordingId;
+      expect(voice.adopt(id, imported)).toBe(true);
+    } else {
+      await voice.start(id);
+      other = bridge.recordingId!;
+      expect(other).toBeTruthy();
+      if (second === "cancelled") await voice.cancel(id);
+      else await voice.suspend();
+    }
+    await app.persist.flush();
+    expect(voice.savedFor(draft)?.segments[0]?.recordingId).toBe(first);
+    const restored = new App(bridge);
+    try {
+      await restored.voice.load();
+      expect(restored.voice.savedFor(draft)?.segments[0]?.recordingId).toBe(first);
+      restored.voice.discard(draft);
+      expect(restored.voice.savedFor(id)?.segments[0]?.recordingId).toBe(second === "cancelled" ? undefined : other);
+      restored.voice.discard(id);
+      expect(bridge.recordings.size).toBe(0);
+    } finally {
+      restored.dispose();
+    }
+  });
+}
