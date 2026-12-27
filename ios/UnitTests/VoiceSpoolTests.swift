@@ -82,6 +82,46 @@ final class VoiceSpoolTests: XCTestCase {
         XCTAssertEqual(try FileManager.default.contentsOfDirectory(atPath: dir.path), [])
     }
 
+    func testWavReadErrorDoesNotMeanTheRecordingIsEmpty() throws {
+        let unreadable = spool.audioURL("clip")
+        try FileManager.default.createDirectory(at: unreadable, withIntermediateDirectories: true)
+        let sentinel = unreadable.appendingPathComponent("keep")
+        try Data("keep".utf8).write(to: sentinel)
+        XCTAssertEqual(spool.entries(activeId: nil), [])
+        XCTAssertEqual(try Data(contentsOf: sentinel), Data("keep".utf8))
+    }
+
+    func testTemporarySidecarFailureCannotRetryAStoppedRecording() throws {
+        try writeWav("clip", wav(pcmBytes: 32_000))
+        let stopped = VoiceSpoolEntry(id: "clip", createdAt: 1, durationMs: 1000, state: .noSpeech)
+        let sidecar = dir.appendingPathComponent("clip.delivery.json")
+        let saved = try JSONEncoder().encode(stopped)
+        try FileManager.default.createDirectory(at: sidecar, withIntermediateDirectories: true)
+        XCTAssertEqual(spool.entries(activeId: nil), [])
+        XCTAssertEqual(try Data(contentsOf: spool.audioURL("clip")), wav(pcmBytes: 32_000))
+        try FileManager.default.removeItem(at: sidecar)
+        try saved.write(to: sidecar)
+        XCTAssertEqual(spool.entries(activeId: nil), [stopped])
+    }
+
+    func testMalformedOrMismatchedSidecarNeedsAnExplicitRetryAndKeepsTheOriginalFiles() throws {
+        let other = VoiceSpoolEntry(id: "other", createdAt: 1, durationMs: 1000, state: .uploaded)
+        let sidecar = dir.appendingPathComponent("clip.delivery.json")
+        let audio = wav(pcmBytes: 32_000, declared: 0, riffPlaceholder: true)
+        try writeWav("clip", audio)
+        for data in [Data("partial".utf8), try JSONEncoder().encode(other)] {
+            try data.write(to: sidecar)
+            let entry = try XCTUnwrap(spool.entries(activeId: nil).first)
+            XCTAssertEqual(entry.id, "clip")
+            XCTAssertEqual(entry.state, .failed)
+            XCTAssertEqual(entry.localFailure, .metadata)
+            XCTAssertTrue(entry.state.isStopped)
+            XCTAssertEqual(try Data(contentsOf: spool.audioURL("clip")), audio)
+            XCTAssertEqual(try Data(contentsOf: sidecar), data)
+            XCTAssertFalse(FileManager.default.fileExists(atPath: spool.audioURL("other").path))
+        }
+    }
+
     func testQueuedUploadStopsAfterDiscardEvenWithTheBytesAlreadyInMemory() throws {
         try writeWav("clip", wav(pcmBytes: 32_000))
         spool.add(id: "clip", createdAt: 1, durationMs: 1000)

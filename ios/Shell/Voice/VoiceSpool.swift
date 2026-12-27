@@ -34,6 +34,11 @@ enum VoiceServerAnswer: Equatable, Sendable {
     }
 }
 
+/// A local problem shown in Settings. Nothing in this state can auto-send.
+enum VoiceLocalFailure: String, Codable, Sendable {
+    case metadata
+}
+
 struct VoiceSpoolEntry: Codable, Equatable, Sendable {
     var id: String
     var createdAt: Int
@@ -44,6 +49,7 @@ struct VoiceSpoolEntry: Codable, Equatable, Sendable {
     var retry: Bool?
     /// The owner has been told about this recording's current trouble.
     var notified: Bool?
+    var localFailure: VoiceLocalFailure?
 }
 
 /// The recordings the Action Button made, on disk until a transcript went out.
@@ -55,17 +61,27 @@ struct VoiceSpool: Sendable {
     private func deliveryURL(_ id: String) -> URL { dir.appendingPathComponent("\(id).delivery.json") }
     func audioURL(_ id: String) -> URL { dir.appendingPathComponent("\(id).wav") }
 
-    private func saved(_ id: String) -> VoiceSpoolEntry? {
-        guard let data = try? Data(contentsOf: deliveryURL(id)) else { return nil }
-        return try? JSONDecoder().decode(VoiceSpoolEntry.self, from: data)
+    private func saved(_ id: String) throws -> VoiceSpoolEntry? {
+        let data = try Data(contentsOf: deliveryURL(id))
+        guard let entry = try? JSONDecoder().decode(VoiceSpoolEntry.self, from: data),
+              entry.id == id else { return nil }
+        return entry
+    }
+
+    private func stopped(_ id: String, _ reason: VoiceLocalFailure) -> VoiceSpoolEntry {
+        let attributes = try? FileManager.default.attributesOfItem(atPath: audioURL(id).path)
+        let date = attributes?[.modificationDate] as? Date ?? Date()
+        let size = attributes?[.size] as? Int ?? 0
+        return VoiceSpoolEntry(id: id, createdAt: Int(date.timeIntervalSince1970 * 1000),
+                               durationMs: size * 1000 / 32_000, state: .failed, localFailure: reason)
     }
 
     /// An upload or poll may predate a discard or retry. A concurrent Saved
     /// notification is bookkeeping for this same attempt. Preserve its flag.
     /// Check without recovering files or writing new metadata.
     func current(_ entry: VoiceSpoolEntry) -> VoiceSpoolEntry? {
-        guard FileManager.default.fileExists(atPath: audioURL(entry.id).path),
-              let latest = saved(entry.id) else { return nil }
+        guard FileManager.default.isReadableFile(atPath: audioURL(entry.id).path),
+              let latest = try? saved(entry.id) else { return nil }
         var expected = entry
         expected.notified = latest.notified
         return latest == expected ? latest : nil
@@ -79,9 +95,15 @@ struct VoiceSpool: Sendable {
         save(VoiceSpoolEntry(id: id, createdAt: createdAt, durationMs: durationMs, state: .pending))
     }
 
-    func save(_ entry: VoiceSpoolEntry) {
-        guard let data = try? JSONEncoder().encode(entry) else { return }
-        try? data.write(to: deliveryURL(entry.id), options: [.atomic, .completeFileProtectionUntilFirstUserAuthentication])
+    @discardableResult
+    func save(_ entry: VoiceSpoolEntry) -> Bool {
+        do {
+            let data = try JSONEncoder().encode(entry)
+            try data.write(to: deliveryURL(entry.id), options: [.atomic, .completeFileProtectionUntilFirstUserAuthentication])
+            return true
+        } catch {
+            return false
+        }
     }
 
     func remove(_ id: String) {
@@ -93,13 +115,19 @@ struct VoiceSpool: Sendable {
     /// Oldest first, leaving out the recording in progress. A cut-off recording
     /// is repaired and joins the list; one with no audio in it at all is removed.
     func entries(activeId: String?) -> [VoiceSpoolEntry] {
-        let names = (try? FileManager.default.contentsOfDirectory(atPath: dir.path)) ?? []
+        let names = Set((try? FileManager.default.contentsOfDirectory(atPath: dir.path)) ?? [])
         var result: [VoiceSpoolEntry] = []
         for name in names where name.hasSuffix(".wav") {
             let id = String(name.dropLast(4))
-            guard id != activeId else { continue }
-            if let entry = saved(id) {
-                result.append(entry)
+            guard id != activeId, FileManager.default.isReadableFile(atPath: audioURL(id).path) else { continue }
+            if names.contains(deliveryURL(id).lastPathComponent) {
+                // Only a missing sidecar implies a crash. Never convert a stopped
+                // or already uploaded recording into an automatic retry on read error.
+                do {
+                    result.append(try saved(id) ?? stopped(id, .metadata))
+                } catch {
+                    continue
+                }
             } else if let entry = recover(id) {
                 save(entry)
                 result.append(entry)
@@ -113,8 +141,13 @@ struct VoiceSpool: Sendable {
     private func recover(_ id: String) -> VoiceSpoolEntry? {
         let url = audioURL(id)
         guard let handle = try? FileHandle(forReadingFrom: url) else { return nil }
-        let start = (try? handle.read(upToCount: 12)) ?? nil
-        try? handle.close()
+        let start: Data?
+        do {
+            defer { try? handle.close() }
+            start = try handle.read(upToCount: 12)
+        } catch {
+            return nil
+        }
         guard let start, start.count >= 12 else {
             remove(id)
             return nil

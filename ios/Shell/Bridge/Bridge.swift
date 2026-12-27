@@ -190,7 +190,9 @@ final class Bridge {
         // MARK: Action Button voice messages
         on("actionVoice.list") { _ in shell.voice.listJSON() }
         on("actionVoice.retry") { params in
-            shell.voice.retry(try params.string("recordingId"))
+            guard shell.voice.retry(try params.string("recordingId")) else {
+                throw BridgeError.failed("Could not retry recording.")
+            }
             return .null
         }
         on("actionVoice.discard") { params in

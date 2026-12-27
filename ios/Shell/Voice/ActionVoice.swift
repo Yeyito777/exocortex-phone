@@ -378,20 +378,24 @@ final class ActionVoice {
                 "state": .string(entry.state.rawValue),
             ]
             if let error = entry.error { row["error"] = .string(error) }
+            if let failure = entry.localFailure { row["localFailure"] = .string(failure.rawValue) }
             return .object(row)
         }
         return ["recordings": .array(rows)]
     }
 
-    func retry(_ id: String) {
-        guard var entry = spool.entries(activeId: recorder.currentId).first(where: { $0.id == id }) else { return }
+    @discardableResult
+    func retry(_ id: String) -> Bool {
+        guard var entry = spool.entries(activeId: recorder.currentId).first(where: { $0.id == id }) else { return false }
         entry.retry = entry.state.isStopped ? true : entry.retry
         entry.state = .pending
         entry.error = nil
         entry.notified = nil
-        spool.save(entry)
+        entry.localFailure = nil
+        guard spool.save(entry) else { return false }
         events.emit("actionVoice.changed")
         drain()
+        return true
     }
 
     /// The owner's explicit choice. Whale's copy goes too, when it can be reached.
