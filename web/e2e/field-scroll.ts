@@ -114,15 +114,27 @@ try {
     };
     store.state.value = { ...store.current, pending: { ...pending, blocks: [{ type: "text", text }] } };
   }, text);
+  const select = (selector: string, length: number) => page.locator(selector).first().evaluate((el, n) => {
+    const node = el.firstChild!;
+    getSelection()!.setBaseAndExtent(node, 0, node, n);
+  }, length);
+  const selection = () => page.evaluate(() => {
+    const sel = getSelection()!;
+    const value = sel.toString();
+    sel.removeAllRanges();
+    return value;
+  });
   const code = "```\n" + ("long row " + "x".repeat(170) + "\n").repeat(42);
   const pre = page.locator(".code-block pre");
   await stream(code);
   await pre.waitFor();
+  await select(".code-block pre code", 8);
   await pre.evaluate((el) => { el.scrollLeft = 240; });
   assert.equal(await pre.evaluate((el) => el.scrollLeft), 240);
   await stream(code + "next line");
   await page.waitForFunction(() => document.querySelector(".code-block pre")?.textContent?.includes("next line"));
   const left = await pre.evaluate((el) => el.scrollLeft);
+  const inCode = await selection();
   await page.locator('[data-code-action="wrap"]').tap();
   await stream(code + "next line\nwrapped line");
   await page.waitForFunction(() => document.querySelector(".code-block pre")?.textContent?.includes("wrapped line"));
@@ -140,12 +152,14 @@ try {
   await stream(table);
   const grid = page.locator(".table-scroll");
   await grid.waitFor();
+  await select(".table-scroll tbody tr:nth-child(55) td:nth-child(3)", 1);
   await grid.evaluate((el) => el.scrollTo(140, 1700));
   const position = () => grid.evaluate((el) => [el.scrollLeft, el.scrollTop]);
   assert.deepEqual(await position(), [140, 1700]);
   await stream(table + "| new row | b | c | d | e |\n");
   await page.waitForFunction(() => document.querySelector(".table-scroll")?.textContent?.includes("new row"));
   const result = { left, wrap, table: await position() };
+  const inTable = await selection();
   console.log("Streaming markdown", result);
   assert.deepEqual(result, { left: 240, wrap: "true", table: [140, 1700] });
 
@@ -164,6 +178,12 @@ try {
   assert.equal(await page.locator('[data-code-action="wrap"]').getAttribute("aria-pressed"), "true");
   await stream("A new turn");
   await page.getByText("A new turn").waitFor();
+  await select(".row-assistant.live .mdb p", 5);
+  await stream("A new turn with more words");
+  await page.getByText("A new turn with more words").waitFor();
+  const inText = await selection();
+  assert.deepEqual({ inCode, inTable, inText }, { inCode: "long row", inTable: "c", inText: "A new" },
+    "Streaming replaced text still selected for copying");
 
   // Switch away mid-stream to a history of long tables followed by shorter messages.
   // Each 180-row table takes only 360px in its own scroller, far below its estimate.

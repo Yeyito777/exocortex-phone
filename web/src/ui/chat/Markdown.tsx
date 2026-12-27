@@ -47,17 +47,48 @@ export function fullSource(el: HTMLElement): string | undefined {
   return root ? mounted.get(root)?.[Number(el.dataset.src)] : undefined;
 }
 
-/** Keep the browser's actual scroller (and the Wrap toggle) alive while the
- * markdown renderer replaces a growing fence or table, even at completion. */
-const ScrollBlock = memo(function ScrollBlock({ html, sources }: Pick<RenderedBlock, "html" | "sources">) {
+/** Keep unchanged text nodes under native selection handles (PAR-141).
+ * In a growing table this also keeps the table and its existing rows in
+ * the scrolling layer, instead of briefly emptying the scroller. */
+function updateContent(parent: Element, incoming: ParentNode) {
+  let current = parent.firstChild;
+  for (const next of [...incoming.childNodes]) {
+    if (!current) { parent.append(next); continue; }
+    const old = current;
+    current = old.nextSibling;
+    if (old.isEqualNode(next)) continue;
+    if (old instanceof Text && next.nodeType === Node.TEXT_NODE) {
+      const before = old.data, after = next.textContent!;
+      let keep = 0;
+      while (keep < before.length && before[keep] === after[keep]) keep++;
+      old.replaceData(keep, before.length - keep, after.slice(keep));
+    } else if (old instanceof Element && old.cloneNode(false).isEqualNode(next.cloneNode(false))) {
+      updateContent(old, next as Element);
+    } else old.replaceWith(next);
+  }
+  while (current) {
+    const old = current;
+    current = old.nextSibling;
+    old.remove();
+  }
+}
+
+/** Keep the browser's actual scroller and Wrap toggle through completion. */
+const MarkdownBlock = memo(function MarkdownBlock({ html, sources }: Pick<RenderedBlock, "html" | "sources">) {
   const ref = useRef<HTMLDivElement>(null);
   useLayoutEffect(() => bindSources(ref.current!, sources), [sources]);
   useLayoutEffect(() => {
     const root = ref.current!;
     const block = root.firstElementChild as HTMLElement | null;
     if (!block) { root.innerHTML = html; return; }
+    const scrollable = html.startsWith('<div class="code-block"') || html.startsWith('<div class="md-table"');
+    if (!scrollable) {
+      const sel = getSelection();
+      if (!sel || sel.isCollapsed || !sel.containsNode(root, true)) { root.innerHTML = html; return; }
+    }
     const template = document.createElement("template");
     template.innerHTML = html;
+    if (!scrollable) { updateContent(root, template.content); return; }
     const next = template.content.firstElementChild as HTMLElement;
     const scroller = block.querySelector(":scope > pre, :scope > .table-scroll");
     const incoming = next.querySelector(":scope > pre, :scope > .table-scroll");
@@ -65,8 +96,8 @@ const ScrollBlock = memo(function ScrollBlock({ html, sources }: Pick<RenderedBl
       root.replaceChildren(next);
       return;
     }
-    scroller.className = incoming.className;
-    scroller.replaceChildren(...incoming.childNodes);
+    if (scroller.className !== incoming.className) scroller.className = incoming.className;
+    updateContent(scroller, incoming);
     block.querySelector(".code-note, .table-note")?.remove();
     const note = next.querySelector(".code-note, .table-note");
     if (note) scroller.after(note);
@@ -98,9 +129,7 @@ export const Markdown = memo(function Markdown({ text, live = false }: { text: s
   prev.current = blocks;
   return (
     <div class="md">
-      {blocks.map((b, i) => b.html.startsWith('<div class="code-block"') || b.html.startsWith('<div class="md-table"')
-        ? <ScrollBlock key={i} html={b.html} sources={b.sources} />
-        : <div class="mdb" key={i} ref={el => { if (el) bindSources(el, b.sources); }} dangerouslySetInnerHTML={{ __html: b.html }} />)}
+      {blocks.map((b, i) => <MarkdownBlock key={i} html={b.html} sources={b.sources} />)}
     </div>
   );
 });
