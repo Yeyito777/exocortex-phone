@@ -3,6 +3,7 @@
 iPhone client for Exocortex: a small native Swift shell hosting a hot-updatable
 web UI, talking to the Exocortex daemon on whale over pinned SSH.
 
+- Running your own: [docs/SETUP.md](docs/SETUP.md)
 - Architecture: [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md)
 - Native↔web bridge: [docs/BRIDGE.md](docs/BRIDGE.md)
 - Hot updates: [docs/UPDATES.md](docs/UPDATES.md)

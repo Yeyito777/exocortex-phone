@@ -1,0 +1,14 @@
+[Unit]
+Description=Loopback-only bridge from SSH forwarding to Exocortex Unix socket
+After=default.target
+
+[Service]
+Type=simple
+ExecStart=/usr/bin/socat TCP-LISTEN:46281,bind=127.0.0.1,reuseaddr,fork UNIX-CONNECT:%h/Workspace/exocortex/config/runtime/exocortexd.sock
+Restart=always
+RestartSec=2
+NoNewPrivileges=yes
+PrivateTmp=yes
+
+[Install]
+WantedBy=default.target

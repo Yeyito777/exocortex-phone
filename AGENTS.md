@@ -26,6 +26,8 @@ Read `docs/ARCHITECTURE.md` first, then `docs/BRIDGE.md` (native↔web contract)
   updateInstead`, so the push updates its files; it is refused if whale has
   uncommitted changes to the same files) and `git pull whale main`. Agents on
   whale commit locally on whale; never push from whale.
+- The repo is **public** on GitHub since Dec 28, 2026 (remote `github` on whale):
+  `git push github main`. No personal data, names or keys in code, tests or docs.
 - After pushing `server/` changes: `ssh whale systemctl --user restart
   exocortex-phone-updates`.
 
