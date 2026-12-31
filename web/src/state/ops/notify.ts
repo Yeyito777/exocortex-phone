@@ -159,6 +159,7 @@ export function notificationChat(data: unknown, threadId?: string): string | und
 interface Delivery {
   at: number;
   pending: boolean;
+  fallback?: { summary: ConversationSummary; kind: PingKind; at: number };
 }
 
 export class CompletionNotifier {
@@ -368,12 +369,29 @@ export class CompletionNotifier {
     if (!kind || !this.eligible(next)) return;
     const now = Date.now();
     const last = this.recent.get(next.id);
-    if (last && now - last.at <= THROTTLE_MS) return;
+    if (last && now - last.at <= THROTTLE_MS) {
+      // A pending preview or native post may still yield no banner. Keep
+      // one later event in reserve, preferring a message to a possible error.
+      if (last.pending && (!last.fallback || kind !== "error")) last.fallback = { summary: next, kind, at: now };
+      return;
+    }
     const delivery = { at: now, pending: true };
     this.recent.set(next.id, delivery);
     if (this.recent.size > 100) for (const [k, t] of this.recent) if (now - t.at > 60_000) this.recent.delete(k);
     this.inFlight.value++;
     void this.post(next, delivery, kind).finally(() => { this.inFlight.value--; });
+  }
+
+  private undelivered(id: string, delivery: Delivery): Promise<void> | void {
+    if (this.recent.get(id) !== delivery) return;
+    const next = delivery.fallback;
+    if (!next || !this.eligible(next.summary)) {
+      this.recent.delete(id);
+      return;
+    }
+    const replacement = { at: next.at, pending: true };
+    this.recent.set(id, replacement);
+    return this.post(next.summary, replacement, next.kind);
   }
 
   private async post(summary: ConversationSummary, delivery: Delivery, kind: PingKind): Promise<void> {
@@ -383,11 +401,12 @@ export class CompletionNotifier {
     // the chat. Prefer the displayed row for an optimistic mute.
     const sb = this.app.sidebar;
     const current = sb.conversations.peek().get(summary.id) ?? sb.authConversations.peek().get(summary.id);
-    // A failed turn without a readable error has no banner to throttle.
-    if ((kind === "error" && !found) || (!current && sb.loaded.peek()) || !this.eligible(current ?? summary)) {
+    if ((!current && sb.loaded.peek()) || !this.eligible(current ?? summary)) {
       this.recent.delete(summary.id);
       return;
     }
+    // A failed turn without a readable error has no banner to throttle.
+    if (kind === "error" && !found) return this.undelivered(summary.id, delivery);
     const id = `done-${summary.id}-${delivery.at}`;
     const body = found ?? (kind === "sent" ? "New message" : "Response finished");
     try {
@@ -400,13 +419,14 @@ export class CompletionNotifier {
         data: { convId: summary.id, ownerChat: summary.ownerChat === true },
       });
       delivery.pending = false;
+      delete delivery.fallback;
       // Thread cleanup may have run while iOS was still adding this request.
       // Remove by id so a newer notification for the chat is left alone.
       if (this.recent.get(summary.id) !== delivery) this.app.bridge.send("notifications.remove", { ids: [id] });
       this.posted.value += 1;
     } catch {
       // A rejected native post shouldn't throttle the next message.
-      if (this.recent.get(summary.id) === delivery) this.recent.delete(summary.id);
+      return this.undelivered(summary.id, delivery);
     }
   }
 

@@ -684,3 +684,50 @@ test("a local Chat banner lets him reply offline even outside the slim sidebar",
   app.sidebar.upsert(summary(id, { ownerChat: false }));
   expect(app.viewOf(id)).toBe("messages");
 });
+
+test("an unreadable error cannot swallow a sent message in the same bridge batch", async () => {
+  const { app, daemon, bridge } = await setup();
+  const chat = summary("a", { ownerChat: true });
+  daemon.on("load_conversation", (cmd, d) => d.reply(cmd, loaded("a", [
+    { type: "system", text: "The build is ready", metadata: { kind: "sent_message" } },
+  ])));
+  // The sent message has already superseded the error in the history page.
+  daemon.push(
+    { type: "conversation_updated", summary: chat, ownerTurnFinished: true, ownerTurnFailed: true },
+    { type: "conversation_updated", summary: chat, ownerMessage: true },
+  );
+  await until(() => daemon.types().includes("load_conversation"));
+  await app.client.probe();
+  await app.client.probe();
+  expect(calls(bridge, "notifications.post")).toMatchObject([{ body: "The build is ready" }]);
+});
+
+for (const outcome of ["accepted", "rejected", "opened"] as const) {
+  test(`a second message while iOS is deciding the first banner (${outcome})`, async () => {
+    const { app, daemon, bridge } = await setup();
+    const chat = summary("a", { ownerChat: true });
+    let finish!: () => void;
+    bridge.handlers["notifications.post"] = () => new Promise<void>((resolve, reject) => {
+      finish = () => outcome === "accepted" ? resolve() : reject("unavailable");
+    });
+    let text = "First";
+    daemon.on("load_conversation", (cmd, d) => d.reply(cmd, loaded("a", [
+      { type: "system", text, metadata: { kind: "sent_message" } },
+    ])));
+    daemon.push({ type: "conversation_updated", summary: chat, ownerMessage: true });
+    await until(() => !!finish);
+    text = "Second";
+    daemon.push({ type: "conversation_updated", summary: chat, ownerMessage: true });
+    await app.client.probe();
+    if (outcome === "opened") {
+      app.openConversation("a");
+      app.setPage("sidebar");
+    }
+    delete bridge.handlers["notifications.post"];
+    finish();
+    await app.client.probe();
+    await app.client.probe();
+    const bodies = calls(bridge, "notifications.post").map(p => p.body);
+    expect(bodies).toEqual(outcome === "rejected" ? ["First", "Second"] : ["First"]);
+  });
+}
