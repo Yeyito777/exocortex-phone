@@ -19,6 +19,7 @@
  * threadId + data carry the convId.
  */
 import { effect, signal } from "@preact/signals";
+import { RequestTimeoutError } from "../../daemon/client";
 import type { NotificationAuthorization } from "../../bridge/types";
 import { AGENT_MESSAGE_KIND, SENT_MESSAGE_KIND, type ConversationLoadedEvent, type ConversationSummary, type ConversationUpdatedEvent, type DisplayEntry, type Event } from "../../daemon/types";
 import { clipText } from "../../util/text";
@@ -212,13 +213,9 @@ export class CompletionNotifier {
       // Older daemons ignore peek and mark the chat read. Check once per
       // connection when notifications are enabled, before any snippet reads.
       effect(() => {
-        if (app.client.status.value !== "ready" || !this.enabled) {
-          this.canPeek = null;
-          return;
-        }
-        this.canPeek ??= app.client.request({ type: "get_history_revisions", convIds: [] }, {
-          timeoutMs: SNIPPET_TIMEOUT_MS, waitForReady: false, accept: (e) => e.type === "history_revisions",
-        }).then(() => true, () => false);
+        const status = app.client.status.value;
+        if (!this.enabled || status === "offline" || status === "connecting") this.canPeek = null;
+        else if (status === "ready") this.checkPeek();
       }),
       // Retry a pending notification tap whenever the sidebar changes.
       effect(() => {
@@ -413,6 +410,21 @@ export class CompletionNotifier {
     }
   }
 
+  /** An update can arrive in the same batch as the bootstrap pong, before
+   * ready. Share that check with the ready hook. An expired probe (e.g.
+   * suspended behind an upload) says nothing about support. Try again on
+   * demand, but remember an older daemon's refusal for this whole channel. */
+  private checkPeek(): Promise<boolean> {
+    if (this.canPeek) return this.canPeek;
+    const check: Promise<boolean> = this.app.client.request({ type: "get_history_revisions", convIds: [] }, {
+      timeoutMs: SNIPPET_TIMEOUT_MS, waitForReady: false, accept: (e) => e.type === "history_revisions",
+    }).then(() => true, (err) => {
+      if (err instanceof RequestTimeoutError && this.canPeek === check) this.canPeek = null;
+      return false;
+    });
+    return this.canPeek = check;
+  }
+
   /**
    * The first line of what it pings for: the sent message, his reply, or the
    * final response; from the local transcript, else a short read.
@@ -458,8 +470,10 @@ export class CompletionNotifier {
         }
       }
     }
-    const check = this.canPeek;
-    if (!check || !(await check) || check !== this.canPeek || app.client.status.peek() !== "ready") return null;
+    const status = app.client.status.peek();
+    if (status !== "ready" && status !== "handshaking") return null;
+    const check = this.checkPeek();
+    if (!(await check) || check !== this.canPeek) return null;
     const reqId = `${SNIPPET_REQ_PREFIX}${app.client.newReqId("load")}`;
     try {
       const e = await app.client.request<ConversationLoadedEvent>(

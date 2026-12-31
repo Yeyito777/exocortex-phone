@@ -445,3 +445,70 @@ describe("usage + diagnostics", () => {
     expect(JSON.parse(bridge.storage.get("diag/boots")!)[0]).toMatchObject({ version: "fake", boots: 1 });
   });
 });
+
+describe("notification previews across reconnects", () => {
+  const failed = {
+    type: "conversation_updated", summary: summary("c2", { ownerChat: true }),
+    ownerTurnFinished: true, ownerTurnFailed: true,
+  } as const;
+
+  test("a turn failure delivered with the reconnect pong still gets its error banner", async () => {
+    const { app, daemon, bridge } = await ready();
+    app.settings.update({ notifyOnComplete: true });
+    await app.client.probe();
+    bridge.dropSSH();
+    await until(() => app.client.status.peek() === "offline");
+    daemon.on("ping", (cmd, d) => {
+      if (cmd.type === "ping" && cmd.updateStatusOnly) return d.reply(cmd, { type: "pong" });
+      d.push({ type: "pong", reqId: cmd.reqId }, failed);
+    });
+    daemon.on("load_conversation", (cmd, d) => d.reply(cmd, loaded("c2", {
+      entries: [{ type: "system", text: "✗ Connection failed" }],
+    })));
+    bridge.setSSH({ state: "connected" });
+    await until(() => app.client.connections.peek() === 2);
+    await app.client.probe();
+    await app.client.probe();
+    expect(calls(bridge, "notifications.post")).toMatchObject([{ threadId: "c2", body: "✗ Connection failed" }]);
+    expect(daemon.types().filter(t => t === "get_history_revisions")).toHaveLength(2);
+    expect(daemon.received.find(c => c.type === "load_conversation")).toMatchObject({ peek: true });
+  });
+
+  test("an expired preview capability check can recover on the same connection", async () => {
+    const { app, daemon, bridge } = await ready();
+    let release!: () => void;
+    const upload = new Promise<void>(resolve => { release = resolve; });
+    bridge.handlers["channel.write"] = ({ data }) => {
+      if (JSON.parse(data).type === "list_tasks") return upload;
+    };
+    app.client.send({ type: "list_tasks" });
+    app.settings.update({ notifyOnComplete: true });
+    // Simulate foreground after suspension with the probe still in the write queue.
+    const now = Date.now;
+    try {
+      Date.now = () => now() + 10_000;
+      release();
+      expect(await app.client.probe()).toBe(true);
+    } finally { Date.now = now; }
+    expect(daemon.types()).not.toContain("get_history_revisions");
+    daemon.on("load_conversation", (cmd, d) => d.reply(cmd, loaded("c2", {
+      entries: [{ type: "system", text: "New message text", metadata: { kind: "sent_message" } }],
+    })));
+    daemon.push({ type: "conversation_updated", summary: summary("c2"), ownerMessage: true });
+    await until(() => calls(bridge, "notifications.post").length === 1);
+    expect(calls(bridge, "notifications.post")[0]?.body).toBe("New message text");
+    expect(daemon.types().filter(t => t === "get_history_revisions")).toHaveLength(1);
+    expect(daemon.opens).toBe(1);
+  });
+
+  test("an old daemon never receives a peek that would mark the chat read", async () => {
+    const { app, daemon, bridge } = await ready();
+    daemon.on("get_history_revisions", (cmd, d) => d.reply(cmd, { type: "error", message: "Unknown command" }));
+    app.settings.update({ notifyOnComplete: true });
+    await app.client.probe();
+    for (const id of ["c1", "c2"]) daemon.push({ type: "conversation_updated", summary: summary(id), ownerMessage: true });
+    await until(() => calls(bridge, "notifications.post").length === 2);
+    expect(daemon.types().filter(t => t === "get_history_revisions")).toHaveLength(1);
+    expect(daemon.types()).not.toContain("load_conversation");
+  });
+});
