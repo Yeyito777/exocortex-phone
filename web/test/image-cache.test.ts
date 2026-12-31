@@ -114,3 +114,40 @@ test("a warning cancels queued work and a late reply cannot replace a reopened i
   expect(requests().map((cmd) => cmd.imageId)).toEqual(["same", "b", "c", "same"]);
   expect(old.peek().status).not.toBe("ready");
 });
+
+test("a memory warning withdraws stale thumbnails queued behind an upload", async () => {
+  const { app, bridge, daemon, preview, requests, reply } = await setup();
+  let release!: () => void;
+  const upload = new Promise<void>(resolve => { release = resolve; });
+  bridge.handlers["channel.write"] = ({ data }) => {
+    if (JSON.parse(data).type === "list_tasks") return upload;
+  };
+  app.client.send({ type: "list_tasks" });
+  for (const id of ["a", "b", "c"]) preview(id);
+  bridge.emit({ type: "memory.warning" });
+  daemon.on("get_image", cmd => { if (cmd.type === "get_image") reply(cmd); });
+  const visible = preview("viewer", 2048);
+  const stop = visible.subscribe(() => {});
+  try {
+    release();
+    await until(() => visible.peek().status === "ready");
+    expect(requests().map(cmd => cmd.imageId)).toEqual(["viewer"]);
+  } finally { stop(); }
+});
+
+test("the mounted viewer gets a slot before scrolled-away thumbnails on reconnect", async () => {
+  const { app, bridge, preview, requests, reply } = await setup();
+  bridge.dropSSH();
+  for (let i = 0; i < 20; i++) preview("thumb-" + i);
+  const visible = preview("viewer", 2048);
+  const stop = visible.subscribe(() => {});
+  try {
+    bridge.setSSH({ state: "connected" });
+    await until(() => requests().length >= 3);
+    const first = requests();
+    expect(first.map(cmd => cmd.imageId)).toEqual(["viewer", "thumb-0", "thumb-1"]);
+    reply(first[0]!);
+    await until(() => visible.peek().status === "ready");
+    expect(app.client.connections.peek()).toBe(2);
+  } finally { stop(); }
+});

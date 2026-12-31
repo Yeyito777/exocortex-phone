@@ -22,6 +22,7 @@ interface Preview {
   watched: boolean;
   bytes: number;
   retry?: ReturnType<typeof setTimeout>;
+  queued?: AbortController;
 }
 
 export class ImageStore {
@@ -77,7 +78,12 @@ export class ImageStore {
 
   private drain(): void {
     while (this.inFlight < MAX_IN_FLIGHT && this.client.status.peek() === "ready") {
-      const next = this.waiting.entries().next().value;
+      // On reconnect the backlog can span many screens of old thumbnails.
+      // Keep FIFO order within visible previews and within prefetches.
+      let next = this.waiting.entries().next().value;
+      for (const candidate of this.waiting) {
+        if (candidate[0].watched) { next = candidate; break; }
+      }
       if (!next) break;
       this.waiting.delete(next[0]);
       next[1]();
@@ -100,9 +106,16 @@ export class ImageStore {
       this.enqueue(entry, imageId, convId, width, height, 0);
     };
     try {
+      // A preceding upload may still be blocking native handoff. Eviction
+      // can withdraw this read until then. Once sent it counts against the
+      // three-request limit until the daemon answers, even after eviction.
+      const queued = entry.queued = new AbortController();
       const e = await this.client.request<ImageDataEvent>(
         { type: "get_image", reqId: this.client.newReqId("img"), imageId, format: "png", width, height, ...(convId ? { convId } : {}) },
-        { timeoutMs: 30_000, accept: (ev) => ev.type === "image_data" },
+        {
+          timeoutMs: 30_000, accept: (ev) => ev.type === "image_data",
+          signal: queued.signal, beforeWrite: () => { entry.queued = undefined; },
+        },
       );
       // A switch or warning may have discarded this entry while loading.
       if (this.entries.get(entry.key) !== entry) return;
@@ -133,6 +146,7 @@ export class ImageStore {
     if (this.entries.get(entry.key) !== entry) return;
     this.entries.delete(entry.key);
     this.waiting.delete(entry);
+    entry.queued?.abort();
     clearTimeout(entry.retry);
     this.bytes -= entry.bytes;
     const s = entry.state.peek();
