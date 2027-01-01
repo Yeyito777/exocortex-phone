@@ -993,7 +993,10 @@ export class App {
         this.ui.newChatRevision.value += 1;
       }
       this.ui.openConvId.value = convId;
-      if (opts.page !== false) this.ui.page.value = "chat";
+      if (opts.page !== false) {
+        this.ui.page.value = "chat";
+        this.ui.pageRequest.value += 1;
+      }
     });
     this.ui.save();
     // Detail is per conversation (the TUI's Ctrl+Shift+I), Chat/Messages/Work are saved.

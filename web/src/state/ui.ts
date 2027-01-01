@@ -32,6 +32,8 @@ export class UiStore {
   /** A deferred link or notification can open only until the next navigation. */
   navigationRevision = 0;
   readonly page = signal<Page>("sidebar");
+  /** Bumps when something asks for a page, also the one `page` already names (a swipe away not settled yet). */
+  readonly pageRequest = signal(0);
   readonly openConvId = signal<string | null>(null);
   readonly newChatFolderId = signal<string | null>(null);
   /**

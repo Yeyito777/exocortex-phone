@@ -237,7 +237,8 @@ try {
   const marker = page.getByText("Reading here", { exact: true });
   await marker.waitFor();
   const markerY = () => marker.evaluate((m) => m.getBoundingClientRect().top - m.closest(".transcript")!.getBoundingClientRect().top);
-  await scroller.evaluate((sc) => { sc.scrollTop = 65; });
+  // 11 px into the reply; empty space lies above it while older pages remain.
+  await scroller.evaluate((sc) => { sc.scrollTop = sc.querySelector<HTMLElement>(".vrows > *")!.offsetTop + 11; });
   await frame();
   const initial = await markerY();
   await page.evaluate((metadata) => {

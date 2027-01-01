@@ -18,6 +18,13 @@
  * absorbed by adjusting the top padding instead ("drift"). When scrolling is
  * idle the drift is normalised (padding back to its estimate, scrollTop moved
  * by the same amount): the visible text never moves.
+ *
+ * While older pages remain, RUNWAY of empty space lies above the first loaded
+ * row. Pages land in it without a scrollTop write, so a reader who swipes up
+ * faster than they load keeps going. Without it the shift had nothing to be
+ * absorbed into at the top, and every swipe stopped there until he let go.
+ * At rest in the empty space (a hard fling, a tap on the status bar) the first
+ * row comes back to the middle of the view.
  */
 import { DEBUG, dlog } from "../../util/debug";
 import { computed, useComputed, type ReadonlySignal } from "@preact/signals";
@@ -57,6 +64,10 @@ const UNMOUNT_BEYOND = 3;
 const ROW_GAP = 14;
 const NO_QUEUE: QueuedMessageInfo[] = [];
 const IDLE_MS = 140;
+/** Empty space above the first row while older pages remain: what swipes without a pause can use up. */
+const RUNWAY = 20_000;
+/** Older pages are asked for this many viewports before the first loaded row. */
+const LOAD_AHEAD = 3;
 
 /**
  * Re-render at most once per animation frame for a fast-changing signal, and
@@ -433,6 +444,8 @@ function TranscriptBody({ store, state, previewing }: { store: TranscriptStore; 
   const topPad = useRef(0);
   const [jump, setJump] = useState(false);
   const [placed, setPlaced] = useState(false);
+  /** The view is past the first loaded row, in the runway. */
+  const [beyond, setBeyond] = useState(false);
   const [, forceRender] = useState(0);
   // Captured once at mount: opening an unread chat lands on its latest response (PAR-105).
   const openedUnread = useRef(app.sidebar.conversations.peek().get(store.convId)?.unread ?? false);
@@ -453,13 +466,6 @@ function TranscriptBody({ store, state, previewing }: { store: TranscriptStore; 
   const pending = (chat ? clock : store.pending.peek()) ?? cachedLive;
   const queued = useComputed(() => app.sidebar.queueByConv.value.get(store.convId) ?? NO_QUEUE).value;
   const loadingOlder = store.loadingOlder.value;
-  // Chat: older pages paging in by themselves usually land in a round trip or two; the spinner waits 500 ms (F31).
-  const [olderSpinner, setOlderSpinner] = useState(false);
-  useEffect(() => {
-    if (!loadingOlder) { setOlderSpinner(false); return; }
-    const t = setTimeout(() => setOlderSpinner(true), 500);
-    return () => clearTimeout(t);
-  }, [loadingOlder]);
   const olderError = store.olderError.value;
   const scale = textScale(app.settings.value.value.textSize);
 
@@ -662,7 +668,7 @@ function TranscriptBody({ store, state, previewing }: { store: TranscriptStore; 
   const [lo, hi] = resolveWin(win);
   const above = useMemo(() => spacerSum(0, est), [rows, scale, width]);
   const below = useMemo(() => spacerSum(rows.length, est), [rows, scale, width]);
-  const estAbove = above(lo);
+  const estAbove = above(lo) + (more ? RUNWAY : 0);
   const estBelow = below(hi);
   const atEnd = hi >= rows.length;
   useStreamFrames(store, paused, chat || !atEnd);
@@ -744,6 +750,17 @@ function TranscriptBody({ store, state, previewing }: { store: TranscriptStore; 
     drift.current = 0;
     applyPad();
     if (!follow.current) setScrollTop(target);
+  };
+
+  /** At rest past the first loaded row: back to it, with room for what is loading (idle only). */
+  const leaveRunway = () => {
+    const sc = scroller.current;
+    const first = vrows.current && rowEls()[0];
+    if (!sc || !first || follow.current || !more || resolveWin(winRef.current)[0] > 0) return;
+    const gap = first.offsetTop - sc.scrollTop;
+    if (gap <= sc.clientHeight / 2) return;
+    setScrollTop(first.offsetTop - sc.clientHeight / 2);
+    captureAnchor();
   };
 
   const keyEl = (key: string) => vrows.current?.querySelector<HTMLElement>(`:scope > [data-key="${cssEscape(key)}"]`) ?? null;
@@ -867,6 +884,8 @@ function TranscriptBody({ store, state, previewing }: { store: TranscriptStore; 
     const first = all[0], last = all[all.length - 1];
     const firstTop = first ? first.offsetTop : box.offsetTop;
     const lastBot = last ? last.offsetTop + last.offsetHeight : box.offsetTop;
+    const past = more && curLo === 0 && !!first && firstTop > viewTop + 24;
+    if (past !== beyond) setBeyond(past);
     // Grow above.
     if (curLo > 0 && firstTop > viewTop - vh * MOUNT_AHEAD) {
       let need = firstTop - (viewTop - vh * (MOUNT_AHEAD + 0.5));
@@ -932,7 +951,7 @@ function TranscriptBody({ store, state, previewing }: { store: TranscriptStore; 
     updateWindow();
     if (!previewing) observeToolOutputs();
     // A page of only quiet work shows nothing in the chat: page older history in while the top is near.
-    if (chat && positioned.current) maybeLoadOlder();
+    if ((chat || beyond) && positioned.current) maybeLoadOlder();
     const ms = performance.now() - t0;
     if (ms > 8) dlog(`[transcript] layout+correct ${ms.toFixed(1)} ms`);
   });
@@ -944,13 +963,13 @@ function TranscriptBody({ store, state, previewing }: { store: TranscriptStore; 
     const sc = scroller.current;
     if (!sc || previewing || store.olderError.peek()) return;
     const [curLo] = resolveWin(winRef.current);
-    if (curLo === 0 && sc.scrollTop < Math.max(0, topPad.current) + sc.clientHeight * 1.5) app.loadOlder(store.convId);
+    if (curLo === 0 && sc.scrollTop < Math.max(0, topPad.current) + sc.clientHeight * LOAD_AHEAD) app.loadOlder(store.convId);
   };
 
   // Resize and idle callbacks outlive individual renders. Always use the
   // latest rows and estimates (a cold page can be empty on the first render).
-  const layout = useRef({ correct, updateWindow, maybeLoadOlder });
-  layout.current = { correct, updateWindow, maybeLoadOlder };
+  const layout = useRef({ correct, updateWindow, maybeLoadOlder, leaveRunway });
+  layout.current = { correct, updateWindow, maybeLoadOlder, leaveRunway };
   useEffect(() => {
     const sc = scroller.current;
     const ct = content.current;
@@ -972,6 +991,7 @@ function TranscriptBody({ store, state, previewing }: { store: TranscriptStore; 
       idleTimer.current = null;
       if (scrolling()) { scheduleIdle(); return; }
       normalize();
+      layout.current.leaveRunway();
       rememberLine();
       layout.current.updateWindow();
       layout.current.maybeLoadOlder();
@@ -983,7 +1003,7 @@ function TranscriptBody({ store, state, previewing }: { store: TranscriptStore; 
   const saveTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
   const saveAnchor = () => {
     if (previewing || !positioned.current) return;
-    app.ui.setAnchor(store.convId, follow.current || !anchor.current ? { bottom: true } : { key: anchor.current.key, offset: anchor.current.offset });
+    app.ui.setAnchor(store.convId, follow.current || !anchor.current ? { bottom: true } : { key: anchor.current.key, offset: Math.min(anchor.current.offset, 48) }); // never reopen in the runway
   };
   useEffect(() => () => saveAnchor(), []);
   // Paging away from the chat saves the position too (pages stay mounted).
@@ -1150,7 +1170,6 @@ function TranscriptBody({ store, state, previewing }: { store: TranscriptStore; 
     if (y > dragY.current + 24 && y > innerHeight - kb.height - 24) (document.activeElement as HTMLElement).blur();
   };
 
-  const hasOlder = more && loaded;
   const loading = store.loading.value;
   const visibleRows = rows.slice(lo, hi);
   const rowView = (r: Row) => <MessageRow key={r.msg.key} msg={r.msg} store={store} meta={r.meta} fold={r.fold} run={r.run} merged={r.merged} gutter={r.gutter} note={r.note} chat={chat} hidden={r.chatHidden} reaction={r.reaction ?? null} group={groupPlace(groups?.get(r.msg.key))} />;
@@ -1171,11 +1190,7 @@ function TranscriptBody({ store, state, previewing }: { store: TranscriptStore; 
       >
         <div class="transcript-content" ref={content}>
           <div class="history-edge" data-key="__edge">
-            {lo > 0 ? null : loadingOlder && (!chat || olderSpinner) ? (
-              <span class="edge-loading meta"><span class="spinner" /> Loading earlier…</span>
-            ) : olderError ? (
-              <button class="btn secondary" onClick={() => app.loadOlder(store.convId)}>Earlier history timed out. Retry loading.</button>
-            ) : hasOlder ? <span class="meta">·</span> : loaded && rows.length ? <span class="meta edge-label">Beginning of conversation</span> : null}
+            {lo === 0 && !more && loaded && rows.length ? <span class="meta edge-label">Beginning of conversation</span> : null}
           </div>
           <div class="vrows" ref={vrows}>
             {/* One keyed list: the live tail keeps its element when it completes into a history row. */}
@@ -1192,6 +1207,13 @@ function TranscriptBody({ store, state, previewing }: { store: TranscriptStore; 
           <TranscriptStatus store={store} empty={!days.rows.length && !pending} loaded={loaded} />
         </div>
       </div>
+      {beyond && placed && (
+        <div class="older-status">
+          {olderError ? (
+            <button class="btn secondary" onClick={() => app.loadOlder(store.convId)}>Earlier history timed out. Retry loading.</button>
+          ) : <span class="edge-loading meta"><span class="spinner" /> Loading earlier…</span>}
+        </div>
+      )}
       <button class={`jump-latest${jump && !newCue && !(loading && !loaded) && !loadingOlder ? " shown" : ""}`} aria-label="Jump to latest message" aria-hidden={!jump || !!newCue} onClick={() => jumpToLatest()} tabIndex={jump && !newCue ? 0 : -1}>
         <IconArrowDown />
       </button>

@@ -13,6 +13,9 @@ import { useApp } from "./context";
 import { PAGES, type Page } from "../state/ui";
 import { closeAllOverlays } from "./overlay/overlay";
 
+/** A slide that hasn't moved for this long was dropped. */
+const SLIDE_STALL_MS = 200;
+
 /** How far the pager is scrolled past its last page, into the ↩ room. */
 export function replyPull(pager: HTMLElement): number {
   return Math.max(0, pager.scrollLeft - (PAGES.length - 1) * pager.clientWidth);
@@ -31,6 +34,9 @@ export function Pager({ children }: { children: [ComponentChildren, ComponentChi
   const dragging = useRef(false);
   const deferredPage = useRef(false);
   const page = app.ui.page.value;
+  const request = app.ui.pageRequest.value;
+  /** Where the slide was at the last check, and since when it hasn't moved. */
+  const stall = useRef({ left: -1, since: 0 });
 
   // Keep all snap targets in the initial layout, but paint the restored page
   // before mounting the offscreen transcript or sidebar. Mount the others
@@ -61,6 +67,7 @@ export function Pager({ children }: { children: [ComponentChildren, ComponentChi
       return;
     }
     programmatic.current = performance.now();
+    stall.current = { left: el.scrollLeft, since: programmatic.current };
     // WebKit keeps a focused field in view and cancels the scroll: a field on the page being
     // left gives up focus (and the keyboard), like it does when swiping away.
     const focused = document.activeElement;
@@ -70,6 +77,9 @@ export function Pager({ children }: { children: [ComponentChildren, ComponentChi
     }
     const reduce = matchMedia("(prefers-reduced-motion: reduce)").matches;
     el.scrollTo({ left: target, behavior: reduce ? "auto" : "smooth" });
+    // WebKit can drop the slide without a single scroll event: check on it anyway.
+    if (settleTimer.current) clearTimeout(settleTimer.current);
+    settleTimer.current = setTimeout(settle, 60);
   };
 
   // Claim programmatic navigation during layout. A scroll timer from the
@@ -77,7 +87,7 @@ export function Pager({ children }: { children: [ComponentChildren, ComponentChi
   useLayoutEffect(() => {
     deferredPage.current = dragging.current;
     if (!dragging.current) scrollToPage(page);
-  }, [page]);
+  }, [page, request]);
 
   // Keep the page on resize/orientation change.
   useEffect(() => {
@@ -96,11 +106,17 @@ export function Pager({ children }: { children: [ComponentChildren, ComponentChi
     if (!el || dragging.current) return;
     // A smooth scroll can pause between events (or report its start before moving): never
     // let that snap the page back to where it came from while it is still on its way.
-    const started = programmatic.current;
-    if (started !== null && performance.now() - started < 1000
-      && Math.abs(el.scrollLeft - indexOf(app.ui.page.peek()) * el.clientWidth) > 2) {
-      settleTimer.current = setTimeout(settle, 60);
-      return;
+    // Only a finger ends it early (onTouchStart). One that stands still was dropped by
+    // WebKit (the new chat's layout snaps the pager back): go there at once.
+    const target = indexOf(app.ui.page.peek()) * el.clientWidth;
+    if (programmatic.current !== null && Math.abs(el.scrollLeft - target) > 2) {
+      const now = performance.now();
+      if (Math.abs(el.scrollLeft - stall.current.left) > 1) stall.current = { left: el.scrollLeft, since: now };
+      if (now - stall.current.since < SLIDE_STALL_MS && now - programmatic.current < 1000) {
+        settleTimer.current = setTimeout(settle, 60);
+        return;
+      }
+      el.scrollTo({ left: target, behavior: "auto" });
     }
     leaveReplyRoom(el);
     const idx = Math.round(el.scrollLeft / Math.max(1, el.clientWidth));
