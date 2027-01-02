@@ -137,7 +137,8 @@ final class ActionVoice {
     private func updateActivity(_ phase: VoiceActivityAttributes.ContentState.Phase) {
         guard let activity else { return }
         let state = activity.content.state
-        Task { await activity.update(ActivityContent(state: .init(phase: phase, startedAt: state.startedAt, limitAt: state.limitAt), staleDate: nil)) }
+        nonisolated(unsafe) let updating = activity
+        Task { await updating.update(ActivityContent(state: .init(phase: phase, startedAt: state.startedAt, limitAt: state.limitAt), staleDate: nil)) }
     }
 
     /// `showing`: what it says until it goes, `seconds` from now.
@@ -168,7 +169,8 @@ final class ActionVoice {
     func launched() {
         ExocortexShortcuts.updateAppShortcutParameters()
         for leftover in Activity<VoiceActivityAttributes>.activities where leftover.id != activity?.id {
-            Task { await leftover.end(nil, dismissalPolicy: .immediate) }
+            nonisolated(unsafe) let ending = leftover
+            Task { await ending.end(nil, dismissalPolicy: .immediate) }
         }
         drain()
     }

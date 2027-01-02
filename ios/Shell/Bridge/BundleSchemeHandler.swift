@@ -35,6 +35,8 @@ final class BundleSchemeHandler: NSObject, WKURLSchemeHandler {
             return
         }
         let file = root.appendingPathComponent(relative)
+        // Only passed through the queue: every use is back on the main actor.
+        nonisolated(unsafe) let task = task
         ioQueue.async {
             let data = try? Data(contentsOf: file, options: .mappedIfSafe)
             let mime = Self.mimeType(for: file.pathExtension)
