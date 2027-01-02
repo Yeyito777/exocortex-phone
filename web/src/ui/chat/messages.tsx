@@ -178,7 +178,7 @@ function foldKeys(...keys: Array<string | null>): string | undefined {
   return keys.filter(Boolean).join(" ") || undefined;
 }
 
-/** A tap on a message (not on its links/controls) opens its actions; the first tap only dismisses the keyboard. */
+/** A tap on a message (not on its links/controls) opens its actions; with the keyboard up it only dismisses that (`onlyDismisses`). */
 function onMessageTap(e: MouseEvent, msg: Msg, ctx: MessageActionContext): void {
   if (shouldIgnoreTap(e)) return;
   e.stopPropagation();

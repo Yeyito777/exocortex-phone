@@ -42,8 +42,8 @@ export type VoiceRecord = {
 /** What the inbox needs from the daemon. */
 export type VoiceDaemon = {
   transcribe(audio: Uint8Array, signal?: AbortSignal): Promise<string>;
-  /** Idempotent by `queueId`. `automated` tags it as not typed by the owner. */
-  queue(message: { queueId: string; convId: string; text: string; automated?: boolean }, signal?: AbortSignal): Promise<void>;
+  /** Idempotent by `queueId`. `automated` tags it as not typed by the owner; `read`: he has read the chat. */
+  queue(message: { queueId: string; convId: string; text: string; automated?: boolean; read?: boolean }, signal?: AbortSignal): Promise<void>;
 };
 
 export type VoiceStatus = { state: VoiceState; error?: string };
@@ -385,6 +385,8 @@ export function daemonRequest(
   settled: (event: Record<string, unknown>) => unknown,
   timeoutMs: number,
   signal?: AbortSignal,
+  /** Goes first and gets no answer. */
+  before?: Record<string, unknown>,
 ): Promise<unknown> {
   const reqId = `phone-voice-${crypto.randomUUID()}`;
   return new Promise((resolve, reject) => {
@@ -405,7 +407,7 @@ export function daemonRequest(
     signal?.addEventListener("abort", abort, { once: true });
     socket.setEncoding("utf8");
     socket.on("connect", () => {
-      if (!finished) socket.write(`${JSON.stringify({ ...command, reqId })}\n`);
+      if (!finished) socket.write(`${before ? `${JSON.stringify(before)}\n` : ""}${JSON.stringify({ ...command, reqId })}\n`);
     });
     socket.on("error", (err) => finish(() => reject(err)));
     socket.on("close", () => finish(() => reject(new Error("daemon: connection closed"))));
@@ -444,13 +446,14 @@ export function tcpVoiceDaemon(endpoint: { host: string; port: number }): VoiceD
       );
       return text as string;
     },
-    async queue({ queueId, convId, text, automated }, signal) {
+    async queue({ queueId, convId, text, automated, read }, signal) {
       await daemonRequest(
         endpoint,
         { type: "queue_message", queueId, convId, text, timing: "next-turn", ...(automated ? { delegation: true } : {}) },
         (event) => (event.type === "ack" ? true : undefined),
         30_000,
         signal,
+        read ? { type: "set_conversation_unread", convId, unread: false } : undefined,
       );
     },
   };

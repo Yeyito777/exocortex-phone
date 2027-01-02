@@ -40,8 +40,7 @@ final class AppDelegate: UIResponder, UIApplicationDelegate {
         _ application: UIApplication,
         didReceiveRemoteNotification userInfo: [AnyHashable: Any]
     ) async -> UIBackgroundFetchResult {
-        Shell.shared.notifications.didReceiveRemote(userInfo)
-        return .noData
+        await Shell.shared.pushReceived(userInfo)
     }
 }
 

@@ -8,6 +8,7 @@ import { dlog } from "../util/debug";
 import { newConversationId, uuid } from "../util/id";
 import { batch, computed, effect, signal, type ReadonlySignal } from "@preact/signals";
 import type { Bridge, Hello, NotificationTap, SSHState } from "../bridge/types";
+import { PUSH_SHELL } from "../bridge/types";
 import { ConnectionLostError, DaemonClient, DaemonError, RequestTimeoutError, type ConnectedContext } from "../daemon/client";
 import type {
   ConversationCreatedEvent,
@@ -55,7 +56,7 @@ import { ChatRecovery, daemonScope, type HeldAttempt } from "./chat-recovery";
 import { chatQuoteOf } from "./chat-reply";
 import type { Msg } from "./transcript/model";
 import { currentView, flagsForView, isFoldedView, offersChat, type TranscriptView, type ViewFlags } from "./view";
-import { reportResume, startup } from "./ops/startup";
+import { reportResume, reportSend, startup } from "./ops/startup";
 import { startPresence, type PresenceTracker } from "./presence";
 import { HOME_AFTER_MS, HomeStore } from "./home";
 
@@ -88,6 +89,8 @@ function photoKey(id: string): string {
 }
 
 const RESEND_AFTER_TIMEOUT_MS = 10_000;
+/** iOS takes back the time it gives an app that was left after about 25 s. */
+const AWAY_MS = 20_000;
 
 function uncertainDelivery(err: unknown): boolean {
   return err instanceof ConnectionLostError || err instanceof RequestTimeoutError;
@@ -276,6 +279,7 @@ export class App {
     this.disposers.push(bridge.on("app.state", (e) => this.onAppState(e.state)));
     this.persist = new Persist(bridge, () => this.appState.peek() === "background");
     this.client = new DaemonClient(bridge, {
+      shellWakesLink: bridge.hello.shell.build >= PUSH_SHELL,
       log: (level, message, data) => {
         dlog(`[client:${level}] ${message}`, data ?? "");
         if (level !== "debug") bridge.send("shell.log", { level, message, ...(data !== undefined ? { data } : {}) });
@@ -584,19 +588,19 @@ export class App {
     });
     const finish = () => startup.report(this.bridge, { firstBoot: this.hello.bundle.firstBoot, launchedIn: this.hello.appState, ...inbound() });
     const deadline = setTimeout(finish, 30_000);
-    let resume: { at: number; backgroundMs: number; wasReady: boolean; ready?: number; sidebar?: number; chat?: number; inbound0: number } | null = null;
+    let resume: { at: number; backgroundMs: number; wasReady: boolean; active?: number; ready?: number; sidebar?: number; chat?: number; inbound0: number } | null = null;
     let backgroundAt = 0;
     let lastResumeReport = 0;
     const finishResume = () => {
       const r = resume;
-      if (!r) return;
+      if (!r || r.active === undefined) return;
       resume = null;
-      if (Date.now() - lastResumeReport < 120_000) return;
+      if (Date.now() - lastResumeReport < 20_000) return;
       lastResumeReport = Date.now();
       reportResume(this.bridge, {
         backgroundSec: Math.round(r.backgroundMs / 1000), wasReady: r.wasReady,
         ...(this.client.resumed?.fresh ? { fresh: 1 } : {}), ...(this.client.resumed?.answeredMs !== undefined ? { answered: this.client.resumed.answeredMs } : {}),
-        ...(r.ready !== undefined ? { ready: r.ready } : {}), ...(r.sidebar !== undefined ? { sidebar: r.sidebar } : {}), ...(r.chat !== undefined ? { chat: r.chat } : {}),
+        active: r.active, ...(r.ready !== undefined ? { ready: r.ready } : {}), ...(r.sidebar !== undefined ? { sidebar: r.sidebar } : {}), ...(r.chat !== undefined ? { chat: r.chat } : {}),
         inboundKB: Math.round((this.client.inbound.chars - r.inbound0) / 1024),
       });
     };
@@ -636,10 +640,13 @@ export class App {
       effect(() => {
         const state = this.appState.value;
         if (state === "background") { backgroundAt = performance.now(); return; }
-        if (state !== "active" || !backgroundAt) return;
-        resume = { at: performance.now(), backgroundMs: performance.now() - backgroundAt, wasReady: this.client.status.peek() === "ready", inbound0: this.client.inbound.chars };
+        // From the first sign of the way back: the chat can be there before the app is.
+        if (backgroundAt) resume = { at: performance.now(), backgroundMs: performance.now() - backgroundAt, wasReady: this.client.status.peek() === "ready", inbound0: this.client.inbound.chars };
         backgroundAt = 0;
+        if (state !== "active" || !resume || resume.active !== undefined) return;
+        resume.active = Math.round(performance.now() - resume.at);
         if (resumeTimer) clearTimeout(resumeTimer);
+        if (resume.chat !== undefined) return finishResume();
         resumeTimer = setTimeout(finishResume, 20_000);
       }),
     ];
@@ -684,16 +691,41 @@ export class App {
     // The shell says "inactive" on the way back in, before the app is on screen.
     if (state !== "background" && this.leftAt && this.isIdle()) this.goHome();
     this.ops.onAppState(state);
+    clearTimeout(this.awayTimer);
     if (state === "background") {
       this.leftAt = Date.now();
+      this.awayTimer = setTimeout(() => this.goAway(), AWAY_MS);
       void this.flush();
-    }
+    } else this.comeBack();
     if (state === "active") {
       this.retryHeldWrite();
       this.importLegacy(); // the shell defers its copy while the device is locked
       const id = this.ui.openConvId.value;
       if (id && this.ui.page.value === "chat") this.bridge.send("notifications.remove", { threadId: id });
     }
+  }
+
+  /** Gone for longer than a glance at something else; until then the link and what is on it stay up. */
+  readonly away = signal(false);
+  private awayTimer: ReturnType<typeof setTimeout> | undefined;
+  /** The open chat is not open on whale: closed while he is away, or only looked at. */
+  private detached = false;
+
+  /** Whale must not take a suspended app for a reader: messages to the open chat count as unread from here. */
+  private goAway(): void {
+    if (this.appState.peek() !== "background") return;
+    this.away.value = true;
+    const open = this.ui.openConvId.peek();
+    if (this.detached || !open || open.startsWith("pending:")) return;
+    this.detached = true;
+    this.client.send({ type: "unsubscribe", convId: open });
+  }
+
+  private comeBack(): void {
+    this.away.value = false;
+    const open = this.ui.openConvId.peek();
+    if (this.detached && open) this.requestLoad(open);
+    this.detached = false;
   }
 
   private legacyReady = false;
@@ -1067,8 +1099,14 @@ export class App {
     if (!this.foldedLoads()) this.showWork(convId);
   }
 
-  /** load_conversation (implicitly subscribes). Stale answers are ignored by reqId. */
+  /**
+   * load_conversation: subscribes and marks it read, except while the app is
+   * away, when it only looks (`peek`). Stale answers are ignored by reqId.
+   */
   requestLoad(convId: string, ctx?: ConnectedContext): void {
+    const peek = this.appState.peek() === "background";
+    const isOpen = () => this.ui.openConvId.peek() === convId;
+    if (isOpen()) this.detached = peek;
     this.cancelOfflineOpen?.();
     const store = this.transcripts.get(convId);
     const reqId = this.client.newReqId("load");
@@ -1105,21 +1143,22 @@ export class App {
     const chat = folded && currentView(this.viewFlags(), true) === "chat";
     const ownerChat = chat && this.chatPage(convId);
     const historyBase = store.historyBase;
-    const preview = ownerChat && !historyBase && !store.current.loaded && !store.current.messages.length;
+    const preview = !peek && ownerChat && !historyBase && !store.current.loaded && !store.current.messages.length;
     // Preview and initialBackfill are mutually exclusive on the wire. Chat
     // pages by proximity to the top. Other views keep their speculative page.
     const cmd = {
       type: "load_conversation" as const, reqId, convId, requestedAt: Date.now(), turns: 10,
       viewport: { rows, cols, ...(folded ? { folded } : {}), ...(chat ? { chat } : {}) },
       ...(preview ? { chatPreview: true as const } : {}),
-      ...(!ownerChat && !historyBase ? { initialBackfill: { reqId: this.client.newReqId("hist"), turns: INITIAL_BACKFILL_TURNS } } : {}),
+      ...(peek ? { peek } : {}),
+      ...(!peek && !ownerChat && !historyBase ? { initialBackfill: { reqId: this.client.newReqId("hist"), turns: INITIAL_BACKFILL_TURNS } } : {}),
     };
     const options = {
       historyBase: historyBase ?? undefined, accept: (e: Event) => e.type === "conversation_loaded" && e.convId === convId, waitForReady: false,
       // An open subscribes on the daemon. Recheck both the first write and
       // any full-page retry after a bad delta, even after A → B → A.
       beforeWrite: () => {
-        if (this.ui.openConvId.peek() !== convId || store.loadReqId !== reqId || !store.loading.peek() || this.transcripts.peek(convId) !== store) {
+        if (!isOpen() || store.loadReqId !== reqId || !store.loading.peek() || this.transcripts.peek(convId) !== store) {
           throw new Error("Conversation load superseded.");
         }
       },
@@ -1129,7 +1168,9 @@ export class App {
       if (store.loadReqId !== reqId || !store.loading.peek()) return;
       store.preview.value = null;
       store.loading.value = false;
-      if (this.ui.openConvId.peek() !== convId) return;
+      if (!isOpen()) return;
+      // The next link loads it by itself: waiting for that is no error yet.
+      if (err instanceof ConnectionLostError && this.client.status.peek() !== "ready") return this.requestLoad(convId);
       store.loadError.value = err instanceof DaemonError ? err.message : "The conversation did not respond. Retry to resync; your draft is safe.";
     });
   }
@@ -1537,6 +1578,7 @@ export class App {
       });
       this.chatRecovery.retire(send.protectedChat?.id, true);
       store.dispatch({ type: "local_send_accepted", startedAt, ...identity });
+      this.reportSent(startedAt, text, send);
       return true;
     } catch (err) {
       // Never leave a message looking sent after telling the user it failed.
@@ -1553,6 +1595,11 @@ export class App {
       });
       return false;
     }
+  }
+
+  private reportSent(since: number, text: string, send: SendOrigin, queued = false): void {
+    const voice = Object.keys(voiceClips(text, send.restoreAttachments)).length > 0;
+    reportSend(this.bridge, { ms: Date.now() - since, ...(queued ? { queued: 1 } : {}), ...(voice ? { voice: 1, ...(this.voice.micMs ? { micMs: this.voice.micMs } : {}) } : {}) });
   }
 
   async queueMessage(convId: string, text: string, timing: QueueTiming, images?: ImageAttachment[], send: SendOrigin = {}, reply?: MessageQuote): Promise<boolean> {
@@ -1585,6 +1632,7 @@ export class App {
           || (e.type === "queue_updated" && !!e.settledQueueIds?.includes(queueId)),
       });
       this.chatRecovery.retire(send.protectedChat?.id, true);
+      this.reportSent(optimistic.createdAt, text, send, true);
       return true;
     } catch (err) {
       if (controller?.signal.aborted) return false;

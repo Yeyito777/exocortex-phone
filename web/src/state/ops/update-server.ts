@@ -106,6 +106,17 @@ export async function saveSecret(bridge: Bridge, name: string, value: string, re
   return true;
 }
 
+/** Where whale pushes messages for the owner (`/v1/push/device`, docs/PUSH.md). */
+export async function registerPushDevice(bridge: Bridge, device: { token: string; environment: string; device: string }): Promise<void> {
+  const { status } = parseHttpResponse(await httpRaw(bridge, "/v1/push/device", 15_000, "PUT", JSON.stringify(device)));
+  if (status !== 200) throw new Error(`Update server answered ${status}.`);
+}
+
+export async function forgetPushDevice(bridge: Bridge, device: string): Promise<void> {
+  const { status } = parseHttpResponse(await httpRaw(bridge, `/v1/push/device?device=${encodeURIComponent(device)}`, 15_000, "DELETE"));
+  if (status !== 200) throw new Error(`Update server answered ${status}.`);
+}
+
 export async function fetchReleases(bridge: Bridge): Promise<ReleaseInfo[]> {
   const r = await httpGet(bridge, "/v1/releases");
   if (r.status !== 200) throw new Error(`Update server answered ${r.status}.`);

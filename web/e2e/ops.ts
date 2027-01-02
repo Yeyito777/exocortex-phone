@@ -84,7 +84,7 @@ await check("settings: notifications toggle asks permission; push token shown", 
   await p.waitForFunction(() => (window as any).__exoApp.settings.value.value.notifyOnComplete === true, null, { timeout: 5000 });
   const calls = await devCalls();
   assert(calls.some((c) => c.method === "notifications.request") || before, "no notifications.request");
-  await p.waitForFunction(() => !!(window as any).__exoApp.ops.notify.pushToken.value, null, { timeout: 5000 });
+  await p.waitForFunction(() => !!(window as any).__exoApp.ops.notify.push.token.value, null, { timeout: 5000 });
   await p.waitForTimeout(300);
   await section.scrollIntoViewIfNeeded();
   await themed("settings-notifications");

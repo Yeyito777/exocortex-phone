@@ -7,6 +7,7 @@
  */
 // Base styles first: component stylesheets (imported by the modules below) override them.
 import { liftChat } from "./ui/keyboard-lift";
+import { installInsets } from "./ui/insets";
 import { probeGesture, setFrameProbeBridge } from "./ui/frame-probe";
 import "./styles/base.css";
 import { render } from "preact";
@@ -78,20 +79,21 @@ function installKeyboardLayout(app: App): void {
   vv?.addEventListener("scroll", () => { if (vv.offsetTop) scrollTo(0, 0); });
 }
 
-function devSafeAreas(): void {
+function devSafeAreas(): boolean {
   // ?safe=47,34 simulates an iPhone's insets in desktop browsers.
   const p = new URLSearchParams(location.search).get("safe");
-  if (!p) return;
+  if (!p) return false;
   const [top = "0", bottom = "0"] = p.split(",");
   document.documentElement.style.setProperty("--sat", `${top}px`);
   document.documentElement.style.setProperty("--sab", `${bottom}px`);
+  return true;
 }
 
 async function boot(): Promise<void> {
   // Boot timing (Diagnostics, e2e): module evaluated → first render.
   performance.mark("exo:boot");
   startup.mark("boot");
-  devSafeAreas();
+  const simulated = devSafeAreas();
   const bridge = await detectBridge();
   installErrorForwarding(bridge);
   await bridge.start();
@@ -102,7 +104,7 @@ async function boot(): Promise<void> {
   installGestureTracking(app);
   installKeyboardLayout(app);
   try {
-    await app.hydrate();
+    await Promise.all([app.hydrate(), simulated ? null : installInsets(app.persist)]);
   } catch (err) {
     // A corrupt cache must never keep the app from booting (the watchdog would roll back).
     bridge.send("shell.log", { level: "error", message: `hydrate failed: ${err instanceof Error ? err.message : String(err)}` });

@@ -33,14 +33,16 @@ native app and keeps its Keychain SSH key (same bundle id, Keychain service
 `dev.yeyito.exocortex-phone.ssh`, account `device-ed25519-v1`), so the key
 already in whale's `authorized_keys` keeps working.
 
-**Push:** the team's development profile has no Push Notifications capability
-and Xcode has no Apple account signed in to add it, so the app ships without the
-`aps-environment` entitlement and `push.register` rejects with `unavailable`.
-To enable it: sign in to Xcode (Settings → Accounts), add
-`Shell/Exocortex.entitlements` containing `aps-environment` = `development`, set
-`CODE_SIGN_ENTITLEMENTS: Shell/Exocortex.entitlements` in `project.yml`, and
-rebuild. The shell reads the environment from the embedded provisioning profile,
-so nothing else changes.
+**Push:** `Shell/Exocortex.entitlements` asks for `aps-environment`
+(`development`), which the provisioning profile must allow. The shell reads the
+environment from the embedded profile. How messages arrive, and the reply field in
+them, is in `docs/PUSH.md`. Keep `keychain-access-groups` out of the entitlements:
+the device's SSH key lives in the default group and an update has to find it there.
+
+**Simulator against a test server:** `EXO_SSH_HOST`, `EXO_SSH_PORT`,
+`EXO_SSH_HOST_KEY` and `EXO_SSH_PORTS` in the launch environment point the app at a
+local sshd and test daemons, and stay for later launches
+(`Shell/SSH/SSHConfiguration.swift`). Device builds ignore them.
 
 ### Embedded bundle
 

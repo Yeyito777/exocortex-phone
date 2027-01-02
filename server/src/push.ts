@@ -8,6 +8,7 @@ import { readFileSync } from "node:fs";
 import { rename, writeFile } from "node:fs/promises";
 import { connect, constants } from "node:http2";
 import { join } from "node:path";
+import { plainText } from "../../web/src/util/plain-text.ts";
 
 export const PUSH_TOPIC = "dev.yeyito.exocortex-phone";
 const TOKEN_RE = /^[0-9a-f]{32,200}$/;
@@ -63,21 +64,6 @@ export class PushDevices {
   }
 }
 
-/** The message as a banner shows it: words, without Markdown's marks. */
-export function plainText(markdown: string): string {
-  return markdown
-    .replace(/```[^\n]*\n?/g, "")
-    .replace(/!?\[([^\]]*)\]\(([^)\s]+)[^)]*\)/g, (_, text: string, url: string) => text || url)
-    .replace(/^[ \t]*#{1,6}[ \t]+/gm, "")
-    .replace(/^([ \t]*)[-*+][ \t]+/gm, "$1• ")
-    .replace(/^[ \t]*>[ \t]?/gm, "")
-    .replace(/(\*\*|__)(?=\S)([\s\S]*?\S)\1/g, "$2")
-    .replace(/(^|[^\w*])\*(?=\S)([^*\n]*[^\s*])\*(?!\w)/g, "$1$2")
-    .replace(/`([^`\n]+)`/g, "$1")
-    .replace(/\n{3,}/g, "\n\n")
-    .trim();
-}
-
 function clipBytes(text: string, max: number): string {
   if (Buffer.byteLength(text) <= max) return text;
   let out = "";
@@ -100,7 +86,7 @@ export function payload(m: PushMessage): object {
       sound: "default",
       "thread-id": m.convId,
       category: "message",
-      // Wakes the app to fetch the chat, so a tap opens it with the message there.
+      // Wakes the shell, which counts it on the badge and has a link ready for the tap.
       "content-available": 1,
     },
     convId: m.convId,

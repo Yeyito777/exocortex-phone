@@ -145,7 +145,7 @@ function ChatHeader({ convId }: { convId: string | null }) {
         modelMenuAction(app, convId, draftId),
         ...findInChatAction(app, convId),
         ...chatMenuActions(app, convId),
-        { label: "Reload conversation", icon: <IconRefresh />, run: () => app.requestLoad(convId) },
+        { label: "Reload conversation", icon: <IconRefresh />, run: () => void app.requestLoad(convId) },
         ...transcriptMenuActions(app, convId),
         { label: "Copy conversation id", detail: convId, icon: <IconCopy />, run: () => app.copy(convId) },
         discardDraftAction(app, draftId),

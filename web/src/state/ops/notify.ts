@@ -14,6 +14,9 @@
  *   (streaming → not streaming, `ownerTurnFinished`, no stop reason, nothing
  *   queued); the body is the final response.
  *
+ * While the app is away a sent message is iOS's own notification (ops/push.ts),
+ * where whale has this phone's token.
+ *
  * Never for a muted conversation, the chat on screen with the app active, or
  * more than once per conversation per 5 s. Title is the conversation title,
  * threadId + data carry the convId.
@@ -22,17 +25,19 @@ import { effect, signal } from "@preact/signals";
 import { RequestTimeoutError } from "../../daemon/client";
 import type { NotificationAuthorization } from "../../bridge/types";
 import { AGENT_MESSAGE_KIND, SENT_MESSAGE_KIND, type ConversationLoadedEvent, type ConversationSummary, type ConversationUpdatedEvent, type DisplayEntry, type Event } from "../../daemon/types";
+import { plainText } from "../../util/plain-text";
 import { clipText } from "../../util/text";
 import type { App } from "../app";
 import type { AssistantMsg } from "../transcript/model";
+import { PushLink } from "./push";
 
 export const THROTTLE_MS = 5_000;
 export const DENIED_MESSAGE = "Notifications are disabled in iPhone Settings.";
 const SNIPPET_MAX = 160;
+/** iOS shows a few lines, and all of it held down. */
+const MESSAGE_MAX = 800;
 const SNIPPET_TIMEOUT_MS = 3_000;
 const TAP_PENDING_MS = 120_000;
-/** iOS allows about 30 s. */
-const BACKGROUND_GRACE_MS = 25_000;
 /** load_conversation answers with this reqId prefix only feed a notification body. */
 export const SNIPPET_REQ_PREFIX = "notif-";
 
@@ -117,6 +122,12 @@ export function snippetFromText(text: string | null | undefined): string | null 
   return line.length > SNIPPET_MAX ? `${clipText(line, SNIPPET_MAX - 1)}…` : line;
 }
 
+/** A message of the agent's, whole: what a push of it shows. */
+export function messageBody(text: string | null | undefined): string | null {
+  const plain = text ? plainText(text.length > 4 * MESSAGE_MAX ? clipText(text, 4 * MESSAGE_MAX) : text) : "";
+  return plain.length > MESSAGE_MAX ? `${clipText(plain, MESSAGE_MAX - 1)}…` : plain || null;
+}
+
 /**
  * Last assistant text of a set of display entries (+ live tail). A user
  * message queued right behind the finished turn may already follow it, so
@@ -167,8 +178,7 @@ interface Delivery {
 export class CompletionNotifier {
   readonly authorization = signal<NotificationAuthorization | "unknown">("unknown");
   readonly error = signal<string | null>(null);
-  readonly pushToken = signal<{ token: string; environment: string; at: number } | null>(null);
-  readonly pushError = signal<string | null>(null);
+  readonly push: PushLink;
   /** Posted this session (for diagnostics). */
   readonly posted = signal(0);
   private readonly recent = new Map<string, Delivery>();
@@ -176,16 +186,20 @@ export class CompletionNotifier {
   private readonly disposers: (() => void)[] = [];
   private readonly inFlight = signal(0);
   private backgroundActive = false;
-  private readonly grace = signal(false);
-  private graceTimer: ReturnType<typeof setTimeout> | undefined;
+  /** Messages since he left that are not in the daemon's unread count. */
+  private readonly missed = signal(0);
   private badge = -1;
   private badgeTimer: ReturnType<typeof setTimeout> | null = null;
   private authRevision = 0;
   private toggleRevision = 0;
-  private pushRequested = false;
   private canPeek: Promise<boolean> | null = null;
 
-  constructor(private readonly app: App) {}
+  constructor(private readonly app: App) {
+    this.push = new PushLink(app, () => {
+      const on = this.enabled;
+      return !on ? false : this.authorization.value === "unknown" ? null : this.authorized;
+    }, (push) => void this.postPushed(push.convId, push.title, push.body));
+  }
 
   get enabled(): boolean {
     return this.app.settings.value.value.notifyOnComplete;
@@ -198,7 +212,6 @@ export class CompletionNotifier {
 
   start(): void {
     const { app } = this;
-    const b = app.bridge;
     this.disposers.push(
       // Permission may change in Settings. Wait for the foreground status
       // read before telling the daemon this phone can replace its fallback.
@@ -208,13 +221,6 @@ export class CompletionNotifier {
           this.authorization.value = "unknown";
         }
       }),
-      b.on("push.token", (e) => {
-        const v = { token: e.token, environment: e.environment, at: Date.now() };
-        this.pushToken.value = v;
-        this.pushError.value = null;
-        void app.persist.setJSON("push/token", v);
-      }),
-      b.on("push.error", (e) => { this.pushError.value = e.error; }),
       // Older daemons ignore peek and mark the chat read. Check once per
       // connection when notifications are enabled, before any snippet reads.
       effect(() => {
@@ -247,15 +253,13 @@ export class CompletionNotifier {
       }),
       // Badge: his unread messages over unmuted conversations (each unread one at least 1).
       effect(() => {
-        const n = app.sidebar.totals.value.messages;
+        if (app.appState.value !== "background") {
+          this.missed.value = 0;
+          this.badge = -1; // the shell counts pushes onto it while this page is suspended
+        }
+        const n = app.sidebar.totals.value.messages + this.missed.value;
         if (!app.sidebar.loaded.value) return;
         this.scheduleBadge(n, app.appState.value === "background");
-      }),
-      // Gone for a moment (a look at another app, the lock button mid-send): the link and what is on it stay up.
-      effect(() => {
-        clearTimeout(this.graceTimer);
-        this.grace.value = app.appState.value === "background";
-        if (this.grace.peek()) this.graceTimer = setTimeout(() => { this.grace.value = false; }, BACKGROUND_GRACE_MS);
       }),
       // Background grace while work that should notify (or the visible turn) is streaming.
       effect(() => {
@@ -266,18 +270,20 @@ export class CompletionNotifier {
           for (const c of app.sidebar.conversations.value.values()) if (c.streaming && !c.notificationsMuted) { other = true; break; }
         }
         // Ending the last stream can still leave a snippet read and native post in flight.
-        this.setBackgroundWork(visible || other || this.inFlight.value > 0 || this.grace.value);
+        // Gone for a moment (a look at another app, the lock button mid-send): the link and what is on it stay up.
+        const glance = app.appState.value === "background" && !app.away.value;
+        this.setBackgroundWork(glance || (!app.away.value && (visible || other)) || this.inFlight.value > 0);
       }),
     );
-    void app.persist.getJSON<{ token: string; environment: string; at: number }>("push/token").then((t) => { if (t && !this.pushToken.peek()) this.pushToken.value = t; });
+    void this.push.start();
     void this.refreshAuthorization();
   }
 
   dispose(): void {
     for (const d of this.disposers.splice(0)) d();
+    this.push.dispose();
     this.recent.clear();
     if (this.badgeTimer) clearTimeout(this.badgeTimer);
-    clearTimeout(this.graceTimer);
     if (this.backgroundActive) this.app.bridge.send("shell.setBackgroundWork", { active: false });
   }
 
@@ -289,7 +295,8 @@ export class CompletionNotifier {
       this.authorization.value = s.authorization;
       if (s.authorization === "denied" && this.enabled) this.error.value = DENIED_MESSAGE;
       else if (this.authorized && this.error.peek() === DENIED_MESSAGE) this.error.value = null;
-      void this.maybeRegisterPush();
+      if (this.enabled && this.authorized) void this.push.register();
+      else if (!this.enabled) void this.push.offer(s.authorization, () => this.setEnabled(true));
     } catch {
       // older shells / dev
     }
@@ -322,21 +329,8 @@ export class CompletionNotifier {
     }
     this.error.value = null;
     app.settings.update({ notifyOnComplete: true });
-    void this.maybeRegisterPush();
+    if (this.authorized) void this.push.register();
     return true;
-  }
-
-  /** push.register (feature-detected): the token is stored and shown; no relay exists yet (docs/PUSH.md). */
-  async maybeRegisterPush(force = false): Promise<void> {
-    const b = this.app.bridge;
-    if (!b.has("push.register") || (!force && (this.pushRequested || !this.enabled))) return;
-    if (!this.authorized) return;
-    this.pushRequested = true;
-    try {
-      await b.call("push.register");
-    } catch (err) {
-      this.pushError.value = err instanceof Error ? err.message : String(err);
-    }
   }
 
   // ── completion ────────────────────────────────────────────────────
@@ -367,7 +361,12 @@ export class CompletionNotifier {
     const { app } = this;
     if (!this.enabled || summary.notificationsMuted || summary.muted) return false;
     if (summary.folderId && app.sidebar.mutedFolders.peek().has(summary.folderId)) return false;
-    return !(app.appState.peek() === "active" && app.ui.page.peek() === "chat" && app.ui.openConvId.peek() === summary.id);
+    return !this.onScreen(summary.id);
+  }
+
+  private onScreen(convId: string): boolean {
+    const { app } = this;
+    return app.appState.peek() === "active" && app.ui.page.peek() === "chat" && app.ui.openConvId.peek() === convId;
   }
 
   private onUpdated(e: ConversationUpdatedEvent, prev: ConversationSummary | undefined): void {
@@ -378,6 +377,9 @@ export class CompletionNotifier {
     const settings = app.settings.value.peek();
     const kind = pingFor(e, prev, queued, !settings.showAllMessages && !settings.showTurnWork);
     if (!kind || !this.eligible(next)) return;
+    // Whale still has the open chat as being read, just after he left.
+    if (kind !== "error" && !next.unread && app.appState.peek() === "background") this.missed.value++;
+    if (kind === "sent" && this.push.live.peek() && app.appState.peek() === "background") return;
     const now = Date.now();
     const last = this.recent.get(next.id);
     if (last && now - last.at <= THROTTLE_MS) {
@@ -391,6 +393,34 @@ export class CompletionNotifier {
     if (this.recent.size > 100) for (const [k, t] of this.recent) if (now - t.at > 60_000) this.recent.delete(k);
     this.inFlight.value++;
     void this.post(next, delivery, kind).finally(() => { this.inFlight.value--; });
+  }
+
+  /** A push that arrived with the app in front of him, where iOS shows nothing by itself. */
+  private async postPushed(convId: string, title: string, body: string): Promise<void> {
+    const row = this.app.sidebar.conversations.peek().get(convId);
+    if (row ? !this.eligible(row) : this.onScreen(convId)) return;
+    const now = Date.now();
+    const last = this.recent.get(convId);
+    if (last && now - last.at <= THROTTLE_MS) return;
+    const delivery = { at: now, pending: true };
+    this.recent.set(convId, delivery);
+    await this.deliver(convId, title, body, row?.ownerChat === true, delivery).catch(() => this.recent.delete(convId));
+  }
+
+  /** Hands one notification to iOS. */
+  private async deliver(convId: string, title: string, body: string, ownerChat: boolean, delivery: Delivery): Promise<void> {
+    const id = `done-${convId}-${delivery.at}`;
+    await this.app.bridge.call("notifications.post", {
+      id, title, body, threadId: convId, category: "message",
+      // A collapsed folder may be absent from the first-paint sidebar.
+      data: { convId, ownerChat },
+    });
+    delivery.pending = false;
+    delete delivery.fallback;
+    // Thread cleanup may have run while iOS was still adding this request.
+    // Remove by id so a newer notification for the chat is left alone.
+    if (this.recent.get(convId) !== delivery) this.app.bridge.send("notifications.remove", { ids: [id] });
+    this.posted.value += 1;
   }
 
   private undelivered(id: string, delivery: Delivery): Promise<void> | void {
@@ -418,23 +448,9 @@ export class CompletionNotifier {
     }
     // A failed turn without a readable error has no banner to throttle.
     if (kind === "error" && !found) return this.undelivered(summary.id, delivery);
-    const id = `done-${summary.id}-${delivery.at}`;
     const body = found ?? (kind === "sent" ? "New message" : "Response finished");
     try {
-      await this.app.bridge.call("notifications.post", {
-        id,
-        title: notificationTitle(summary.title),
-        body,
-        threadId: summary.id,
-        // A collapsed folder may be absent from the first-paint sidebar.
-        data: { convId: summary.id, ownerChat: summary.ownerChat === true },
-      });
-      delivery.pending = false;
-      delete delivery.fallback;
-      // Thread cleanup may have run while iOS was still adding this request.
-      // Remove by id so a newer notification for the chat is left alone.
-      if (this.recent.get(summary.id) !== delivery) this.app.bridge.send("notifications.remove", { ids: [id] });
-      this.posted.value += 1;
+      await this.deliver(summary.id, notificationTitle(summary.title), body, summary.ownerChat === true, delivery);
     } catch {
       // A rejected native post shouldn't throttle the next message.
       return this.undelivered(summary.id, delivery);
@@ -457,8 +473,8 @@ export class CompletionNotifier {
   }
 
   /**
-   * The first line of what it pings for: the sent message, his reply, or the
-   * final response; from the local transcript, else a short read.
+   * What it pings for: the sent message or his reply, or the first line of an
+   * error or a final response; from the local transcript, else a short read.
    */
   private async snippet(convId: string, kind: PingKind = "finished"): Promise<string | null> {
     const { app } = this;
@@ -481,10 +497,10 @@ export class CompletionNotifier {
       const all = s?.loaded ? [...s.messages, ...s.tail] : [];
       for (let i = all.length - 1; i >= 0; i--) {
         const m = all[i]!;
-        if (kind === "sent" && m.kind === "system" && m.metadata?.kind === SENT_MESSAGE_KIND) return snippetFromText(m.text);
+        if (kind === "sent" && m.kind === "system" && m.metadata?.kind === SENT_MESSAGE_KIND) return messageBody(m.text);
         if (kind === "reply" && m.kind === "assistant" && m.metadata?.ownerReply === true) {
           for (let j = i; j >= 0 && all[j]!.kind === "assistant"; j--) {
-            const t = snippetFromText(lastAssistantText([{ type: "ai", blocks: (all[j] as AssistantMsg).blocks, metadata: null }]));
+            const t = messageBody(lastAssistantText([{ type: "ai", blocks: (all[j] as AssistantMsg).blocks, metadata: null }]));
             if (t) return t;
           }
           break;
@@ -511,8 +527,8 @@ export class CompletionNotifier {
         { type: "load_conversation", reqId, convId, requestedAt: Date.now(), turns: kind === "finished" ? 1 : 3, peek: true },
         { timeoutMs: SNIPPET_TIMEOUT_MS, waitForReady: false, accept: (ev) => ev.type === "conversation_loaded" },
       );
-      if (kind === "sent") return snippetFromText(lastSentText(e.entries));
-      if (kind === "reply") return snippetFromText(lastReplyText(e.entries));
+      if (kind === "sent") return messageBody(lastSentText(e.entries));
+      if (kind === "reply") return messageBody(lastReplyText(e.entries));
       if (kind === "error") return snippetFromText(lastErrorText(e.entries));
       return snippetFromText(lastAssistantText(e.entries, e.pendingAI));
     } catch {

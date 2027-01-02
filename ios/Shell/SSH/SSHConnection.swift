@@ -216,6 +216,7 @@ final class SSHConnection {
         attempt = 0
         lastError = nil
         connectedAt = Date()
+        activity.touch()
         session.root.closeFuture.whenComplete { [weak self] _ in
             Task { @MainActor in self?.connectionLost(generation: generation) }
         }
@@ -342,13 +343,21 @@ final class SSHConnection {
         if !alive { reconnectNow(reason: reason) }
     }
 
-    /// Foreground: reconnect immediately if down, otherwise verify the link.
-    func appDidBecomeActive() {
+    /// The app runs again, in front of him or woken by iOS. A socket that was
+    /// suspended with the app rarely says that it is dead, so it must answer,
+    /// and the longer it was silent the less time it gets: after some minutes a
+    /// new link is faster than asking.
+    func wake() async {
         guard !userDisconnected else { return }
         if isConnected {
+            let silence = activity.silence
+            guard let limit = SSHConfiguration.wakeDeadlines.first(where: { silence < $0.silence }) else {
+                reconnectNow(reason: "New link after the app was suspended")
+                return
+            }
             probeToken &+= 1
             probeInFlight = false
-            Task { await probe(timeout: SSHConfiguration.quickProbeTimeout, reason: "No answer right after foreground") }
+            await probe(timeout: limit.answer, reason: "No answer after waking")
         } else if phase != .connecting {
             connect()
         }
@@ -384,7 +393,7 @@ final class SSHConnection {
             let originator = try SocketAddress(ipAddress: "127.0.0.1", port: 0)
             let settings = SSHChannelType.DirectTCPIP(
                 targetHost: SSHConfiguration.targetHost,
-                targetPort: port,
+                targetPort: SSHConfiguration.targetPort(port),
                 originatorAddress: originator
             )
             nonisolated(unsafe) let unsafeClient = client
@@ -480,7 +489,8 @@ final class LinkActivity: @unchecked Sendable {
     private let lock = NSLock()
     private var last: UInt64 = 0
 
-    static func now() -> UInt64 { DispatchTime.now().uptimeNanoseconds }
+    /// Runs on while the phone sleeps.
+    static func now() -> UInt64 { clock_gettime_nsec_np(CLOCK_MONOTONIC_RAW) }
 
     func touch() {
         let now = Self.now()
@@ -491,4 +501,7 @@ final class LinkActivity: @unchecked Sendable {
         lock.lock(); defer { lock.unlock() }
         return last
     }
+
+    /// Seconds since anything arrived.
+    var silence: Double { Double(Self.now() &- lastInbound) / 1e9 }
 }

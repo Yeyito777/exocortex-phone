@@ -14,7 +14,7 @@ settings:
     CODE_SIGN_STYLE: Automatic
     MARKETING_VERSION: 1.0.0
     # The shell build number; the updater compares it to a release's minShellBuild.
-    CURRENT_PROJECT_VERSION: 102
+    CURRENT_PROJECT_VERSION: 103
 packages:
   # Pins proven on the device by the previous app (exocortex-phone-client).
   Citadel:
@@ -37,6 +37,7 @@ targets:
       - path: Shell
         excludes:
           - Info.plist
+          - Exocortex.entitlements
       - path: Shared
     dependencies:
       - target: VoiceWidgets
@@ -54,6 +55,7 @@ targets:
         PRODUCT_NAME: Exocortex
         GENERATE_INFOPLIST_FILE: NO
         INFOPLIST_FILE: Shell/Info.plist
+        CODE_SIGN_ENTITLEMENTS: Shell/Exocortex.entitlements
         TARGETED_DEVICE_FAMILY: "1"
         SUPPORTS_MACCATALYST: NO
         SUPPORTS_MAC_DESIGNED_FOR_IPHONE_IPAD: NO

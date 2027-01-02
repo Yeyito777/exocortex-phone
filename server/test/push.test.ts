@@ -4,7 +4,8 @@ import { rm } from "node:fs/promises";
 import { createServer, type Http2Server, type IncomingHttpHeaders } from "node:http2";
 import type { AddressInfo } from "node:net";
 import { startServer } from "../src/app.ts";
-import { apnsToken, payload, plainText, pushAll, PushDevices, type PushDevice } from "../src/push.ts";
+import { plainText } from "../../web/src/util/plain-text.ts";
+import { apnsToken, payload, pushAll, PushDevices, type PushDevice } from "../src/push.ts";
 import { Store } from "../src/store.ts";
 import { rawRequest, tempStateDir } from "./helpers.ts";
 
@@ -112,7 +113,7 @@ test("the phone registers over the server, and a typed reply reaches its chat on
   expect(await send("PUT", "/v1/reply/r1?conv=c-1", "yes, book it")).toBe(502);
   fail = false;
   expect(await send("PUT", "/v1/reply/r1?conv=c-1", "yes, book it")).toBe(200);
-  expect(queued).toEqual([{ queueId: "push-reply-r1", convId: "c-1", text: "yes, book it" }]);
+  expect(queued).toEqual([{ queueId: "push-reply-r1", convId: "c-1", text: "yes, book it", read: true }]);
   expect(await send("PUT", "/v1/reply/r1?conv=../x", "yes")).toBe(400);
   expect(await send("PUT", "/v1/reply/r1?conv=c-1", "  ")).toBe(400);
 });

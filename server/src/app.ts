@@ -143,7 +143,7 @@ async function replyRoute(req: Request, daemon: AppOptions["daemon"]): Promise<R
   if (!text) return jsonResponse(400, { error: "empty_body" });
   if (!daemon) return jsonResponse(503, { error: "replies_disabled" });
   try {
-    await daemon.queue({ queueId: `push-reply-${id}`, convId, text });
+    await daemon.queue({ queueId: `push-reply-${id}`, convId, text, read: true });
     return jsonResponse(200, { ok: true });
   } catch (err) {
     return jsonResponse(502, { error: err instanceof Error ? err.message : String(err) });

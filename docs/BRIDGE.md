@@ -164,14 +164,15 @@ whether to post; e.g. it suppresses notifications for the chat on screen).
 |---|---|---|
 | `notifications.status` | — | `{ authorization: "notDetermined"\|"denied"\|"authorized"\|"provisional"\|"ephemeral" }` |
 | `notifications.request` | — | same as status |
-| `notifications.post` | `{ id, title, body, threadId?, subtitle?, data?, sound? = true }` | `null` |
+| `notifications.post` | `{ id, title, body, threadId?, subtitle?, data?, sound? = true, category? }` | `null` — `category: "message"` (build 103) adds the reply field; the shell sends the reply itself (`docs/PUSH.md`) |
 | `notifications.remove` | `{ ids?: string[], threadId? }` | `null` — delivered + pending |
 | `notifications.setBadge` | `{ count }` | `null` |
 | `push.register` | — | `null` — requests an APNs token; result arrives as event |
 
 Events: `{ type: "notifications.tapped", tap: NotificationTap }` where
 `NotificationTap = { id, threadId?, data? }`; `{ type: "push.token", token, environment: "development"\|"production" }`;
-`{ type: "push.error", error }`; `{ type: "push.received", data }` (foreground).
+`{ type: "push.error", error }`; `{ type: "push.received", data }` (the payload; a push
+iOS delivers with the app in front is shown only if the page posts it).
 
 ### audio (voice messages)
 
@@ -181,7 +182,7 @@ them**, so a failed transcription never loses audio.
 | method | params | result |
 |---|---|---|
 | `audio.permission` | `{ request? }` | `{ status: "undetermined"\|"denied"\|"granted" }` |
-| `audio.start` | — | `{ recordingId }` — 16 kHz mono 16-bit PCM WAV (`audio/wav`, the format the daemon's `transcribe_audio` is proven with; it uploads as `audio.wav`), keeps screen awake while recording. Always pass `Recording.mimeType` along rather than assuming a format. |
+| `audio.start` | — | `{ recordingId, startMs? }` (`startMs`: how long the microphone took, build 103) — 16 kHz mono 16-bit PCM WAV (`audio/wav`, the format the daemon's `transcribe_audio` is proven with; it uploads as `audio.wav`), keeps screen awake while recording. Always pass `Recording.mimeType` along rather than assuming a format. |
 | `audio.stop` | — | `Recording` |
 | `audio.cancel` | — | `null` — discards the current recording |
 | `audio.list` | — | `{ recordings: Recording[] }` — preserved recordings. Rejects if the recording directory is inaccessible. |

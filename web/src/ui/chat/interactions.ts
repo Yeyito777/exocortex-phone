@@ -63,6 +63,16 @@ export function onTranscriptClick(e: MouseEvent, app: App, store: TranscriptStor
   }
 }
 
+/** With the keyboard up, a tap on a message puts the keyboard away instead of opening the message's actions. */
+export function onlyDismisses(target: HTMLElement): boolean {
+  const message = target.closest(".bubble, .meta-line");
+  if (!message) return false;
+  const control = target.closest("a, button, [data-href], [data-file], .thumb");
+  if (control && control !== message) return false;
+  if (document.activeElement instanceof HTMLTextAreaElement) document.activeElement.blur();
+  return true;
+}
+
 /** Copying a selection that contains rendered math yields the LaTeX source. */
 export function onTranscriptCopy(e: ClipboardEvent): void {
   const sel = getSelection();

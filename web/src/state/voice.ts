@@ -288,6 +288,8 @@ export class VoiceStore {
     if (mode === "dictation") this.dismissKeyboard();
     this.app.voiceNotes.stop();
     const attempt = ++this.attemptSeq;
+    const pressed = performance.now();
+    this.micMs = 0;
     this.live.value = { draftId, mode, storage: this.reserve(draftId), phase: "permission", segments: [], current: null, currentStartedAt: 0, attempt };
     let granted = false;
     try {
@@ -301,7 +303,11 @@ export class VoiceStore {
       return;
     }
     await this.startSegment(attempt);
+    if (this.live.peek()?.attempt === attempt) this.micMs = Math.round(performance.now() - pressed);
   }
+
+  /** From the last touch on the microphone to recording (ops/startup.ts reports it). */
+  micMs = 0;
 
   // audio.stop and audio.cancel target the single native recorder. Wait for
   // its ID before acting on a pause, interruption or page exit during start.

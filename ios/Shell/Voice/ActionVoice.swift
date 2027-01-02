@@ -87,7 +87,7 @@ final class ActionVoice {
         let began = Date()
         willStartRecording()
         // A process iOS just woke may hold a link that died while it slept.
-        ssh.appDidBecomeActive()
+        Task { await ssh.wake() }
         let startedAt = Date()
         // Set before the first suspension: a delivery finishing meanwhile must not end the new activity.
         self.startedAt = startedAt
@@ -182,10 +182,10 @@ final class ActionVoice {
             Task { @MainActor in self?.drainTask?.cancel() }
         }
         scheduleBackgroundRetry()
-        ssh.appDidBecomeActive()
-        drain()
         nonisolated(unsafe) let task = task
         Task { [weak self] in
+            await self?.ssh.wake()
+            self?.drain()
             await self?.drainTask?.value
             task.setTaskCompleted(success: true)
         }

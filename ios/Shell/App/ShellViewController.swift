@@ -81,6 +81,7 @@ final class ShellViewController: UIViewController, EventDispatchTarget {
         ])
         view = root
         statusBarStyle = shell.appearance.statusBarStyle
+        overrideUserInterfaceStyle = shell.appearance.interfaceStyle
     }
 
     override func viewDidLoad() {
@@ -132,6 +133,7 @@ final class ShellViewController: UIViewController, EventDispatchTarget {
         webView.underPageBackgroundColor = color
         webView.scrollView.backgroundColor = color
         statusBarStyle = appearance.statusBarStyle
+        overrideUserInterfaceStyle = appearance.interfaceStyle
         setNeedsStatusBarAppearanceUpdate()
     }
 

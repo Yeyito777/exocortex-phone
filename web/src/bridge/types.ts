@@ -16,6 +16,9 @@ export interface NotificationTap {
   data?: unknown;
 }
 
+/** The first shell that pushes wake, that takes replies in a notification and that checks the link itself on the way back. */
+export const PUSH_SHELL = 103;
+
 export interface Hello {
   bridgeVersion: 1;
   shell: { version: string; build: number };
@@ -117,7 +120,7 @@ export interface BridgeMethods {
 
   "notifications.status": [undefined, { authorization: NotificationAuthorization }];
   "notifications.request": [undefined, { authorization: NotificationAuthorization }];
-  "notifications.post": [{ id: string; title: string; body: string; threadId?: string; subtitle?: string; data?: unknown; sound?: boolean }, null];
+  "notifications.post": [{ id: string; title: string; body: string; threadId?: string; subtitle?: string; category?: "message"; data?: unknown; sound?: boolean }, null];
   "notifications.remove": [{ ids?: string[]; threadId?: string }, null];
   "notifications.setBadge": [{ count: number }, null];
   "push.register": [undefined, null];

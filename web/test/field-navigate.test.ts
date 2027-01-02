@@ -229,9 +229,9 @@ for (const stale of ["success", "error"] as const) {
 
 test("a clipped banner sends only whole characters to the native shell", async () => {
   const { bridge, daemon } = await setup();
-  const prefix = "a".repeat(158);
+  const prefix = "a".repeat(798);
   daemon.on("load_conversation", (cmd, d) => d.reply(cmd, loaded("b", [{
-    type: "system", text: "\n### \n> **" + prefix + "📎 more\nsecond line",
+    type: "system", text: "\n### \n> **" + prefix + "📎** more\nsecond line",
     metadata: { startedAt: 3, endedAt: 3, model: "m", tokens: 0, kind: "sent_message", sent: { route: "phone" } },
   }])));
   daemon.push({ type: "conversation_updated", summary: summary("b"), ownerMessage: true });

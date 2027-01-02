@@ -11,13 +11,23 @@ final class Notifications: NSObject, UNUserNotificationCenterDelegate {
     /// Delivers taps: before the first `shell.hello` they become
     /// `hello.launch.notificationTap`, afterwards `notifications.tapped` events.
     var onTap: (JSONValue) -> Void = { _ in }
+    /// A reply typed into a notification: its text and its conversation.
+    var onReply: (String, String) async -> Void = { _, _ in }
 
     nonisolated private static let dataKey = "exoData"
+    /// A message to the owner; it can be answered from the notification.
+    nonisolated static let messageCategory = "message"
+    nonisolated private static let replyAction = "reply"
 
     init(events: EventHub) {
         self.events = events
         super.init()
         center.delegate = self
+        let reply = UNTextInputNotificationAction(identifier: Self.replyAction, title: "Reply", options: [],
+                                                  textInputButtonTitle: "Send", textInputPlaceholder: "Message")
+        center.setNotificationCategories([
+            UNNotificationCategory(identifier: Self.messageCategory, actions: [reply], intentIdentifiers: []),
+        ])
     }
 
     func status() async -> JSONValue {
@@ -37,6 +47,7 @@ final class Notifications: NSObject, UNUserNotificationCenterDelegate {
         content.body = try params.string("body")
         if let subtitle = try params.optionalString("subtitle") { content.subtitle = subtitle }
         if let threadId = try params.optionalString("threadId") { content.threadIdentifier = threadId }
+        if let category = try params.optionalString("category") { content.categoryIdentifier = category }
         if try params.optionalBool("sound") ?? true { content.sound = .default }
         if let data = params["data"] {
             content.userInfo = [Self.dataKey: String(decoding: try data.jsonData(), as: UTF8.self)]
@@ -77,6 +88,18 @@ final class Notifications: NSObject, UNUserNotificationCenterDelegate {
 
     func setBadge(_ count: Int) async throws {
         try await center.setBadgeCount(max(0, count))
+    }
+
+    /// For what happens while the page, which knows the real count, is suspended.
+    func changeBadge(by delta: Int) async {
+        try? await setBadge(UIApplication.shared.applicationIconBadgeNumber + delta)
+    }
+
+    /// He answered a chat from its notification: the rest of it is read too.
+    func answered(threadId: String) async {
+        let rest = await center.deliveredNotifications().filter { $0.request.content.threadIdentifier == threadId }.count
+        await remove(ids: nil, threadId: threadId)
+        await changeBadge(by: -1 - rest)
     }
 
     // MARK: Push
@@ -129,10 +152,10 @@ final class Notifications: NSObject, UNUserNotificationCenterDelegate {
         willPresent notification: UNNotification,
         withCompletionHandler completionHandler: @escaping (UNNotificationPresentationOptions) -> Void
     ) {
-        // The web app decides whether to post; once posted, always show.
-        // (Remote payloads reach the page as `push.received` via the app
-        // delegate's didReceiveRemoteNotification.)
-        completionHandler([.banner, .sound, .list])
+        // The page decides: a remote push reaches it as `push.received` and
+        // it posts its own notice, or none when he is reading that chat.
+        let remote = notification.request.trigger is UNPushNotificationTrigger
+        completionHandler(remote ? [] : [.banner, .sound, .list])
     }
 
     nonisolated func userNotificationCenter(
@@ -142,6 +165,16 @@ final class Notifications: NSObject, UNUserNotificationCenterDelegate {
     ) {
         let value = Self.tapValue(response)
         let done = UncheckedSendable(completionHandler)
+        if response.actionIdentifier == Self.replyAction {
+            let text = (response as? UNTextInputNotificationResponse)?.userText.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+            let convId = value.objectValue?["data"]?.objectValue?["convId"]?.stringValue ?? response.notification.request.content.threadIdentifier
+            // iOS lets the app run until the handler is called, on the main thread.
+            Task { @MainActor [weak self] in
+                if !text.isEmpty, !convId.isEmpty { await self?.onReply(text, convId) }
+                done.value()
+            }
+            return
+        }
         // UIKit delivers this on the main thread; hop there if it ever doesn't.
         let deliver: @MainActor @Sendable () -> Void = { [weak self] in
             self?.onTap(value)

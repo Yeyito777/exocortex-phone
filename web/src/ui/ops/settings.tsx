@@ -31,8 +31,8 @@ function NotificationsSection() {
   const on = app.settings.value.value.notifyOnComplete;
   const auth = n.authorization.value;
   const error = n.error.value ?? (on && auth === "denied" ? DENIED_MESSAGE : null);
-  const token = n.pushToken.value;
-  const pushErr = n.pushError.value;
+  const token = n.push.token.value;
+  const pushErr = n.push.error.value;
   return (
     <>
       <SwitchRow
@@ -42,9 +42,6 @@ function NotificationsSection() {
         onToggle={() => { app.haptic("selection"); void n.setEnabled(!on); }}
       />
       {error && <div class="meta error-text ops-settings-note">{error}</div>}
-      <div class="meta ops-settings-note">
-        Delivered while the app holds its live SSH connection: in the foreground, and for a short grace period after you leave it with a turn running. iOS suspends the connection after that; remote push delivery needs a relay on whale that does not exist yet.
-      </div>
       {app.bridge.has("push.register") && (token || pushErr) && (
         <Field label={`Push token${token ? ` (${token.environment})` : ""}`} value={token ? token.token : `Unavailable: ${pushErr}`} mono copy={!!token} />
       )}

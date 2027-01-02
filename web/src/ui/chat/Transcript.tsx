@@ -40,7 +40,7 @@ import { chatDayLabel, footerMetadata, isTerminalNotice, segmentMetadata } from 
 import { isHiddenMsg, MessageRow, pendingAsMsg } from "./messages";
 import { useLocalDay } from "../time";
 import { orderQueued, QueuedRow } from "../turns/QueuedRow";
-import { onTranscriptClick, onTranscriptCopy } from "./interactions";
+import { onlyDismisses, onTranscriptClick, onTranscriptCopy } from "./interactions";
 import { registerTranscriptControl } from "./control";
 import { openFileLink } from "./filelinks";
 import { closeFoldsOnShowAll, disclosureSet, loadDisclosures } from "./expansion";
@@ -1170,6 +1170,11 @@ function TranscriptBody({ store, state, previewing }: { store: TranscriptStore; 
     if (y > dragY.current + 24 && y > innerHeight - kb.height - 24) (document.activeElement as HTMLElement).blur();
   };
 
+  // WebKit takes the focus off the composer before the click arrives, so what the tap is for is read as the finger lands.
+  const typing = useRef(false);
+  const onPointerDown = () => { typing.current = document.activeElement instanceof HTMLTextAreaElement; };
+  const onClickCapture = (e: MouseEvent) => { if (typing.current && onlyDismisses(e.target as HTMLElement)) e.stopPropagation(); typing.current = false; };
+
   const loading = store.loading.value;
   const visibleRows = rows.slice(lo, hi);
   const rowView = (r: Row) => <MessageRow key={r.msg.key} msg={r.msg} store={store} meta={r.meta} fold={r.fold} run={r.run} merged={r.merged} gutter={r.gutter} note={r.note} chat={chat} hidden={r.chatHidden} reaction={r.reaction ?? null} group={groupPlace(groups?.get(r.msg.key))} />;
@@ -1181,6 +1186,8 @@ function TranscriptBody({ store, state, previewing }: { store: TranscriptStore; 
         class={`transcript${placed ? " placed" : ""}${chat ? " chat" : ""}${more ? " bottom" : ""}${swipeable ? " swipe-reply" : ""}`}
         ref={scroller}
         onScroll={onScroll}
+        onPointerDownCapture={onPointerDown}
+        onClickCapture={onClickCapture}
         onClick={(e) => onTranscriptClick(e, app, store)}
         onCopy={(e) => onTranscriptCopy(e as ClipboardEvent)}
         onTouchStart={onTouchStart}

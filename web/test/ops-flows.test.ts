@@ -269,7 +269,7 @@ describe("completion notifications (§16)", () => {
     const { app, bridge } = await ready();
     bridge.handlers["push.register"] = () => { bridge.emit({ type: "push.token", token: "abc", environment: "development" }); return null; };
     await app.ops.notify.setEnabled(true);
-    await until(() => app.ops.notify.pushToken.value?.token === "abc");
+    await until(() => app.ops.notify.push.token.value?.token === "abc");
     await app.persist.flush();
     expect(JSON.parse(bridge.storage.get("push/token")!)).toMatchObject({ token: "abc" });
   });

@@ -109,8 +109,11 @@ final class AudioRecorder: NSObject, AVAudioPlayerDelegate {
         guard status == .granted else { throw BridgeError(.denied, "Microphone access is denied") }
         guard current == nil else { throw BridgeError.failed("A recording is already in progress") }
         stopPlayback()
+        let began = Date()
 
         let session = AVAudioSession.sharedInstance()
+        // The page's taps (start, lock, discard) stay felt while the microphone is open.
+        try? session.setAllowHapticsAndSystemSoundsDuringRecording(true)
         do {
             // `.spokenAudio` / `.duckOthers` are playback-only and make
             // `.record` setup fail with OSStatus -50 (learned in the old app).
@@ -161,7 +164,7 @@ final class AudioRecorder: NSObject, AVAudioPlayerDelegate {
         setRecordingAwake(true)
         startMetering()
         log.info("recording \(id, privacy: .public)")
-        return ["recordingId": .string(id)]
+        return ["recordingId": .string(id), "startMs": .int(Int(Date().timeIntervalSince(began) * 1000))]
     }
 
     func stop() throws -> JSONValue {

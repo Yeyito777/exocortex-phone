@@ -91,6 +91,8 @@ export interface DaemonClientOptions {
   idleProbeMs?: number;
   probeTimeoutMs?: number;
   backoffMs?: readonly number[];
+  /** The shell checks or replaces the link when the app comes back (SSHConnection.wake). */
+  shellWakesLink?: boolean;
   log?: (level: "debug" | "info" | "warn" | "error", message: string, data?: unknown) => void;
 }
 
@@ -104,6 +106,7 @@ const RETURN_DEADLINES_MS: readonly (readonly [awayMs: number, answerMs: number]
 
 /** What the last return to the app did with the link (ops/startup.ts reports it). */
 export interface ResumeLink {
+  at: number;
   awayMs: number;
   /** The link that was there answered after this long. */
   answeredMs?: number;
@@ -203,6 +206,7 @@ export class DaemonClient {
       handshakeTimeoutMs: options.handshakeTimeoutMs ?? 20_000,
       idleProbeMs: options.idleProbeMs ?? 25_000,
       probeTimeoutMs: options.probeTimeoutMs ?? 8_000,
+      shellWakesLink: options.shellWakesLink ?? false,
       backoffMs: options.backoffMs ?? [250, 500, 1000, 2000, 4000, 8000],
     };
     this.log = options.log ?? (() => {});
@@ -294,7 +298,12 @@ export class DaemonClient {
 
   private async comeBack(awayMs: number): Promise<void> {
     if (this.stopped) return;
-    this.resumed = { awayMs };
+    this.resumed = { at: Date.now(), awayMs };
+    // Its own check began before this page even ran again.
+    if (this.opts.shellWakesLink) {
+      if (!this.channelId) { this.attempt = 0; this.connectSoon(0); }
+      return;
+    }
     const ssh = this.sshS.peek()?.state;
     if (this.channelId) {
       const answerMs = RETURN_DEADLINES_MS.find(([away]) => awayMs < away)?.[1];
@@ -539,6 +548,7 @@ export class DaemonClient {
     if (error && error !== "stopped") this.errorS.value = error;
     this.sidebarFirstPage = null;
     this.probing = null;
+    if (this.resumed && Date.now() - this.resumed.at < 5_000) this.resumed.fresh = true;
     this.writeChain = Promise.resolve();
     for (const [id, p] of this.pending) {
       if (retry && p.stop) continue;

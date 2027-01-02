@@ -35,6 +35,8 @@ the shell's minimal HTTP client stays trivial.
 | `GET /v1/voice/<id>` | `{ state, error? }`, 404 if whale doesn't hold it |
 | `DELETE /v1/voice/<id>` | Removes whale's copy |
 | `PUT /v1/secret/<NAME>[?replace=1]` | Saves the body as a secret with whale's `secrets` CLI (`EXO_PHONE_SECRET_COMMAND`, value on stdin, never logged); 200 saved, 409 the name exists (and no `replace`), 503 without the command |
+| `PUT /v1/push/device` | `{ token, environment, device }`: this install's APNs token; `DELETE …?device=` takes it back. See `docs/PUSH.md` |
+| `PUT /v1/reply/<id>?conv=<convId>` | A reply typed into a notification (text body), queued as the owner's message; the same id is one message |
 | `GET /v1/health` | `{ ok: true, current, waiters }` |
 
 Every request is logged to the journal (`journalctl --user -u exocortex-phone-updates`:

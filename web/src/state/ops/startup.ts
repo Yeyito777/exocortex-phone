@@ -55,6 +55,11 @@ export function reportResume(bridge: Bridge, data: Record<string, unknown>): voi
   void send(bridge, "resume", data);
 }
 
+/** How long a message took from his tap to whale having it, no content. `micMs`: from touching the microphone to recording. */
+export function reportSend(bridge: Bridge, data: { ms: number; queued?: 1; voice?: 1; micMs?: number }): void {
+  void send(bridge, "send", data);
+}
+
 /** One gesture's frame timings (ui/frame-probe.ts). */
 export function reportFrames(bridge: Bridge, message: string, data: Record<string, unknown>): void {
   void send(bridge, "frames", data, message);

@@ -10,6 +10,8 @@ struct Appearance: Codable {
 
     var backgroundColor: UIColor { UIColor(hex: backgroundHex) ?? .black }
     var statusBarStyle: UIStatusBarStyle { statusBar == "dark" ? .darkContent : .lightContent }
+    /// The keyboard and menus match the theme, whatever iOS itself is set to.
+    var interfaceStyle: UIUserInterfaceStyle { statusBar == "dark" ? .light : .dark }
 
     static let defaultsKey = "exo.appearance"
 
@@ -38,6 +40,7 @@ final class Shell {
     let notifications: Notifications
     let audio: AudioRecorder
     let voice: ActionVoice
+    let replies: NotificationReplies
     let media = MediaPicker()
     let haptics = Haptics()
     private(set) var bridge: Bridge!
@@ -58,6 +61,8 @@ final class Shell {
     private var backgroundWorkActive = false
     private var backgroundWorkReason = "Exocortex background work"
     private var backgroundTask: UIBackgroundTaskIdentifier = .invalid
+    /// iOS allows about 30 seconds for a push.
+    private static let pushWindow: TimeInterval = 15
 
     private init() {
         let appSupport = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
@@ -68,11 +73,13 @@ final class Shell {
         notifications = Notifications(events: events)
         audio = AudioRecorder(events: events, appSupport: appSupport)
         voice = ActionVoice(ssh: ssh, reporter: updater.reporter, notifications: notifications, events: events, appSupport: appSupport)
+        replies = NotificationReplies(ssh: ssh, notifications: notifications, reporter: updater.reporter, appSupport: appSupport)
         bridge = Bridge(shell: self)
         migrateLegacyData()
 
         updater.reloadPage = { [weak self] in self?.reloadPage() }
         notifications.onTap = { [weak self] tap in self?.notificationTapped(tap) }
+        notifications.onReply = { [weak self] text, convId in await self?.replies.send(text, to: convId) }
         audio.setRecordingAwake = { [weak self] awake in
             self?.recordingAwake = awake
             self?.applyIdleTimer()
@@ -226,6 +233,20 @@ final class Shell {
         }
     }
 
+    /// A push arrived. Away, iOS woke the shell for it, but WebKit keeps the page
+    /// suspended: have a live link ready for the tap, and count it on the icon.
+    func pushReceived(_ userInfo: [AnyHashable: Any]) async -> UIBackgroundFetchResult {
+        notifications.didReceiveRemote(userInfo)
+        guard UIApplication.shared.applicationState == .background else { return .noData }
+        // Just after he left the page still runs, and counts for itself.
+        if backgroundTask == .invalid { await notifications.changeBadge(by: 1) }
+        await ssh.wake()
+        await replies.drain()
+        let deadline = Date().addingTimeInterval(Self.pushWindow)
+        while !ssh.isConnected, Date() < deadline { try? await Task.sleep(for: .milliseconds(100)) }
+        return .newData
+    }
+
     private func beginBackgroundTask(name: String) {
         guard backgroundTask == .invalid else { return }
         backgroundTask = UIApplication.shared.beginBackgroundTask(withName: name) { [weak self] in
@@ -245,6 +266,8 @@ final class Shell {
 
     func appStateChanged(_ state: String) {
         guard state != appState else { return }
+        // The link starts with the way back in, not once the app is there.
+        if appState == "background" || state == "active" { Task { await ssh.wake() } }
         appState = state
         log.info("app state \(state, privacy: .public)")
         events.emit("app.state", ["state": .string(state)])
@@ -252,9 +275,9 @@ final class Shell {
         case "active":
             endBackgroundTask()
             haptics.prepareAll()
-            ssh.appDidBecomeActive()
             updater.appDidBecomeActive()
             voice.appDidBecomeActive()
+            Task { await replies.drain() }
         case "background":
             audio.interruptRecording(reason: "background")
             // The `audio` background mode is for the Action Button's recording only.
