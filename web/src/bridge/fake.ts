@@ -1,6 +1,7 @@
 import { BaseBridge } from "./base";
 import type { BridgeEvent, Hello, MediaFile, Recording, SSHState, UpdateStatus } from "./types";
 import { V1_METHODS } from "./methods";
+import { LANE_PORT } from "../daemon/lane";
 
 /** Server side of one fake channel, handed to `FakeBridge.onChannelOpen`. */
 export interface FakeChannel {
@@ -121,6 +122,8 @@ export class FakeBridge extends BaseBridge {
         return null;
       case "channel.open": {
         if (this.ssh.state !== "connected") throw "not_connected: ssh is " + this.ssh.state;
+        // No update server here, so no lane: the app goes on to the daemon's own port.
+        if (p.port === LANE_PORT) throw "failed: Could not open channel to port " + LANE_PORT;
         const channelId = `ch${this.nextChannel++}`;
         const bridge = this;
         const utf8 = new TextDecoder();

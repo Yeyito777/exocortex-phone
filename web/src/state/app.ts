@@ -584,11 +584,12 @@ export class App {
     const openAtStart = this.ui.openConvId.peek();
     const inbound = () => ({
       inboundKB: Math.round(this.client.inbound.chars / 1024),
+      ...(this.client.inbound.wire ? { wireKB: Math.round(this.client.inbound.wire / 1024) } : {}),
       largestKB: Object.fromEntries([...this.client.inbound.largest].sort((a, b) => b[1] - a[1]).slice(0, 4).map(([k, v]) => [k, Math.round(v / 1024)])),
     });
     const finish = () => startup.report(this.bridge, { firstBoot: this.hello.bundle.firstBoot, launchedIn: this.hello.appState, ...inbound() });
     const deadline = setTimeout(finish, 30_000);
-    let resume: { at: number; backgroundMs: number; wasReady: boolean; active?: number; ready?: number; sidebar?: number; chat?: number; inbound0: number } | null = null;
+    let resume: { at: number; backgroundMs: number; wasReady: boolean; active?: number; ready?: number; sidebar?: number; chat?: number; inbound0: number; wire0: number } | null = null;
     let backgroundAt = 0;
     let lastResumeReport = 0;
     const finishResume = () => {
@@ -602,6 +603,7 @@ export class App {
         ...(this.client.resumed?.fresh ? { fresh: 1 } : {}), ...(this.client.resumed?.answeredMs !== undefined ? { answered: this.client.resumed.answeredMs } : {}),
         active: r.active, ...(r.ready !== undefined ? { ready: r.ready } : {}), ...(r.sidebar !== undefined ? { sidebar: r.sidebar } : {}), ...(r.chat !== undefined ? { chat: r.chat } : {}),
         inboundKB: Math.round((this.client.inbound.chars - r.inbound0) / 1024),
+        ...(this.client.inbound.wire > r.wire0 ? { wireKB: Math.round((this.client.inbound.wire - r.wire0) / 1024) } : {}),
       });
     };
     let resumeTimer: ReturnType<typeof setTimeout> | null = null;
@@ -641,7 +643,7 @@ export class App {
         const state = this.appState.value;
         if (state === "background") { backgroundAt = performance.now(); return; }
         // From the first sign of the way back: the chat can be there before the app is.
-        if (backgroundAt) resume = { at: performance.now(), backgroundMs: performance.now() - backgroundAt, wasReady: this.client.status.peek() === "ready", inbound0: this.client.inbound.chars };
+        if (backgroundAt) resume = { at: performance.now(), backgroundMs: performance.now() - backgroundAt, wasReady: this.client.status.peek() === "ready", inbound0: this.client.inbound.chars, wire0: this.client.inbound.wire };
         backgroundAt = 0;
         if (state !== "active" || !resume || resume.active !== undefined) return;
         resume.active = Math.round(performance.now() - resume.at);

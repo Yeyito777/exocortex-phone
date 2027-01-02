@@ -9,7 +9,8 @@
  *   multiplexed over one ControlMaster connection, framed into lines.
  *   `--daemon-socket PATH` sends the daemon channel to a local test daemon's
  *   socket instead (`socat - UNIX-CONNECT:PATH`, run on whale, no ssh), so
- *   live checks never touch the main daemon; other channels still use ssh.
+ *   live checks never touch the main daemon; the update server's channels go to
+ *   one started here, and other channels still use ssh.
  * - storage.*: files under web/.dev-storage/ (one file per key).
  * - haptics/notifications/log/…: printed. Updates: faked (see /__dev/stage).
  *
@@ -26,6 +27,8 @@ import type { Server, ServerWebSocket, Subprocess } from "bun";
 import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { dirname, join, relative, resolve } from "node:path";
 import { V1_METHODS } from "../src/bridge/methods";
+import { startServer } from "../../server/src/app";
+import { Store } from "../../server/src/store";
 import { createMediaStubs } from "./media-stubs";
 import type { SSHState, UpdateStatus } from "../src/bridge/types";
 
@@ -42,6 +45,9 @@ const STORAGE_DIR = resolve(WEB_DIR, flag("storage", process.env.EXO_DEV_STORAGE
 const SSH = "/usr/bin/ssh";
 const DAEMON_SOCKET = flag("daemon-socket", process.env.EXO_DAEMON_SOCKET);
 const DAEMON_PORT = 46281;
+const UPDATES_PORT = 46283;
+// With a test daemon the update server is one of its own too, its lane on that daemon.
+const updateServer = DAEMON_SOCKET ? await startServer({ store: new Store(`${STORAGE_DIR}-updates`), laneTo: { path: DAEMON_SOCKET }, port: 0 }) : null;
 // Phone-link emulation (startup profiling): downlink bandwidth shared by every
 // channel, a one-way delay on each chunk and channel open, and the SSH handshake time.
 const LINK_KBPS = Number(flag("link-kbps", "0"));
@@ -116,7 +122,8 @@ function openChannel(owner: ServerWebSocket<SessionData>, port: number, framing:
   if (ssh.state !== "connected") throw `not_connected: ssh is ${ssh.state}`;
   if (!Number.isInteger(port) || port <= 0 || port > 65535) throw "bad_params: port";
   const id = `dev-${nextChannel++}`;
-  const argv = DAEMON_SOCKET && port === DAEMON_PORT ? ["socat", "-", `UNIX-CONNECT:${DAEMON_SOCKET}`] : [SSH, ...CONTROL, SSH_HOST, "-W", `127.0.0.1:${port}`];
+  const argv = DAEMON_SOCKET && port === DAEMON_PORT ? ["socat", "-", `UNIX-CONNECT:${DAEMON_SOCKET}`]
+    : updateServer && port === UPDATES_PORT ? ["socat", "-", `TCP:127.0.0.1:${updateServer.port}`] : [SSH, ...CONTROL, SSH_HOST, "-W", `127.0.0.1:${port}`];
   const proc = Bun.spawn(argv, { stdin: "pipe", stdout: "pipe", stderr: "pipe" });
   const ch: Channel = { id, owner, proc, framing, closed: false, pendingLines: [], flushTimer: null };
   channels.set(id, ch);
@@ -135,11 +142,10 @@ function openChannel(owner: ServerWebSocket<SessionData>, port: number, framing:
   (async () => {
     const decoder = new TextDecoder();
     let partial = "";
-    for await (const chunk of proc.stdout) {
-      await linkDelay(chunk.length);
+    const deliver = (chunk: Uint8Array) => {
       if (framing === "raw") {
         emitTo(owner, [{ type: "channel.data", channelId: id, base64: Buffer.from(chunk).toString("base64") }]);
-        continue;
+        return;
       }
       partial += decoder.decode(chunk, { stream: true });
       let nl: number;
@@ -151,7 +157,14 @@ function openChannel(owner: ServerWebSocket<SessionData>, port: number, framing:
       }
       if (pendingBytes > 256 * 1024) flush();
       else if (ch.pendingLines.length && !ch.flushTimer) ch.flushTimer = setTimeout(flush, 8);
+    };
+    // Chunks travel together: each waits for its own arrival, in order.
+    let arrived = Promise.resolve();
+    for await (const chunk of proc.stdout) {
+      const crossed = linkDelay(chunk.length);
+      arrived = arrived.then(() => crossed).then(() => deliver(chunk));
     }
+    await arrived;
     flush();
   })().catch(() => {});
   (async () => {

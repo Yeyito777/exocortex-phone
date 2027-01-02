@@ -34,6 +34,7 @@ A from-scratch rebuild of the Exocortex iPhone client (predecessor:
 │ 127.0.0.1:46281  socat → exocortexd.sock (NDJSON IPC) │
 │ 127.0.0.1:46283  exocortex-phone-updates (server/)    │
 │                  bundle releases + device reports     │
+│                  /v1/lane → the daemon, compressed    │
 └───────────────────────────────────────────────────────┘
 ```
 

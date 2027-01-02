@@ -9,6 +9,7 @@
  */
 import { signal, type ReadonlySignal } from "@preact/signals";
 import { expandHistory, type HistoryBase } from "./history-cache";
+import { LANE_HEAD, LANE_PORT, LaneReader } from "./lane";
 import { SidebarCache, type SidebarDigest } from "./sidebar-cache";
 import type { Bridge, SSHState } from "../bridge/types";
 import type { ClientCapabilitiesCommand, ClientCapability, Command, ConversationsListEvent, Event } from "./types";
@@ -83,8 +84,13 @@ export interface RequestOptions {
   waitForReady?: boolean;
 }
 
+/** How long after the lane refused a channel it is asked again. */
+const LANE_RETRY_MS = 10 * 60_000;
+
 export interface DaemonClientOptions {
   port?: number;
+  /** The compressed lane (lane.ts), tried before `port`; 0 for none. */
+  lanePort?: number;
   requestTimeoutMs?: number;
   handshakeTimeoutMs?: number;
   /** Probe the daemon when no traffic arrived for this long while active. */
@@ -162,9 +168,13 @@ export class DaemonClient {
   private readonly connectionsS = signal(0);
 
   private readonly port: number;
-  private readonly opts: Required<Omit<DaemonClientOptions, "port" | "log">>;
+  private readonly opts: Required<Omit<DaemonClientOptions, "port" | "lanePort" | "log">>;
   private readonly log: NonNullable<DaemonClientOptions["log"]>;
   private channelId: string | null = null;
+  private readonly lanePort: number;
+  /** The lane's reader for the channel that runs on it. */
+  private lane: { channelId: string; reader: LaneReader; greeted: boolean } | null = null;
+  private laneRetryAt = 0;
   /** Extra client_capabilities fields for each (re)connection, e.g. the scratchpad hashes held. */
   capabilityExtras: (() => Partial<Omit<ClientCapabilitiesCommand, "type" | "capabilities">>) | null = null;
   private generation = 0;
@@ -202,6 +212,7 @@ export class DaemonClient {
 
   constructor(private readonly bridge: Bridge, options: DaemonClientOptions = {}) {
     this.port = options.port ?? DAEMON_PORT;
+    this.lanePort = options.lanePort ?? (options.port === undefined ? LANE_PORT : 0);
     this.opts = {
       requestTimeoutMs: options.requestTimeoutMs ?? 20_000,
       handshakeTimeoutMs: options.handshakeTimeoutMs ?? 20_000,
@@ -227,6 +238,9 @@ export class DaemonClient {
     this.unsubs.push(
       this.bridge.on("channel.lines", (e) => {
         if (e.channelId === this.channelId) this.receive(e.channelId, e.lines);
+      }),
+      this.bridge.on("channel.data", (e) => {
+        if (e.channelId === this.channelId && this.lane?.channelId === e.channelId) this.receiveLane(e.channelId, e.base64);
       }),
       this.bridge.on("channel.closed", (e) => {
         if (e.channelId === this.channelId) this.handleClosed(e.error ?? "The daemon channel closed.");
@@ -264,8 +278,36 @@ export class DaemonClient {
     }));
   }
 
+  /** On the lane when the server has one, else on the daemon's own port. */
   private async openChannel(): Promise<string> {
+    if (this.lanePort && Date.now() >= this.laneRetryAt) {
+      try {
+        const { channelId } = await this.bridge.call("channel.open", { port: this.lanePort, framing: "raw" });
+        this.lane = { channelId, reader: new LaneReader(), greeted: false };
+        return channelId;
+      } catch (err) {
+        if (this.sshS.peek()?.state !== "connected") throw err;
+        this.laneRetryAt = Date.now() + LANE_RETRY_MS;
+      }
+    }
     return (await this.bridge.call("channel.open", { port: this.port, framing: "lines" })).channelId;
+  }
+
+  private receiveLane(channelId: string, base64: string): void {
+    const { reader } = this.lane!;
+    const before = reader.wire;
+    let lines: string[];
+    try {
+      lines = reader.push(base64);
+    } catch (err) {
+      this.log("warn", "unreadable lane data; using the daemon's port", errorText(err));
+      this.laneRetryAt = Date.now() + LANE_RETRY_MS;
+      this.reconnect("The connection carried something unreadable.");
+      return;
+    }
+    this.inbound.wire += reader.wire - before;
+    if (lines.length) this.receive(channelId, lines);
+    else this.lastInboundAt = Date.now();
   }
 
   stop(): void {
@@ -548,6 +590,8 @@ export class DaemonClient {
       this.log("warn", "daemon handshake failed", errorText(err));
       this.errorS.value = err instanceof RequestTimeoutError ? "SSH opened, but the daemon did not answer its readiness probe." : errorText(err);
       const id = this.channelId;
+      // A lane that opens but does not answer must not be all there is.
+      if (this.lane?.channelId === id) this.laneRetryAt = Date.now() + LANE_RETRY_MS;
       this.handleClosed(this.errorS.value);
       if (id) this.bridge.send("channel.close", { channelId: id });
     }
@@ -604,7 +648,9 @@ export class DaemonClient {
           return;
         }
       }
-      return this.bridge.call("channel.write", { channelId, data });
+      const lane = this.lane?.channelId === channelId && !this.lane.greeted ? this.lane : null;
+      if (lane) lane.greeted = true;
+      return this.bridge.call("channel.write", { channelId, data: lane ? LANE_HEAD + data : data });
     }).catch((err) => {
       if (this.channelId !== channelId) return;
       this.log("warn", "channel write failed", errorText(err));
@@ -633,8 +679,8 @@ export class DaemonClient {
     }
   }
 
-  /** What came in since the connection opened: total characters and the largest line per event type (startup timing). */
-  readonly inbound = { chars: 0, lines: 0, largest: new Map<string, number>() };
+  /** What came in since the app started: characters, what of it crossed on the lane as bytes, and the largest line per event type (startup timing). */
+  readonly inbound = { chars: 0, wire: 0, lines: 0, largest: new Map<string, number>() };
 
   /** A line that did not parse, until its channel closes (cut short) or the grace ends (a bad line). */
   private unparsed: { channelId: string; line: string; error: string; timer: ReturnType<typeof setTimeout> } | null = null;

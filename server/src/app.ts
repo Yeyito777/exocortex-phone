@@ -1,6 +1,8 @@
 // Routes for the update server (docs/UPDATES.md).
 
+import type { NetConnectOpts } from "node:net";
 import { jsonResponse, serve, type Request, type Response } from "./http.ts";
+import { runLane } from "./lane.ts";
 import type { PushDevices } from "./push.ts";
 import { SECRET_NAME_RE, type SecretSaver } from "./secret.ts";
 import { SHA256_RE, Store } from "./store.ts";
@@ -13,6 +15,7 @@ const VOICE_PREFIX = "/v1/voice/";
 const VIDEO_PREFIX = "/v1/video/";
 const SECRET_PREFIX = "/v1/secret/";
 const PUSH_DEVICE = "/v1/push/device";
+const LANE_PATH = "/v1/lane";
 const REPLY_PREFIX = "/v1/reply/";
 const CONV_ID_RE = /^[a-z0-9-]{1,64}$/i;
 const MAX_WAIT_S = 55;
@@ -30,6 +33,8 @@ export type AppOptions = {
   push?: PushDevices;
   /** Takes a reply typed into a notification; without it the route answers 503 and the phone keeps the reply. */
   daemon?: Pick<VoiceDaemon, "queue">;
+  /** Where the daemon takes NDJSON, for the compressed lane to it (docs/LANE.md); without it the phone uses the daemon's own port. */
+  laneTo?: NetConnectOpts;
   hostname?: string;
   port?: number;
 };
@@ -244,7 +249,9 @@ export async function startServer(opts: AppOptions & { pollMs?: number }) {
   await opts.store.open({ pollMs: opts.pollMs });
   await opts.voice?.open();
   await opts.video?.open();
+  const { laneTo } = opts;
   const server = serve({
+    upgrade: (method, target) => (laneTo && method === "GET" && target === LANE_PATH ? { protocol: "exocortex-lane", take: (phone) => runLane(phone, laneTo) } : null),
     hostname: opts.hostname ?? "127.0.0.1",
     port: opts.port ?? 46283,
     handler: createHandler(opts),

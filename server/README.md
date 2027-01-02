@@ -11,6 +11,8 @@ State: `~/.local/share/exocortex-phone/` (`objects/`, `releases/`,
 appends reports; `scripts/publish.ts` is the only writer of releases and
 `current.json`.
 
+`GET /v1/lane` is the app's compressed connection to the daemon: `docs/LANE.md`.
+
 ## Implementation notes
 
 - Raw TCP (`Bun.listen`) with a tiny HTTP/1.1 layer in `src/http.ts`, not

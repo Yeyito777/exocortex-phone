@@ -6,7 +6,9 @@
 // minimal, so here every connection carries exactly one request, every
 // response has an exact Content-Length (never chunked) plus
 // `Connection: close`, and the server closes the socket after writing it.
+// The one exception is a target that takes the connection over (`upgrade`).
 
+import { Duplex } from "node:stream";
 import type { Socket, TCPSocketListener } from "bun";
 
 export type Request = {
@@ -27,10 +29,15 @@ export type Response = {
 
 export type Handler = (req: Request) => Response | Promise<Response>;
 
+/** What a connection becomes instead of a request and its response. */
+export type Upgrade = { protocol: string; take(stream: Duplex): void };
+
 export type ServeOptions = {
   hostname: string;
   port: number;
   handler: Handler;
+  /** Who takes this connection over, if it asks for that (`Connection: Upgrade`). */
+  upgrade?: (method: string, target: string, headers: Map<string, string>) => Upgrade | null;
   /** A number, or per request by method and path. */
   maxBodyBytes?: number | ((method: string, target: string) => number);
   maxHeaderBytes?: number;
@@ -71,6 +78,9 @@ type Conn = {
   headers: Map<string, string>;
   dispatched: boolean;
   out: Uint8Array | null; // unwritten response bytes
+  /** The connection once it was taken over, and its pending write. */
+  stream: Duplex | null;
+  written: (() => void) | null;
   closed: boolean;
   onClose: () => void;
   closedPromise: Promise<void>;
@@ -137,8 +147,44 @@ export function serve(opts: ServeOptions): TCPSocketListener<Conn> & { connectio
       return; // continue on drain
     }
     c.out = null;
+    if (c.stream) {
+      const written = c.written;
+      c.written = null;
+      written?.();
+      return;
+    }
     s.end();
     s.timeout(10); // reap clients that never close their side
+  }
+
+  /** Answers 101 and hands the connection over, with what came after the head. */
+  function takeOver(s: Socket<Conn>, { protocol, take }: Upgrade) {
+    const c = s.data;
+    c.dispatched = true;
+    s.timeout(0);
+    const early = Buffer.from(c.buf.subarray(c.headEnd));
+    c.buf = new Uint8Array(0);
+    const stream = c.stream = new Duplex({
+      read() { s.resume(); },
+      write(chunk: Buffer, _encoding, done) {
+        c.out = chunk;
+        c.written = done;
+        flush(s);
+      },
+      final(done) {
+        s.end();
+        s.timeout(10);
+        done();
+      },
+      destroy(err, done) {
+        if (!c.closed) s.terminate();
+        done(err);
+      },
+    });
+    stream.write(`HTTP/1.1 101 Switching Protocols\r\nConnection: Upgrade\r\nUpgrade: ${protocol}\r\n\r\n`);
+    if (early.length) stream.push(early);
+    if (opts.accessLog) console.log(`${c.method} ${c.target} 101`);
+    take(stream);
   }
 
   function respond(s: Socket<Conn>, res: Response, headOnly = false) {
@@ -232,6 +278,11 @@ export function serve(opts: ServeOptions): TCPSocketListener<Conn> & { connectio
       }
     }
     c.headEnd = end + HEADER_END.length;
+    const upgrade = c.headers.get("connection")?.toLowerCase() === "upgrade" ? opts.upgrade?.(c.method, c.target, c.headers) : null;
+    if (upgrade) {
+      takeOver(s, upgrade);
+      return false;
+    }
     return true;
   }
 
@@ -253,6 +304,8 @@ export function serve(opts: ServeOptions): TCPSocketListener<Conn> & { connectio
           headers: new Map(),
           dispatched: false,
           out: null,
+          stream: null,
+          written: null,
           closed: false,
           onClose: resolve,
           closedPromise,
@@ -266,6 +319,10 @@ export function serve(opts: ServeOptions): TCPSocketListener<Conn> & { connectio
       },
       data(s, chunk) {
         const c = s.data;
+        if (c.stream) {
+          if (!c.stream.push(Buffer.from(chunk))) s.pause();
+          return;
+        }
         if (c.dispatched) return; // one request per connection; ignore pipelined bytes
         if (c.headEnd < 0) {
           c.buf = concat(c.buf, chunk);
@@ -290,7 +347,8 @@ export function serve(opts: ServeOptions): TCPSocketListener<Conn> & { connectio
       end(s) {
         // Client half-closed. If the request is incomplete it never will be.
         const c = s.data;
-        if (!c.dispatched) fail(s, 400, "incomplete_request");
+        if (c.stream) c.stream.push(null);
+        else if (!c.dispatched) fail(s, 400, "incomplete_request");
       },
       timeout(s) {
         const c = s.data;
@@ -302,6 +360,7 @@ export function serve(opts: ServeOptions): TCPSocketListener<Conn> & { connectio
         if (c.closed) return;
         c.closed = true;
         open--;
+        c.stream?.destroy();
         c.onClose();
       },
       error(s, err) {
