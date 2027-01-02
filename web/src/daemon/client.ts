@@ -179,6 +179,7 @@ export class DaemonClient {
   resumed: ResumeLink | null = null;
   private network?: string;
   private writeChain: Promise<unknown> = Promise.resolve();
+  private dialed: Promise<string | null> | null = null;
   private reqSeq = 0;
   private taggedSends = false;
   private takesVoice = true;
@@ -222,12 +223,8 @@ export class DaemonClient {
   start(): void {
     if (!this.stopped) return;
     this.stopped = false;
+    if (!this.dialed) { this.sshS.value = null; this.watchSsh(); }
     this.unsubs.push(
-      this.bridge.on("ssh.state", (s) => {
-        const { type: _t, ...state } = s;
-        this.sshS.value = state;
-        if (state.state === "connected" && !this.channelId) this.connectSoon(0);
-      }),
       this.bridge.on("channel.lines", (e) => {
         if (e.channelId === this.channelId) this.receive(e.channelId, e.lines);
       }),
@@ -242,8 +239,33 @@ export class DaemonClient {
       }),
     );
     this.probeTimer = setInterval(() => this.idleProbe(), Math.max(1000, Math.floor(this.opts.idleProbeMs / 2)));
-    this.sshS.value = null;
-    this.connectSoon(0);
+    void this.connect();
+  }
+
+  /**
+   * Before the app is drawn: with the link already up, asks the shell for the
+   * channel, which is a round trip to whale. `start` finds it open or on its way.
+   */
+  dial(): void {
+    if (!this.stopped || this.dialed) return;
+    this.watchSsh();
+    this.dialed = (async () => {
+      const status = await this.bridge.call("ssh.status");
+      this.sshS.value ??= status;
+      return this.sshS.peek()?.state === "connected" ? await this.openChannel() : null;
+    })().catch(() => null);
+  }
+
+  private watchSsh(): void {
+    this.unsubs.push(this.bridge.on("ssh.state", (s) => {
+      const { type: _t, ...state } = s;
+      this.sshS.value = state;
+      if (state.state === "connected" && !this.channelId) this.connectSoon(0);
+    }));
+  }
+
+  private async openChannel(): Promise<string> {
+    return (await this.bridge.call("channel.open", { port: this.port, framing: "lines" })).channelId;
   }
 
   stop(): void {
@@ -463,7 +485,9 @@ export class DaemonClient {
         return;
       }
       this.sidebarScope = `${ssh.host}|${ssh.hostKeyFingerprint}`;
-      ({ channelId } = await this.bridge.call("channel.open", { port: this.port, framing: "lines" }));
+      const dialed = this.dialed;
+      this.dialed = null;
+      channelId = (await dialed) ?? await this.openChannel();
     } catch (err) {
       this.connecting = false;
       this.statusS.value = "offline";

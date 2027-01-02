@@ -9,7 +9,7 @@
  *   hydrated   storage read + caches applied (sub-timings in `hydrate`)
  *   render     first render() returned; `paint` the frame after it
  *   ssh        the shell's SSH link up (its connectedAt, when it came after boot)
- *   channel    daemon channel opened (handshaking)
+ *   channel    daemon channel opened (handshaking); asked for before the first render when the link is up
  *   ready      daemon answered the bootstrap ping
  *   sidebar    the daemon's conversation list applied
  *   chat       the open conversation's daemon copy applied, `chatPaint` the frame after

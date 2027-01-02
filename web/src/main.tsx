@@ -99,6 +99,7 @@ async function boot(): Promise<void> {
   await bridge.start();
   startup.mark("bridge");
   const app = new App(bridge);
+  app.client.dial();
   (window as unknown as { __exoApp?: App }).__exoApp = app;
   setLazyFailureReporter((message) => app.ui.toast(message, "error"));
   installGestureTracking(app);
