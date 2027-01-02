@@ -111,8 +111,14 @@ export class FakeBridge extends BaseBridge {
           ...this.helloOverride,
         } satisfies Hello;
       case "ssh.status":
-      case "ssh.connect":
         return this.ssh;
+      case "ssh.connect":
+        if (this.ssh.state === "idle") this.setSSH({ state: "connected" });
+        return this.ssh;
+      case "ssh.disconnect":
+        for (const ch of this.channels.values()) ch.close("disconnected");
+        this.setSSH({ state: "idle", connectedAt: undefined });
+        return null;
       case "channel.open": {
         if (this.ssh.state !== "connected") throw "not_connected: ssh is " + this.ssh.state;
         const channelId = `ch${this.nextChannel++}`;

@@ -31,6 +31,8 @@ export const DENIED_MESSAGE = "Notifications are disabled in iPhone Settings.";
 const SNIPPET_MAX = 160;
 const SNIPPET_TIMEOUT_MS = 3_000;
 const TAP_PENDING_MS = 120_000;
+/** iOS allows about 30 s. */
+const BACKGROUND_GRACE_MS = 25_000;
 /** load_conversation answers with this reqId prefix only feed a notification body. */
 export const SNIPPET_REQ_PREFIX = "notif-";
 
@@ -174,6 +176,8 @@ export class CompletionNotifier {
   private readonly disposers: (() => void)[] = [];
   private readonly inFlight = signal(0);
   private backgroundActive = false;
+  private readonly grace = signal(false);
+  private graceTimer: ReturnType<typeof setTimeout> | undefined;
   private badge = -1;
   private badgeTimer: ReturnType<typeof setTimeout> | null = null;
   private authRevision = 0;
@@ -247,6 +251,12 @@ export class CompletionNotifier {
         if (!app.sidebar.loaded.value) return;
         this.scheduleBadge(n, app.appState.value === "background");
       }),
+      // Gone for a moment (a look at another app, the lock button mid-send): the link and what is on it stay up.
+      effect(() => {
+        clearTimeout(this.graceTimer);
+        this.grace.value = app.appState.value === "background";
+        if (this.grace.peek()) this.graceTimer = setTimeout(() => { this.grace.value = false; }, BACKGROUND_GRACE_MS);
+      }),
       // Background grace while work that should notify (or the visible turn) is streaming.
       effect(() => {
         const open = app.ui.openConvId.value;
@@ -256,7 +266,7 @@ export class CompletionNotifier {
           for (const c of app.sidebar.conversations.value.values()) if (c.streaming && !c.notificationsMuted) { other = true; break; }
         }
         // Ending the last stream can still leave a snippet read and native post in flight.
-        this.setBackgroundWork(visible || other || this.inFlight.value > 0);
+        this.setBackgroundWork(visible || other || this.inFlight.value > 0 || this.grace.value);
       }),
     );
     void app.persist.getJSON<{ token: string; environment: string; at: number }>("push/token").then((t) => { if (t && !this.pushToken.peek()) this.pushToken.value = t; });
@@ -267,6 +277,7 @@ export class CompletionNotifier {
     for (const d of this.disposers.splice(0)) d();
     this.recent.clear();
     if (this.badgeTimer) clearTimeout(this.badgeTimer);
+    clearTimeout(this.graceTimer);
     if (this.backgroundActive) this.app.bridge.send("shell.setBackgroundWork", { active: false });
   }
 
@@ -542,6 +553,6 @@ export class CompletionNotifier {
   private setBackgroundWork(active: boolean): void {
     if (active === this.backgroundActive) return;
     this.backgroundActive = active;
-    this.app.bridge.send("shell.setBackgroundWork", { active, ...(active ? { reason: "turn streaming" } : {}) });
+    this.app.bridge.send("shell.setBackgroundWork", { active, ...(active ? { reason: "chat link" } : {}) });
   }
 }

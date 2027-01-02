@@ -254,6 +254,9 @@ test("background grace lasts through the last snippet and native notification de
   expect(work()).toEqual([true]);
   daemon.reply(peek!, loaded("b"));
   await until(() => !!finish);
+  // Coming back ends the grace every absence gets, not the work under way.
+  bridge.emit({ type: "app.state", state: "active" });
+  await Promise.resolve();
   expect(work()).toEqual([true]);
   finish();
   await until(() => work().at(-1) === false);

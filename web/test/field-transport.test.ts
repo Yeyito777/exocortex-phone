@@ -61,16 +61,60 @@ test("a queued mutation past its deadline cannot escape before suspended timers 
 });
 
 /** Suspend wall time without running any of the page's timers. */
-function resumeHoursLater(client: DaemonClient) {
+function resumeLater(client: DaemonClient, awayMs: number) {
   const now = Date.now;
   try {
-    Date.now = () => now() - 3 * 60 * 60 * 1000;
+    Date.now = () => now() - awayMs;
     client.setAppState("background");
   } finally {
     Date.now = now;
   }
   client.setAppState("active");
 }
+
+test("back after a long time, the link is replaced without asking the old one, as the app slides in", async () => {
+  const { client, daemon, bridge } = await setup();
+  client.start();
+  await client.waitForReady();
+  const pings = daemon.types().filter((x) => x === "ping").length;
+  const now = Date.now;
+  Date.now = () => now() - 60 * 60_000;
+  client.setAppState("background");
+  Date.now = now;
+  client.setAppState("inactive");
+  await until(() => client.connections.value === 2, 300);
+  client.setAppState("active");
+  await client.probe();
+  expect(daemon.opens).toBe(2);
+  expect(bridge.calls.filter((c) => c.method === "ssh.disconnect")).toHaveLength(1);
+  // One handshake ping on the new link and the probe just made.
+  expect(daemon.types().filter((x) => x === "ping")).toHaveLength(pings + 2);
+  expect(client.resumed).toMatchObject({ fresh: true });
+});
+
+test("back after a moment, a link that answers stays", async () => {
+  const { client, daemon } = await setup();
+  client.start();
+  await client.waitForReady();
+  resumeLater(client, 20_000);
+  await until(() => client.resumed?.answeredMs !== undefined);
+  expect(daemon.opens).toBe(1);
+  expect(client.resumed?.fresh).toBeUndefined();
+});
+
+test("another network replaces a silent link, and the same one is left alone", async () => {
+  const { client, daemon, bridge } = await setup();
+  client.start();
+  await client.waitForReady();
+  const network = (interface_: "wifi" | "cellular") => bridge.emit({ type: "network", status: "satisfied", expensive: false, constrained: false, interface: interface_ });
+  network("wifi");
+  network("wifi");
+  await client.probe();
+  daemon.on("ping", (cmd, d) => { if (d.opens > 1) d.reply(cmd, { type: "pong" }); });
+  network("cellular");
+  await until(() => client.connections.value === 2);
+  expect(daemon.opens).toBe(2);
+});
 
 test("a pre-suspension probe and its delayed pong cannot verify a resumed connection", async () => {
   const { client, daemon } = await setup();
@@ -80,7 +124,7 @@ test("a pre-suspension probe and its delayed pong cannot verify a resumed connec
   const oldProbe = client.probe();
   await until(() => daemon.received.length === 3);
   const oldPing = daemon.received.at(-1)!;
-  resumeHoursLater(client);
+  resumeLater(client, 60_000);
   daemon.reply(oldPing, { type: "pong" });
   await oldProbe;
   // Barrier on the same write chain after any foreground probe.
@@ -93,15 +137,15 @@ test("a pre-suspension probe and its delayed pong cannot verify a resumed connec
 });
 
 test("queued inbound traffic cannot conceal a blackholed foreground ping", async () => {
-  const { client, daemon } = await setup({ probeTimeoutMs: 100 });
+  const { client, daemon } = await setup();
   client.start();
   await client.waitForReady();
   daemon.on("ping", (cmd, d) => {
     if (d.opens > 1) d.reply(cmd, { type: "pong" });
     else d.push({ type: "text_chunk", convId: "c", text: "buffered before suspension" });
   });
-  resumeHoursLater(client);
-  await until(() => client.connections.value === 2, 4600);
+  resumeLater(client, 5 * 60_000);
+  await until(() => client.connections.value === 2, 1000);
   expect(daemon.opens).toBe(2);
 });
 
@@ -109,7 +153,7 @@ test("brief inactive/active transitions after foreground do not keep probing", a
   const { client, daemon } = await setup();
   client.start();
   await client.waitForReady();
-  resumeHoursLater(client);
+  resumeLater(client, 20_000);
   await until(() => daemon.types().filter((x) => x === "ping").length === 2);
   client.setAppState("inactive");
   client.setAppState("active");

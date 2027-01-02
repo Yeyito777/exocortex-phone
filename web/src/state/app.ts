@@ -584,6 +584,7 @@ export class App {
       lastResumeReport = Date.now();
       reportResume(this.bridge, {
         backgroundSec: Math.round(r.backgroundMs / 1000), wasReady: r.wasReady,
+        ...(this.client.resumed?.fresh ? { fresh: 1 } : {}), ...(this.client.resumed?.answeredMs !== undefined ? { answered: this.client.resumed.answeredMs } : {}),
         ...(r.ready !== undefined ? { ready: r.ready } : {}), ...(r.sidebar !== undefined ? { sidebar: r.sidebar } : {}), ...(r.chat !== undefined ? { chat: r.chat } : {}),
         inboundKB: Math.round((this.client.inbound.chars - r.inbound0) / 1024),
       });

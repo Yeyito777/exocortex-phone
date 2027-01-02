@@ -94,6 +94,23 @@ export interface DaemonClientOptions {
   log?: (level: "debug" | "info" | "warn" | "error", message: string, data?: unknown) => void;
 }
 
+/**
+ * How long the link may take to answer when the app comes back, by how long it
+ * was away: iOS leaves a suspended app's socket looking open long after the
+ * other side is gone, and a new link is up in half a second. Past the last
+ * step it is not even asked.
+ */
+const RETURN_DEADLINES_MS: readonly (readonly [awayMs: number, answerMs: number])[] = [[30_000, 900], [120_000, 600], [600_000, 350]];
+
+/** What the last return to the app did with the link (ops/startup.ts reports it). */
+export interface ResumeLink {
+  awayMs: number;
+  /** The link that was there answered after this long. */
+  answeredMs?: number;
+  /** A new one was made. */
+  fresh?: true;
+}
+
 /** 160 kbit/s: slower than any link worth waiting for. */
 const UPLOAD_BYTES_PER_MS = 20;
 const SMALL_UPLOAD = 64 * 1024;
@@ -156,6 +173,8 @@ export class DaemonClient {
   private lastInboundAt = 0;
   private appActive = true;
   private backgroundedAt = 0;
+  resumed: ResumeLink | null = null;
+  private network?: string;
   private writeChain: Promise<unknown> = Promise.resolve();
   private reqSeq = 0;
   private taggedSends = false;
@@ -212,6 +231,11 @@ export class DaemonClient {
         if (e.channelId === this.channelId) this.handleClosed(e.error ?? "The daemon channel closed.");
       }),
       this.bridge.on("app.state", (e) => this.setAppState(e.state)),
+      this.bridge.on("network", (e) => {
+        const before = this.network;
+        this.network = e.interface;
+        if (e.status === "satisfied" && before && e.interface && before !== e.interface) this.networkChanged();
+      }),
     );
     this.probeTimer = setInterval(() => this.idleProbe(), Math.max(1000, Math.floor(this.opts.idleProbeMs / 2)));
     this.sshS.value = null;
@@ -252,19 +276,77 @@ export class DaemonClient {
   }
 
   setAppState(state: "active" | "inactive" | "background"): void {
-    const wasActive = this.appActive;
     this.appActive = state === "active";
-    if (state === "background") this.backgroundedAt = Date.now();
-    if (this.appActive && !wasActive) {
-      const away = this.backgroundedAt ? Date.now() - this.backgroundedAt : 0;
-      this.backgroundedAt = 0;
-      if (this.statusS.value === "ready" && away > 3000) {
-        // A warm session keeps its stream; only a failed probe warrants a new channel.
-        void this.probe(Math.min(4000, this.opts.probeTimeoutMs), true);
-      } else if (!this.channelId) {
-        this.attempt = 0;
-        this.connectSoon(0);
-      }
+    if (state === "background") {
+      this.backgroundedAt = Date.now();
+      return;
+    }
+    // iOS calls the app inactive while it slides back in: the link starts then, not when it is there.
+    const awayMs = this.backgroundedAt ? Date.now() - this.backgroundedAt : 0;
+    const back = !!this.backgroundedAt;
+    this.backgroundedAt = 0;
+    if (back) void this.comeBack(awayMs);
+    else if (this.appActive && !this.channelId) {
+      this.attempt = 0;
+      this.connectSoon(0);
+    }
+  }
+
+  private async comeBack(awayMs: number): Promise<void> {
+    if (this.stopped) return;
+    this.resumed = { awayMs };
+    const ssh = this.sshS.peek()?.state;
+    if (this.channelId) {
+      const answerMs = RETURN_DEADLINES_MS.find(([away]) => awayMs < away)?.[1];
+      if (answerMs !== undefined) return void await this.checkLink(answerMs);
+    } else if (ssh !== "connecting" || awayMs < 3000) {
+      this.attempt = 0;
+      this.connectSoon(0);
+      // The shell may be waiting out a long retry delay.
+      if (ssh && ssh !== "connected") void this.bridge.call("ssh.connect").catch(() => {});
+      return;
+    }
+    await this.freshLink("New link after the app was away.");
+  }
+
+  /** The phone changed networks: a socket of the old one rarely says that it is dead. */
+  networkChanged(): void {
+    if (this.appActive && this.channelId) void this.checkLink(600);
+  }
+
+  /** An answer within `answerMs`, or a new link. */
+  private async checkLink(answerMs: number): Promise<void> {
+    // A ping sent before suspension, or bytes queued by the shell while
+    // suspended, cannot prove the resumed channel still works both ways.
+    const probe = this.probing = Symbol();
+    const t0 = Date.now();
+    try {
+      await this.request({ type: "ping", updateStatusOnly: true }, { timeoutMs: answerMs, waitForReady: false, accept: (e) => e.type === "pong" });
+      if (this.probing !== probe) return;
+      this.latencyS.value = Date.now() - t0;
+      if (this.resumed) this.resumed.answeredMs = Date.now() - t0;
+    } catch (err) {
+      if (this.probing !== probe || err instanceof ConnectionLostError) return;
+      await this.freshLink("The link did not answer.");
+    } finally {
+      if (this.probing === probe) this.probing = null;
+    }
+  }
+
+  /** Leave the old SSH connection behind, whatever state it is in, and make a new one now. */
+  private async freshLink(reason: string): Promise<void> {
+    if (this.resumed) this.resumed.fresh = true;
+    this.handleClosed(reason);
+    if (this.retryTimer) clearTimeout(this.retryTimer);
+    this.retryTimer = null;
+    this.attempt = 0;
+    try {
+      await this.bridge.call("ssh.disconnect");
+      // Its "connected" event opens the channel.
+      await this.bridge.call("ssh.connect");
+    } catch (err) {
+      this.log("warn", "could not replace the link", errorText(err));
+      this.connectSoon(0);
     }
   }
 
@@ -678,10 +760,8 @@ export class DaemonClient {
 
   private probing: symbol | null = null;
   /** Cheap ping; a timeout means the channel is dead even if SSH did not notice. */
-  async probe(timeoutMs = this.opts.probeTimeoutMs, resume = false): Promise<boolean> {
-    // A ping sent before suspension, or bytes queued by the shell while
-    // suspended, cannot prove the resumed channel still works both ways.
-    if (!this.channelId || (this.probing && !resume)) return false;
+  async probe(timeoutMs = this.opts.probeTimeoutMs): Promise<boolean> {
+    if (!this.channelId || this.probing) return false;
     const probe = this.probing = Symbol();
     const t0 = Date.now();
     try {
@@ -692,7 +772,7 @@ export class DaemonClient {
     } catch (err) {
       if (this.probing !== probe) return false;
       // Bytes arrived while the pong waited behind them (a catch-up on a slow link): the channel is alive.
-      if (!resume && err instanceof RequestTimeoutError && this.lastInboundAt > t0) return true;
+      if (err instanceof RequestTimeoutError && this.lastInboundAt > t0) return true;
       if (!(err instanceof ConnectionLostError)) {
         this.log("warn", "daemon liveness probe failed; reconnecting", errorText(err));
         this.reconnect("The daemon stopped answering.");
