@@ -20,6 +20,8 @@ Environment=EXO_PHONE_VOICE_CONV=1791667824123-k14mhj
 # Attached videos the phone plays (docs/VIDEO.md); the home directory stays read-only.
 Environment=EXO_PHONE_ATTACHMENTS_DIR=%h/Workspace/exocortex/config/data/attachments
 # Home is read-only here; don't let bun try to write its transpiler cache.
+# The service itself cannot write the secrets file (ProtectHome), so the CLI runs outside its sandbox.
+Environment="EXO_PHONE_SECRET_COMMAND=systemd-run --user --quiet --pipe --wait --collect %h/Workspace/exocortex/external-tools/secrets-cli/bin/secrets"
 Environment=BUN_RUNTIME_TRANSPILER_CACHE_PATH=0
 Restart=always
 RestartSec=2

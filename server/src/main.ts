@@ -2,6 +2,7 @@
 
 import { join } from "node:path";
 import { startServer } from "./app.ts";
+import { commandSecretSaver } from "./secret.ts";
 import { Store, defaultStateDir } from "./store.ts";
 import { VideoStore } from "./video.ts";
 import { VoiceInbox, tcpVoiceDaemon } from "./voice.ts";
@@ -19,7 +20,9 @@ const voice = voiceConv
   : undefined;
 const attachmentsDir = process.env.EXO_PHONE_ATTACHMENTS_DIR;
 const video = attachmentsDir ? new VideoStore({ dir: join(store.dir, "video"), attachmentsDir }) : undefined;
-const app = await startServer({ store, voice, video, hostname, port });
+const secretCommand = process.env.EXO_PHONE_SECRET_COMMAND?.trim();
+const saveSecret = secretCommand ? commandSecretSaver(secretCommand.split(/\s+/)) : undefined;
+const app = await startServer({ store, voice, video, saveSecret, hostname, port });
 console.log(
   `exocortex-phone-updates listening on ${hostname}:${app.port}, state ${store.dir}, current ${store.getCurrent()?.version ?? "(none)"}`,
 );

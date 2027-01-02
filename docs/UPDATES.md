@@ -34,6 +34,7 @@ the shell's minimal HTTP client stays trivial.
 | `PUT /v1/voice/<id>?createdAt=&durationMs=[&retry=1]` | Action Button recording (raw WAV, ≤ 12 MiB), durable before it answers; `{ state, error? }`. See `docs/ACTION_VOICE.md` |
 | `GET /v1/voice/<id>` | `{ state, error? }`, 404 if whale doesn't hold it |
 | `DELETE /v1/voice/<id>` | Removes whale's copy |
+| `PUT /v1/secret/<NAME>` | Saves the body as a secret with whale's `secrets` CLI (`EXO_PHONE_SECRET_COMMAND`, value on stdin, never logged); 200 saved, 409 the name exists, 503 without the command |
 | `GET /v1/health` | `{ ok: true, current, waiters }` |
 
 Every request is logged to the journal (`journalctl --user -u exocortex-phone-updates`:

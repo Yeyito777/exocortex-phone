@@ -98,6 +98,13 @@ export async function postReport(bridge: Bridge, report: Record<string, unknown>
   if (r.status !== 200) throw new Error(`Update server answered ${r.status}.`);
 }
 
+/** Saves a secret on whale (`PUT /v1/secret/<NAME>`). Rejects with text for the form. */
+export async function saveSecret(bridge: Bridge, name: string, value: string): Promise<void> {
+  const { status } = parseHttpResponse(await httpRaw(bridge, `/v1/secret/${name}`, 25_000, "PUT", value));
+  if (status === 409) throw new Error(`${name} is already saved.`);
+  if (status !== 200) throw new Error(`${name} could not be saved (${status}).`);
+}
+
 export async function fetchReleases(bridge: Bridge): Promise<ReleaseInfo[]> {
   const r = await httpGet(bridge, "/v1/releases");
   if (r.status !== 200) throw new Error(`Update server answered ${r.status}.`);

@@ -3,3 +3,4 @@ import "./sections";
 import "../a11y/settings-section";
 import "../chat/composer/settings";
 import "../ops/settings";
+import "./secrets";

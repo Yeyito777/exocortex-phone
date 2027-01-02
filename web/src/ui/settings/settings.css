@@ -41,3 +41,5 @@
 .theme-name svg { width: calc(14px * var(--icon-scale)); height: calc(14px * var(--icon-scale)); }
 .theme-summary { font-size: calc(10px * var(--text-scale)); line-height: 1.3; }
 .button-row { display: flex; flex-wrap: wrap; gap: 8px; padding: 10px 0 4px; }
+.secret-form { display: flex; flex-direction: column; gap: 8px; padding: 10px 0 4px; }
+.secret-form .btn { align-self: flex-start; }

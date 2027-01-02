@@ -1,6 +1,7 @@
 // Routes for the update server (docs/UPDATES.md).
 
 import { jsonResponse, serve, type Request, type Response } from "./http.ts";
+import { SECRET_NAME_RE, type SecretSaver } from "./secret.ts";
 import { SHA256_RE, Store } from "./store.ts";
 import { VIDEO_ID_RE, type VideoStore } from "./video.ts";
 import { MAX_VOICE_BODY, VOICE_ID_RE, type VoiceInbox } from "./voice.ts";
@@ -9,6 +10,7 @@ export const MAX_REPORT_BODY = 64 * 1024;
 export const MAX_REPORTS_PER_POST = 100;
 const VOICE_PREFIX = "/v1/voice/";
 const VIDEO_PREFIX = "/v1/video/";
+const SECRET_PREFIX = "/v1/secret/";
 const MAX_WAIT_S = 55;
 const DEFAULT_WAIT_S = 50;
 
@@ -18,6 +20,8 @@ export type AppOptions = {
   voice?: VoiceInbox;
   /** Attached videos prepared for the phone; without one their routes answer 503 and the phone shows the poster. */
   video?: VideoStore;
+  /** Saves a secret typed on the phone; without one its route answers 503. */
+  saveSecret?: SecretSaver;
   hostname?: string;
   port?: number;
 };
@@ -89,6 +93,16 @@ async function voiceRoute(req: Request, voice: VoiceInbox | undefined): Promise<
   }
 }
 
+async function secretRoute(req: Request, save: SecretSaver | undefined): Promise<Response> {
+  if (req.method !== "PUT") return methodNotAllowed();
+  const name = req.path.slice(SECRET_PREFIX.length);
+  if (!SECRET_NAME_RE.test(name)) return jsonResponse(400, { error: "bad_name" });
+  if (req.body.length === 0) return jsonResponse(400, { error: "empty_body" });
+  if (!save) return jsonResponse(503, { error: "secrets_disabled" });
+  const result = await save(name, req.body);
+  return jsonResponse(result === "saved" ? 200 : result === "exists" ? 409 : 500, { result });
+}
+
 function mediaResponse(bytes: Uint8Array | null): Response {
   if (!bytes) return notFound();
   return { status: 200, headers: { "Content-Type": "application/octet-stream", "Cache-Control": "no-store" }, body: bytes };
@@ -118,12 +132,13 @@ async function videoRoute(req: Request, video: VideoStore | undefined): Promise<
   }
 }
 
-export function createHandler(store: Store, voice?: VoiceInbox, video?: VideoStore) {
+export function createHandler(store: Store, voice?: VoiceInbox, video?: VideoStore, saveSecret?: SecretSaver) {
   return async (req: Request): Promise<Response> => {
     const { path, method } = req;
 
     if (path.startsWith(VOICE_PREFIX)) return voiceRoute(req, voice);
     if (path.startsWith(VIDEO_PREFIX)) return videoRoute(req, video);
+    if (path.startsWith(SECRET_PREFIX)) return secretRoute(req, saveSecret);
 
     if (path === "/v1/report") {
       if (method !== "POST") return methodNotAllowed();
@@ -183,7 +198,7 @@ export async function startServer(opts: AppOptions & { pollMs?: number }) {
   const server = serve({
     hostname: opts.hostname ?? "127.0.0.1",
     port: opts.port ?? 46283,
-    handler: createHandler(opts.store, opts.voice, opts.video),
+    handler: createHandler(opts.store, opts.voice, opts.video, opts.saveSecret),
     maxBodyBytes: (method, target) => (method === "PUT" && target.startsWith(VOICE_PREFIX) ? MAX_VOICE_BODY : MAX_REPORT_BODY),
     accessLog: process.env.EXO_PHONE_UPDATES_ACCESS_LOG !== "0",
   });
