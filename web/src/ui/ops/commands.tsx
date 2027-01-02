@@ -135,7 +135,7 @@ registerCommand({
 
 registerCommand({
   name: "usage",
-  description: "Show remaining provider usage (resets are used from the TUI)",
+  description: "Show provider usage (resets are used from the TUI)",
   usage: "/usage",
   rank: 50,
   run(app, args, ctx) {

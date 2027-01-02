@@ -1,8 +1,9 @@
 /**
  * Usage limits as the previous iPhone app showed them (UsageLimitsSection.swift,
  * ProviderUsage.swift), extended with the TUI's combined Claude capacity
- * (statusblocks/usage.ts): "N% remaining" (or "N/200% remaining" combined),
- * accent above 20%, warning at ≤20%, error at 0. Accounts with no 5-hour limit
+ * (statusblocks/usage.ts): bars that fill as the limit is
+ * used, "N% used" (or "N/200% used" combined), accent below 80%, warning from 80%,
+ * error at 100%. Accounts with no 5-hour limit
  * are left out of the 5-hour row and their share of its bar is crossed out; with
  * none left to count, the row reads "Not applicable".
  */
@@ -16,9 +17,9 @@ export type UsageTone = "accent" | "warning" | "error";
 
 export interface UsageWindowView {
   title: "5-hour" | "Weekly";
-  /** Remaining share of capacity, 0–100 (bar fill). */
+  /** Used share of capacity, 0–100 (bar fill). */
   fraction: number;
-  /** "66% remaining" / "140/200% remaining" / "Not applicable". */
+  /** "34% used" / "60/200% used" / "Not applicable". */
   label: string;
   tone: UsageTone;
   /** "Resets Oct 17, 3:00 PM", "Resets in 1h20m · 3h05m", "Reset time passed · awaiting provider update", "Reset time unavailable"; "" when not applicable. */
@@ -48,8 +49,8 @@ export function providerDisplayName(id: string): string {
   }
 }
 
-export function usageTone(remainingPct: number): UsageTone {
-  return remainingPct <= 0 ? "error" : remainingPct <= 20 ? "warning" : "accent";
+export function usageTone(usedPct: number): UsageTone {
+  return usedPct >= 100 ? "error" : usedPct >= 80 ? "warning" : "accent";
 }
 
 /** The 5-hour row when only some combined accounts have the limit: their capacity and the others' share of the bar. */
@@ -73,15 +74,14 @@ function fiveHourView(usage: UsageData, capacity: number, now: number): UsageWin
   if (!share) return usage.fiveHour ? windowView("5-hour", usage.fiveHour, capacity, now) : null;
   const scope = { crossed: share.crossed, scope: `${share.limited} of ${share.total} accounts` };
   if (usage.fiveHour) return { ...windowView("5-hour", usage.fiveHour, share.capacity, now, true), ...scope };
-  return { title: "5-hour", fraction: 0, label: `?/${share.capacity}% remaining`, tone: "accent", reset: "Reset time unavailable", ...scope };
+  return { title: "5-hour", fraction: 0, label: `?/${share.capacity}% used`, tone: "accent", reset: "Reset time unavailable", ...scope };
 }
 
 export function windowView(title: UsageWindowView["title"], w: UsageWindow, capacity: number, now: number, forceCapacity = false): UsageWindowView {
   const cap = capacity > 0 ? capacity : 100;
   const used = Math.min(cap, Math.max(0, w.utilization));
-  const remaining = cap - used;
-  const fraction = (remaining / cap) * 100;
-  const shown = Math.round(remaining);
+  const fraction = (used / cap) * 100;
+  const shown = Math.round(used);
   let reset: string;
   const future = (w.resets ?? []).filter((r) => r > now);
   if ((w.resets?.length ?? 0) > 1) {
@@ -92,7 +92,7 @@ export function windowView(title: UsageWindowView["title"], w: UsageWindow, capa
   return {
     title,
     fraction,
-    label: cap !== 100 || forceCapacity ? `${shown}/${cap}% remaining` : `${shown}% remaining`,
+    label: cap !== 100 || forceCapacity ? `${shown}/${cap}% used` : `${shown}% used`,
     tone: usageTone(fraction),
     reset,
     crossed: 0,
@@ -117,7 +117,7 @@ export function providerUsageView(provider: string, usage: UsageData | null, rec
   };
 }
 
-/** "5-hour: 66% remaining · resets in 2h10m · weekly: …" (/usage summary). */
+/** "5-hour: 34% used · resets in 2h10m · weekly: …" (/usage summary). */
 export function usageSummaryLine(provider: ProviderId | string, usage: UsageData | null | undefined, now = Date.now()): string {
   if (!usage?.fiveHour && !usage?.sevenDay) return `${providerDisplayName(provider)}: no usage reported yet.`;
   const capacity = usage.capacity && usage.capacity > 0 ? usage.capacity : 100;
@@ -131,7 +131,7 @@ export function usageSummaryLine(provider: ProviderId | string, usage: UsageData
 }
 
 export interface CompactUsage {
-  /** Remaining share per window (0–100) or null. The 5-hour one is of the accounts that have the limit. */
+  /** Used share per window (0–100) or null. The 5-hour one is of the accounts that have the limit. */
   fiveHour: number | null;
   weekly: number | null;
   tone: UsageTone;
@@ -151,16 +151,16 @@ export function compactUsage(usage: UsageData | null | undefined, now = Date.now
   return {
     fiveHour: f,
     weekly: w,
-    tone: usageTone(Math.min(f ?? 100, w ?? 100)),
+    tone: usageTone(Math.max(f ?? 0, w ?? 0)),
     fiveHourCrossed: five?.crossed ?? 0,
     ...(five?.scope ? { fiveHourScope: five.scope } : {}),
   };
 }
 
-/** The 5-hour figure in a compact summary: "99% left", "not applicable", "unknown". */
+/** The 5-hour figure in a compact summary: "1% used", "not applicable", "unknown". */
 export function compactFiveHourText(c: CompactUsage): string {
   if (c.fiveHourCrossed === 100) return "not applicable";
-  return c.fiveHour == null ? "unknown" : `${Math.round(c.fiveHour)}% left`;
+  return c.fiveHour == null ? "unknown" : `${Math.round(c.fiveHour)}% used`;
 }
 
 export function usageResetMessage(outcome: string, remaining?: number): string {
