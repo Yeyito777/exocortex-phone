@@ -125,7 +125,8 @@ export class VoiceStore {
 
   phaseFor(draftId: string): VoicePhase {
     const live = this.live.value;
-    if (live?.draftId === draftId) return live.phase;
+    // Let go to send: the composer is free at once, the message follows.
+    if (live?.draftId === draftId) return this.sending.value.has(live.storage.draftId) ? "idle" : live.phase;
     return this.jobs.value.has(draftId) ? "transcribing" : "idle";
   }
 
@@ -603,22 +604,25 @@ export class VoiceStore {
    * stays the draft's saved one, so nothing here can lose it.
    */
   async send(draftId: string): Promise<void> {
-    this.hold.value = null;
     const live = this.live.peek();
     if (live?.draftId === draftId) {
       // Let go before the microphone was granted or opened: nothing was said.
-      if (live.phase === "permission" && !this.starting) { this.live.value = null; return; }
+      if (live.phase === "permission" && !this.starting) { this.hold.value = null; this.live.value = null; return; }
       if (this.starting) {
         await this.starting;
-        if (this.live.peek()?.attempt !== live.attempt) return;
+        if (this.live.peek()?.attempt !== live.attempt) { this.hold.value = null; return; }
       }
     }
+    batch(() => {
+      this.hold.value = null;
+      const open = this.live.peek();
+      if (this.app.client.voiceMessages && open?.draftId === draftId && open.phase !== "permission") this.markSending(open.storage.draftId, true);
+    });
     if (!this.app.client.voiceMessages) return this.finish(draftId);
     const open = this.live.peek();
     if (open?.draftId === draftId && open.phase !== "permission") {
       this.stopTicker();
       const storage = open.storage.draftId;
-      this.markSending(storage, true);
       const rec = open.phase === "recording" ? await this.stopCurrent(open) : null;
       const cur = this.live.peek();
       if (cur?.attempt !== open.attempt) return this.markSending(storage, false);

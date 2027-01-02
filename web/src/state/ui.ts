@@ -19,6 +19,8 @@ export interface UiSnapshot {
   newChatFolderId: string | null;
   anchors: Record<string, ScrollAnchor>;
   expanded: string[];
+  /** The pinned chats his last messages went to (state/home.ts). */
+  wrote: string[];
   savedAt: number;
 }
 
@@ -34,6 +36,8 @@ export class UiStore {
   readonly page = signal<Page>("sidebar");
   /** Bumps when something asks for a page, also the one `page` already names (a swipe away not settled yet). */
   readonly pageRequest = signal(0);
+  /** The next page change shows at once instead of sliding there (the Pager takes it). */
+  jump = false;
   readonly openConvId = signal<string | null>(null);
   readonly newChatFolderId = signal<string | null>(null);
   /**
@@ -61,7 +65,7 @@ export class UiStore {
   readonly toolOutput = signal(false);
   private toastSeq = 0;
 
-  constructor(private readonly persist: Persist, private readonly expanded: () => string[]) {}
+  constructor(private readonly persist: Persist, private readonly expanded: () => string[], private readonly wrote: () => readonly string[] = () => []) {}
 
   hydrate(s: Partial<UiSnapshot> | null): void {
     if (!s) return;
@@ -82,6 +86,7 @@ export class UiStore {
       newChatFolderId: this.newChatFolderId.value,
       anchors,
       expanded: this.expanded(),
+      wrote: [...this.wrote()],
       savedAt: Date.now(),
     };
   }

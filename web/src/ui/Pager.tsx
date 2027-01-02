@@ -56,6 +56,8 @@ export function Pager({ children }: { children: [ComponentChildren, ComponentChi
     const el = ref.current;
     if (!el) return;
     const target = indexOf(destination) * el.clientWidth;
+    const jump = app.ui.jump;
+    app.ui.jump = false;
     if (Math.abs(el.scrollLeft - target) < 2) {
       // A second tap can reverse a smooth scroll before its first frame.
       // The old animation would otherwise finish on the wrong page.
@@ -76,7 +78,7 @@ export function Pager({ children }: { children: [ComponentChildren, ComponentChi
       app.bridge.send("keyboard.dismiss");
     }
     const reduce = matchMedia("(prefers-reduced-motion: reduce)").matches;
-    el.scrollTo({ left: target, behavior: reduce ? "auto" : "smooth" });
+    el.scrollTo({ left: target, behavior: reduce || jump ? "auto" : "smooth" });
     // WebKit can drop the slide without a single scroll event: check on it anyway.
     if (settleTimer.current) clearTimeout(settleTimer.current);
     settleTimer.current = setTimeout(settle, 60);

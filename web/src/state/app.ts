@@ -57,6 +57,7 @@ import type { Msg } from "./transcript/model";
 import { currentView, flagsForView, isFoldedView, offersChat, type TranscriptView, type ViewFlags } from "./view";
 import { reportResume, startup } from "./ops/startup";
 import { startPresence, type PresenceTracker } from "./presence";
+import { HOME_AFTER_MS, HomeStore } from "./home";
 
 /** The Chat bubble for a refused send or a send still awaiting proof of delivery. */
 export interface FailedSend {
@@ -264,6 +265,10 @@ export class App {
   private pendingLaunch?: { navigation: number; open: () => void; tap?: NotificationTap };
   private launchChat?: { id: string; ownerChat: boolean };
   private cancelOfflineOpen?: () => void;
+  /** Which chat the app opens in after a while away. */
+  readonly home = new HomeStore(() => this.settings.value.value.opensTo, () => this.sidebar.conversations.value);
+  /** When he left the app: taken by the next goHome(). */
+  private leftAt = 0;
 
   constructor(readonly bridge: Bridge) {
     // A bundle can boot in the background, or change state while storage loads.
@@ -279,7 +284,7 @@ export class App {
     this.ssh = this.client.ssh;
     this.settings = new SettingsStore(this.persist);
     this.drafts = new DraftStore(this.persist);
-    this.ui = new UiStore(this.persist, () => [...this.sidebar.expanded.value]);
+    this.ui = new UiStore(this.persist, () => [...this.sidebar.expanded.value], () => this.home.wrote.value);
     this.transcripts = new Transcripts(this.persist);
     this.elided = new ElidedLoader(this.client, this.transcripts);
     this.images = new ImageStore(this.client);
@@ -321,6 +326,7 @@ export class App {
     // The shell delivers events as soon as hello returns, including while
     // we're still reading the saved sidebar. Only the latest route wins.
     const navigate = (open: () => void, tap?: NotificationTap) => {
+      this.leftAt = 0;
       if (this.started) open();
       else this.pendingLaunch = { navigation: this.ui.navigationRevision, open, tap };
     };
@@ -372,6 +378,8 @@ export class App {
       const ui = v.ui as Partial<UiSnapshot> | undefined;
       this.ui.hydrate(ui ?? null);
       if (ui?.expanded) this.sidebar.expanded.value = new Set(ui.expanded);
+      this.home.hydrate(ui?.wrote);
+      if (ui?.savedAt) this.leftAt = ui.savedAt;
       const sc = v["cache/sidebar"] as SidebarCache | undefined;
       // Live flags are ephemeral: never show a cached "working" state as current.
       if ((sc?.v === 1 || sc?.v === 2) && Array.isArray(sc.conversations)) {
@@ -391,6 +399,9 @@ export class App {
       this.ui.openConvId.value = this.launchChat.id;
       this.ui.page.value = "chat";
     }
+    // A tap or link says where to go.
+    if (this.pendingLaunch) this.leftAt = 0;
+    else this.goHome();
     const open = this.ui.openConvId.value;
     if (open) {
       await this.transcripts.hydrateFromCache([open]);
@@ -670,8 +681,13 @@ export class App {
   private onAppState(state: "active" | "inactive" | "background"): void {
     this.appState.value = state;
     if (!this.started) return; // No flush or imports before hydration.
+    // The shell says "inactive" on the way back in, before the app is on screen.
+    if (state !== "background" && this.leftAt && this.isIdle()) this.goHome();
     this.ops.onAppState(state);
-    if (state === "background") void this.flush();
+    if (state === "background") {
+      this.leftAt = Date.now();
+      void this.flush();
+    }
     if (state === "active") {
       this.retryHeldWrite();
       this.importLegacy(); // the shell defers its copy while the device is locked
@@ -1001,7 +1017,26 @@ export class App {
   }
 
   /** Open a conversation (or `null` for a new chat in `folderId`) and show the chat page. */
+  /** After a while away: his home chat at its newest message, already there when the app shows. */
+  private goHome(): void {
+    const away = this.leftAt ? Date.now() - this.leftAt : 0;
+    this.leftAt = 0;
+    const id = away >= HOME_AFTER_MS ? this.home.chat() : null;
+    if (!id) return;
+    const here = this.ui.openConvId.peek() === id;
+    if (here && this.ui.page.peek() === "chat") return;
+    if (!here) this.ui.anchors.delete(id);
+    if (!this.started) {
+      this.ui.openConvId.value = id;
+      this.ui.page.value = "chat";
+      return;
+    }
+    this.ui.jump = true;
+    this.openConversation(id);
+  }
+
   openConversation(convId: string | null, opts: { folderId?: string | null; page?: boolean } = {}): void {
+    this.leftAt = 0;
     this.ui.navigationRevision++;
     const prev = this.ui.openConvId.value;
     batch(() => {
@@ -1233,6 +1268,7 @@ export class App {
       return refuse();
     }
     const body = attachments.some((a) => a.kind !== "image") ? resolveText(d.body, attachments) : d.body;
+    if (d.convId) this.home.note(d.convId);
     const images = [...(d.images ?? []), ...toImageAttachments(attachments)];
     // Claim one complete submission before a modifier can wait on the wire.
     // Anything typed, attached or quoted after this point belongs to the next one.

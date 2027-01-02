@@ -31,6 +31,8 @@ export interface Settings {
   hideSensitiveInfo: boolean;
   /** Append "| N tokens" to assistant metadata lines (PAR-116, PAR-329). */
   showTokenCounts: boolean;
+  /** The chat the app opens in after a while away (state/home.ts): "" = by use, "last" = where he left off, or a conversation id. */
+  opensTo: string;
   /** Text size step (Dynamic Type, PAR-360): see TEXT_SIZES in ui/a11y/textsize.tsx. */
   textSize: number;
 }
@@ -47,6 +49,7 @@ export const DEFAULT_SETTINGS: Settings = {
   notifyOnComplete: false,
   hideSensitiveInfo: false,
   showTokenCounts: false,
+  opensTo: "",
   textSize: 0,
 };
 
@@ -62,6 +65,7 @@ export class SettingsStore {
       ...DEFAULT_SETTINGS,
       ...r,
       theme: isThemeName(r.theme) ? r.theme : DEFAULT_SETTINGS.theme,
+      opensTo: typeof r.opensTo === "string" ? r.opensTo : DEFAULT_SETTINGS.opensTo,
     };
   }
 
