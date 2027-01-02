@@ -26,6 +26,8 @@ test("a secret reaches the command on stdin, never in its arguments", async () =
   expect(await send("PUT", "MY_KEY", 'pä"$ss`')).toBe(200);
   expect(await readFile(`${bin}.args`, "utf8")).toBe("add MY_KEY --stdin\n");
   expect(await readFile(`${bin}.value`, "utf8")).toBe('pä"$ss`');
+  expect(await send("PUT", "MY_KEY?replace=1", "new")).toBe(200);
+  expect(await readFile(`${bin}.args`, "utf8")).toBe("add MY_KEY --stdin --replace\n");
   expect(await send("PUT", "TAKEN", "x")).toBe(409);
   expect(await send("PUT", "BROKEN", "x")).toBe(500);
 });
