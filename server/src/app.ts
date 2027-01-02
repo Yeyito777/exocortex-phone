@@ -99,7 +99,7 @@ async function secretRoute(req: Request, save: SecretSaver | undefined): Promise
   if (!SECRET_NAME_RE.test(name)) return jsonResponse(400, { error: "bad_name" });
   if (req.body.length === 0) return jsonResponse(400, { error: "empty_body" });
   if (!save) return jsonResponse(503, { error: "secrets_disabled" });
-  const result = await save(name, req.body);
+  const result = await save(name, req.body, req.query.get("replace") === "1");
   return jsonResponse(result === "saved" ? 200 : result === "exists" ? 409 : 500, { result });
 }
 

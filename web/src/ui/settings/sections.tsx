@@ -29,7 +29,7 @@ export function Field({ label, value, mono, copy }: { label: string; value: stri
 /** iOS-style switch row with its own action (permission prompts etc.). */
 export function SwitchRow({ label, detail, on, onToggle, disabled }: { label: string; detail?: ComponentChildren; on: boolean; onToggle(): void; disabled?: boolean }) {
   return (
-    <button class="toggle-row" role="switch" aria-checked={on} disabled={disabled} onClick={onToggle}>
+    <button type="button" class="toggle-row" role="switch" aria-checked={on} disabled={disabled} onClick={onToggle}>
       <span class="toggle-text">
         <span>{label}</span>
         {detail && <span class="meta">{detail}</span>}

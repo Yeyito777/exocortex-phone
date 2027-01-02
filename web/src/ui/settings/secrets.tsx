@@ -14,17 +14,21 @@ function Secrets() {
   const [shown, setShown] = useState(false);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  /** The name whale already holds: saving again overwrites it. */
+  const [taken, setTaken] = useState("");
+  const replace = taken !== "" && taken === name;
   const save = async () => {
     if (busy || !name || !value) return;
     setBusy(true);
     setError(null);
     try {
-      await saveSecret(app.bridge, name, value);
+      if (!await saveSecret(app.bridge, name, value, replace)) { setTaken(name); return; }
       app.haptic("light");
       app.ui.toast(`${name} saved`);
       setName("");
       setValue("");
       setShown(false);
+      setTaken("");
     } catch (e) {
       setError(e instanceof Error ? e.message : String(e));
     } finally {
@@ -38,8 +42,9 @@ function Secrets() {
       <input class="ops-input mono" {...plain} type={(shown ? "text" : "password") as "password"} placeholder="Value" aria-label="Secret value" value={value}
         onInput={(e) => setValue(text(e))} />
       <SwitchRow label="Show value" on={shown} onToggle={() => setShown(!shown)} />
+      {replace && <div class="meta">{name} is already saved.</div>}
       {error && <div class="meta error-text">{error}</div>}
-      <button class="btn" type="submit" disabled={busy || !name || !value}>{busy ? "Saving" : "Save"}</button>
+      <button class="btn" type="submit" disabled={busy || !name || !value}>{busy ? "Saving" : replace ? "Replace" : "Save"}</button>
     </form>
   );
 }

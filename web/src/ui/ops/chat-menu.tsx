@@ -25,7 +25,7 @@ registerChatMenuActions("ops", (app, convId) => {
     { label: "System prompt", detail: "Read the effective prompt", icon: <IconDoc />, run: () => openSystemPrompt(app, convId) },
     {
       label: multi ? "Accounts & usage" : "Usage limits",
-      detail: usage ? `5h ${usage.fiveHourCrossed === 100 ? "n/a" : usage.fiveHour == null ? "?%" : `${Math.round(usage.fiveHour)}%`} · weekly ${usage.weekly == null ? "?" : Math.round(usage.weekly)}% left` : "Provider limits",
+      detail: usage ? `5h ${usage.fiveHourCrossed === 100 ? "n/a" : usage.fiveHour == null ? "?%" : `${Math.round(usage.fiveHour)}%`} · weekly ${usage.weekly == null ? "?" : Math.round(usage.weekly)}% used` : "Provider limits",
       icon: <IconGauge />,
       run: () => (multi ? openAccounts(app) : openUsage()),
     },

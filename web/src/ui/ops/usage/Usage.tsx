@@ -101,8 +101,8 @@ export function UsageChip({ provider }: { provider: string }) {
     if (accountsLikelyAvailable(app.ops.usage.get("anthropic"), app.ops.accounts.snapshot.peek())) openAccounts(app);
     else openUsage();
   };
-  const label = `Usage: 5-hour ${compactFiveHourText(c)}${c.fiveHourScope ? ` on ${c.fiveHourScope}` : ""}, weekly ${c.weekly == null ? "unknown" : `${Math.round(c.weekly)}% left`}`;
-  const low = Math.round(Math.min(c.fiveHour ?? 100, c.weekly ?? 100));
+  const label = `Usage: 5-hour ${compactFiveHourText(c)}${c.fiveHourScope ? ` on ${c.fiveHourScope}` : ""}, weekly ${c.weekly == null ? "unknown" : `${Math.round(c.weekly)}% used`}`;
+  const highest = Math.round(Math.max(c.fiveHour ?? 0, c.weekly ?? 0));
   return (
     <button class={`usage-chip tone-${c.tone}`} onClick={open} aria-label={label}>
       <span class="usage-chip-inner">
@@ -110,7 +110,7 @@ export function UsageChip({ provider }: { provider: string }) {
           <Bar fraction={c.fiveHour ?? 0} color={color} height={3} crossed={c.fiveHourCrossed} />
           <Bar fraction={c.weekly ?? 0} color={color} height={3} />
         </span>
-        {c.tone !== "accent" && <span class="usage-chip-pct" style={{ color }}>{low}%</span>}
+        {c.tone !== "accent" && <span class="usage-chip-pct" style={{ color }}>{highest}%</span>}
       </span>
     </button>
   );
