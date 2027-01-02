@@ -412,8 +412,7 @@
 
 /* Chat view (FINISH.md F3, F2, F12, F13, F14, F20) */
 /* His bubble: right-anchored, capped like a messaging app's; its text, files and badges flush right (TUI 89f51c68). */
-.transcript.chat .row-user .bubble,
-.transcript.chat .row-user .queued-hit { max-width: 72%; }
+.transcript.chat .row-user .bubble { max-width: 72%; }
 .transcript.chat .row-user .automation-label { max-width: 72%; }
 /* Discord's day divider before each day's first message: a thin dim rule, the full date centred in it. */
 .chat-day { align-self: stretch; display: flex; align-items: center; gap: 10px; padding: 6px 0; font-size: calc(12px * var(--text-scale)); color: var(--muted); }

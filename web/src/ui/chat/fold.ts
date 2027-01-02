@@ -80,6 +80,11 @@ export interface UserBubble {
   label: string | null;
 }
 
+/** His own words, typed or relayed from his Discord/WhatsApp (TUI ownerWords). */
+export function ownerWords(text: string, automation: UserMessageAutomation | undefined): boolean {
+  return !automation || ownerRelayedText(text, { automation }) !== null;
+}
+
 /**
  * How a user-role message's bubble reads (TUI: ownerWords, parentPromptLabel).
  * Only the owner's own words, typed or relayed from their Discord/WhatsApp, get

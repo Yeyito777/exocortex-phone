@@ -38,7 +38,7 @@ try {
     const app = (window as any).__exoApp as App;
     app.sidebar.queue.value = [{ id: "q", convId: "c1", text: "Add milk", createdAt: Date.now(), timing: "next-turn", source: "daemon" }];
   });
-  const row = page.locator(".queued-hit").first();
+  const row = page.locator("[data-key='q:q'] .bubble");
   const edit = page.locator(".action-item", { hasText: "Edit…" }).first();
   const sheet = page.locator(".overlay.shown").last();
   await row.tap();

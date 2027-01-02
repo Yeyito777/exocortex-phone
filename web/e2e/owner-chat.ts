@@ -212,6 +212,7 @@ if (finish && sock) {
     const all: string[] = [];
     const snaps: string[][] = [];
     let rule = null as { ratio: number; line: string } | null;
+    const clocks = new Set<string>();
     const look = async () => {
       rule ??= await p.evaluate(() => {
         const d = document.querySelector(".chat-day") as HTMLElement | null;
@@ -220,6 +221,7 @@ if (finish && sock) {
       });
       const snap = await rows(p);
       snaps.push(snap);
+      for (const c of await p.evaluate(() => [...document.querySelectorAll(".sent-line, .chat-meta")].map((e) => (e as HTMLElement).innerText.trim()))) if (c) clocks.add(c);
       for (const r of snap) if (!all.includes(r)) all.push(r);
     };
     const todayLabel = new Date().toLocaleDateString("en-US", { month: "long", day: "numeric", year: "numeric" });
@@ -247,10 +249,9 @@ if (finish && sock) {
     check(days.length >= 2 && days.every((d) => label.test(d)), "F3: Discord's dividers read the full date (`December 10, 2026`), never Today");
     console.log(`  divider ${JSON.stringify(rule)}`);
     check(rule !== null && rule.ratio > 0.8 && rule.line === "1px", "F3: the divider is a thin rule across the chat with the date in it");
-    // The info line names the day: earlier days' rows carry `Yesterday 8:01pm` / a weekday / `Dec 8 …`.
-    const dayClocks = all.filter((r) => /\| (Yesterday|Monday|Tuesday|Wednesday|Thursday|Friday|Saturday|Sunday|[A-Z][a-z]{2} \d{1,2}) \d{1,2}:\d\d(am|pm)/.test(r));
-    console.log(`  info lines with a day: ${dayClocks.length} (${(dayClocks[0] ?? "").slice(-40)})`);
-    check(dayClocks.length > 0 && !all.some((r) => /\| yesterday \d/.test(r)), "info line: an earlier day's clock names its day (`Yesterday 3:03pm`)");
+    // The day is on its divider: every message's line is the clock alone.
+    console.log(`  clocks: ${[...clocks].slice(0, 4).join(", ")}`);
+    check(clocks.size > 0 && [...clocks].every((c) => /^\d{1,2}:\d\d(am|pm)( \| phone( failed)?)?$/.test(c)), "info line: the clock alone (`3:03pm`), its day on the divider");
     // In each mounted window, a day row is followed by a shown row (hidden quiet work has no height and isn't listed).
     const lone = snaps.find((f) => f.some((r, i) => r.startsWith("chat-day") && (f[i + 1] === undefined || f[i + 1]!.startsWith("chat-day"))));
     if (lone) console.log(`  lone day row in:\n    ${lone.slice(0, 8).join("\n    ")}`);
@@ -316,7 +317,7 @@ if (finish && sock) {
     console.log(`  group ${JSON.stringify(g)}`);
     check(g && g.lines[0] === null && g.lines[1] !== null, "groups: only the group's last message keeps the info line");
     check(g && Math.abs(g.gap - g.line) < 1, "groups: one blank line between the agent's grouped messages");
-    check(g && /\| \d{1,2}:\d\d(am|pm)( \| phone( failed)?)?$/.test(g.lines[1] ?? ""), "info line: today's clock is bare (`9:14am`)");
+    check(g && /^\d{1,2}:\d\d(am|pm)( \| phone( failed)?)?$/.test(g.lines[1] ?? ""), "info line: today's clock is bare (`9:14am`)");
     // His two quick messages stack: the second (sent while the first's turn works, shown at once) joins the first
     // and keeps its place when it is delivered.
     await send("[S-QSILENT] grouping one");

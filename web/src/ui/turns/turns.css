@@ -5,7 +5,7 @@
 .row-user.queued > .queued-hit:active { opacity: 0.4; }
 .row-user.queued .image-strip { opacity: 0.62; }
 .row-user.queued.removing > .queued-hit { opacity: 0.3; }
-.queued-label { display: inline-flex; align-items: center; gap: 6px; opacity: 0.8; }
+.queued-label { display: inline-flex; align-items: center; gap: 6px; opacity: 0.8; text-align: right; }
 .queued-label.error-text { color: var(--error); opacity: 1; font-style: normal; }
 .queued-spin { width: 10px; height: 10px; }
 
@@ -38,6 +38,6 @@
 .sheet-image img { width: 100%; height: 100%; object-fit: cover; display: block; }
 .sheet-image .att-remove { position: absolute; top: 3px; right: 3px; background: color-mix(in srgb, var(--app-background) 75%, transparent); }
 .rewind-confirm { flex-grow: 1.6; }
-/* The chat view: his message sent while a turn runs reads as sent (owner chat). */
+/* One that wakes the agent's sleep goes at once: it reads as sent. */
 .row-user.delivered > .queued-hit { display: flex; justify-content: flex-end; max-width: 100%; text-align: left; }
 .row-user.delivered.removing > .queued-hit { opacity: 0.3; }

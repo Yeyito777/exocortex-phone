@@ -3,9 +3,8 @@
  * composer, Move earlier/later, Copy, Remove. Optimistic entries show a
  * spinner; a removal stays visible ("Removing…") until acknowledged.
  */
-import { groupClass, type RowGroup } from "../chat/groups";
-import { ownerRelayedText, type QueuedMessageInfo } from "../../daemon/types";
-import { AUTOMATION_LABELS, notificationBubble } from "../chat/fold";
+import type { QueuedMessageInfo } from "../../daemon/types";
+import { AUTOMATION_LABELS, notificationBubble, ownerRelay } from "../chat/fold";
 import { splitEnvelopes } from "../../state/attachments";
 import { queueLabel } from "../../state/queue-ops";
 import { orderQueued, queueLabel as tuiQueueLabel } from "../chat/queue-labels";
@@ -13,8 +12,7 @@ import type { App } from "../../state/app";
 import { ImageStrip } from "../chat/blocks";
 import { QuoteRow } from "../chat/sent";
 import { queuedReplyTarget } from "../../state/chat-reply";
-import { messageVoice, voiceWords } from "../../state/voice-notes";
-import { VoiceBody } from "../media/VoiceNote";
+import { voiceWords } from "../../state/voice-notes";
 import { useApp } from "../context";
 import { IconArrowDown, IconArrowUp, IconCopy, IconPencil, IconReply, IconRewind, IconTrash } from "../icons";
 import { openActionSheet } from "../overlay/overlay";
@@ -38,7 +36,8 @@ export function openQueuedActions(app: App, q: QueuedMessageInfo): void {
       ...(target ? [{ label: "Reply", icon: <IconReply />, run: () => { app.replyTo(q.convId, target); } }] : []),
       { label: "Edit…", detail: chat ? "" : q.command ? "Arguments of the queued command" : "Text, delivery and images", icon: <IconPencil />, disabled: !editable, run: () => openQueueEditor(q.id, chat) },
       { label: "Edit in composer", detail: chat ? "" : "Remove from the queue and put it back in the draft", icon: <IconRewind />, disabled: !!q.command, run: () => void app.queueOps.pullBack(q) },
-      ...(up || down ? [
+      // The chat lists his messages by when he sent them: a move would change nothing there.
+      ...(!chat && (up || down) ? [
         { label: "Move earlier", icon: <IconArrowUp stroke-width="1.8" />, disabled: !up, run: () => { if (up) void app.queueOps.move(q, "up", up); } },
         { label: "Move later", icon: <IconArrowDown stroke-width="1.8" />, disabled: !down, run: () => { if (down) void app.queueOps.move(q, "down", down); } },
       ] : []),
@@ -48,44 +47,34 @@ export function openQueuedActions(app: App, q: QueuedMessageInfo): void {
   });
 }
 
-/**
- * `delivered`: the chat view shows his message sent while a turn runs as
- * sent (Exocortex owner chat): a plain bubble, no timing, no spinner. A tap
- * still offers the queue's actions until the daemon delivers it.
- */
-export function QueuedRow({ q, delivered = false, group = null }: { q: QueuedMessageInfo; delivered?: boolean; group?: RowGroup }) {
+/** His waiting message in the chat reads as sent; only taking it back, or a failure to, shows below it. */
+export function WaitingStatus({ q }: { q: QueuedMessageInfo }) {
+  const app = useApp();
+  const error = app.queueOps.errors.value.get(q.id);
+  const removing = app.queueOps.removing.value.has(q.id);
+  return removing || error ? <div class={`queued-label meta${removing ? "" : " error-text"}`}>{removing ? "Removing…" : error}</div> : null;
+}
+
+/** A queue entry outside the chat view: dimmed, with what it is and when it goes. */
+export function QueuedRow({ q }: { q: QueuedMessageInfo }) {
   const app = useApp();
   const optimistic = app.queueOps.isOptimistic(q.id);
   const removing = app.queueOps.removing.value.has(q.id);
   const error = app.queueOps.errors.value.get(q.id);
-  const { text, files } = splitEnvelopes(q.text);
-  const voice = messageVoice(q.text).length > 0;
+  // His relayed Discord/WhatsApp message reads as his words, like the delivered one (TUI parity).
+  const relay = q.automation ? ownerRelay({ kind: "user", key: q.id, text: q.text, metadata: null, automation: q.automation }) : null;
+  const { text, files } = splitEnvelopes(relay?.text ?? q.text);
   const onLong = (e: Event) => { e.preventDefault(); openQueuedActions(app, q); };
   // A queued notification or another conversation's prompt reads like the delivered ones: the
   // automated bubble, `⚙ <reason> · from <source>` before its timing (TUI parity), never your bubble.
-  const automated = !!q.automation && ownerRelayedText(q.text, { automation: q.automation }) === null;
+  const automated = !!q.automation && !relay;
   const why = automated
     ? notificationBubble(q.text, q.automation, AUTOMATION_LABELS[q.automation!.kind] ?? q.automation!.kind, (id) => app.sidebar.conversations.value.get(id)?.title?.split("\n")[0]).label
-    : null;
+    : relay ? `via ${relay.source}` : null;
   const waking = app.queueOps.delivering.value.has(q.id);
   // Keep a scheduled message's quote visible when switching views.
   const quote = app.queueOps.replyFor(q);
   const agent = (quote && app.sidebar.conversations.value.get(q.convId)?.title?.split("\n")[0]) || "agent";
-  if (delivered) {
-    return (
-      <div class={`row-user delivered${removing ? " removing" : ""}${groupClass(group)}`} data-key={`q:${q.id}`}>
-        {quote && <QuoteRow quote={quote} agent={agent} mine />}
-        {voice ? <div class="bubble" onContextMenu={onLong}><VoiceBody text={text} /></div> : <button class="queued-hit" aria-label="Your message" onClick={() => openQueuedActions(app, q)} onContextMenu={onLong}>
-          <div class="bubble">
-            {text && <div class="bubble-text">{text}</div>}
-            {files.length > 0 && <div class="bubble-files meta">{files.map((f) => <span>📎 {f.name}</span>)}</div>}
-          </div>
-        </button>}
-        {q.images?.length ? <ImageStrip images={q.images} convId={q.convId} square /> : null}
-        {(removing || error) && <div class={`queued-label meta${error ? " error-text" : ""}`}>{removing ? "Removing…" : error}</div>}
-      </div>
-    );
-  }
   const label = [why, waking ? null : tuiQueueLabel(q), q.command?.name].filter(Boolean).join(" · ");
   return (
     <div class={`row-user ${waking ? "delivered" : "queued"}${automated ? " automated" : ""}${removing ? " removing" : ""}`} data-key={`q:${q.id}`}>

@@ -1,11 +1,11 @@
 /** PAR-412…PAR-417: the owner chat (TUI docs/owner-chat.md): chat fold, sent messages, views. */
 import { describe, expect, test } from "bun:test";
-import type { Block, Event, MessageMetadata } from "../src/daemon/types";
+import type { Block, Event, MessageMetadata, QueuedMessageInfo, UserMessageAutomation } from "../src/daemon/types";
 import { emptyTranscript, type AssistantMsg, type Msg, type SystemMsg, type UserMsg } from "../src/state/transcript/model";
 import { reduceTranscript } from "../src/state/transcript/reducer";
 import { agentMessageFrom, isAgentMessage, notificationLabel, planChat } from "../src/ui/chat/fold";
 import { takesReply } from "../src/state/chat-reply";
-import { chatDisplayOrder, mergeTail, ownerSentAt, splitWaitingSends } from "../src/ui/chat/chat-order";
+import { chatOrder, chatQueue, chatTimes, deliveredEntries, ownerSentAt, waitingMessage, type ChatSlot } from "../src/ui/chat/chat-order";
 import { agentMessageLine, chatMetadataText, chatModelName, isTerminalNotice } from "../src/ui/chat/metadata";
 import { currentView, flagsForView, toggleAllMessages, toggleToolOutput, toggleTurnWork, type ViewFlags } from "../src/state/view";
 
@@ -426,8 +426,13 @@ describe("chat order: his queued messages before what the agent sent after them 
   const shownOrder = (msgs: Msg[]) => {
     // Quiet work folds away, and a turn's tool work folds behind its reply (as the fold plan does).
     const hidden = planChat(msgs, false, true).hidden;
-    return chatDisplayOrder(msgs.map((msg) => ({ msg })), (r) => !hidden.has(r.msg.key) && !(r.msg.kind === "assistant" && r.msg.metadata?.ownerReply === undefined)).map((r) => r.msg.key);
+    return listed(msgs, [], (r) => !hidden.has(r.msg.key) && !(r.msg.kind === "assistant" && r.msg.metadata?.ownerReply === undefined));
   };
+  const listed = (msgs: Msg[], waiting: QueuedMessageInfo[] = [], shows: (r: { msg: Msg }) => boolean = () => true, optimistic: string[] = []) => {
+    const times = chatTimes(msgs);
+    return chatOrder<ChatSlot>(msgs.map((msg, i) => ({ msg, at: times[i]! })), waiting.map((q) => ({ msg: waitingMessage(q, null), at: optimistic.includes(q.id) ? null : q.createdAt })), shows).map((r) => r.msg.key);
+  };
+  const queuedAt = (id: string, createdAt: number, more: Partial<QueuedMessageInfo> = {}): QueuedMessageInfo => ({ id, convId: C, text: id, timing: "next-turn", source: "daemon", createdAt, ...more });
 
   test("stored agent-first: his message shows first, then the agent's; the stored order is untouched", () => {
     const msgs = burst();
@@ -455,7 +460,7 @@ describe("chat order: his queued messages before what the agent sent after them 
     const msgs: Msg[] = [typedAt("u:1", "hi", T), { ...work("a:1"), metadata: { startedAt: T, endedAt: T, model: "m", tokens: 1, ownerReply: true } as MessageMetadata }, sendAt("s:1", "later", T + 50_000), typedAt("u:2", "q", T + 54_000, T + 10_000)];
     const hidden = planChat(msgs, false, true).hidden;
     // The reply shows: his message may move above the send only.
-    expect(chatDisplayOrder(msgs.map((msg) => ({ msg })), (r) => !hidden.has(r.msg.key)).map((r) => r.msg.key)).toEqual(["u:1", "a:1", "u:2", "s:1"]);
+    expect(listed(msgs, [], (r) => !hidden.has(r.msg.key))).toEqual(["u:1", "a:1", "u:2", "s:1"]);
   });
 
   test("his message's time is when he sent it", () => {
@@ -463,17 +468,49 @@ describe("chat order: his queued messages before what the agent sent after them 
     expect(ownerSentAt(typedAt("u", "x", T + 9))).toBe(T + 9);
   });
 
-  test("live: a send newer than his oldest queued message waits below his bubbles, merged by time", () => {
-    const rows = [typedAt("u:1", "why", T), work("a:1"), sendAt("s:0", "before", T + 5), sendAt("s:1", "after", T + 20), sendAt("s:2", "later", T + 40)].map((msg) => ({ msg }));
-    const split = splitWaitingSends(rows, T + 10);
-    expect(split.rows.map((r) => r.msg.key)).toEqual(["u:1", "a:1", "s:0"]);
-    expect(split.waiting.map((r) => r.msg.key)).toEqual(["s:1", "s:2"]);
-    const tail = mergeTail([{ id: "q1", createdAt: T + 10 }, { id: "q2", createdAt: T + 30 }], split.waiting);
-    expect(tail.map((i) => ("row" in i ? i.row.msg.key : i.queued.id))).toEqual(["q1", "s:1", "q2", "s:2"]);
-    expect(splitWaitingSends(rows, null).waiting).toEqual([]);
-    // His own message the daemon doesn't have yet, written after a queued one, stays below it.
-    const unsent = { msg: { kind: "user", key: "f:1", text: "and this", metadata: { startedAt: T + 20 } } as UserMsg };
-    expect(mergeTail([{ id: "q1", createdAt: T + 10 }, { id: "q2", createdAt: T + 30 }], [unsent]).map((i) => ("row" in i ? i.row.msg.key : i.queued.id))).toEqual(["q1", "f:1", "q2"]);
+  test("live: his waiting messages sit among the agent's sends by time, whatever their delivery time", () => {
+    const msgs = [typedAt("u:1", "why", T), work("a:1"), sendAt("s:0", "before", T + 5), sendAt("s:1", "after", T + 20), sendAt("s:2", "later", T + 40)];
+    const quiet = (r: { msg: Msg }) => r.msg.key !== "a:1";
+    expect(listed(msgs, [queuedAt("1", T + 10, { timing: "message-end" }), queuedAt("2", T + 30, { timing: "steer" })], quiet)).toEqual(["u:1", "a:1", "s:0", "q:1", "s:1", "q:2", "s:2"]);
+    // One the daemon doesn't have yet is the newest there is, whatever the phone's clock says.
+    expect(listed(msgs, [queuedAt("1", T + 10)], quiet, ["1"]).at(-1)).toBe("q:1");
+  });
+
+  test("taking his messages changes nothing on screen: same order, same identity", () => {
+    const before = [typedAt("u:1", "why", T), work("a:1"), sendAt("s:1", "after", T + 20)];
+    const waiting = [queuedAt("q-u:2", T + 10), queuedAt("q-u:3", T + 30)];
+    const quiet = (r: { msg: Msg }) => r.msg.kind !== "assistant";
+    expect(listed(before, waiting, quiet)).toEqual(["u:1", "a:1", "q:q-u:2", "s:1", "q:q-u:3"]);
+    const after = [...before, typedAt("u:2", "q-u:2", T + 41, T + 10), typedAt("u:3", "q-u:3", T + 42, T + 30)];
+    expect(listed(after, [], quiet)).toEqual(["u:1", "a:1", "u:2", "s:1", "u:3"]);
+    expect(after.slice(3).map((m) => `q:${(m as UserMsg).metadata!.queueEntryId}`)).toEqual(waiting.map((q) => waitingMessage(q, null).key));
+  });
+
+  test("a reply that came in after his waiting message stays below it, its work with it", () => {
+    const reply = (key: string, startedAt: number, endedAt: number): AssistantMsg => ({ ...work(key), metadata: { startedAt, endedAt, model: "m", tokens: 1, ownerReply: true } as MessageMetadata });
+    const msgs = [typedAt("u:1", "start", T), work("a:1"), reply("a:2", T, T + 50)];
+    // Every piece of a reply counts from when it was in.
+    expect(chatTimes(msgs)).toEqual([T, T + 50, T + 50]);
+    expect(listed(msgs, [queuedAt("1", T + 10)], (r) => r.msg.key !== "a:1")).toEqual(["u:1", "q:1", "a:1", "a:2"]);
+    expect(listed(msgs, [queuedAt("1", T + 60)], (r) => r.msg.key !== "a:1")).toEqual(["u:1", "a:1", "a:2", "q:1"]);
+  });
+
+  test("the queue in the chat: what he typed, until the transcript has it; nothing machine-made", () => {
+    const auto = (id: string, kind: string, text: string) => queuedAt(id, T, { text, automation: { kind, sourceId: "x" } as unknown as UserMessageAutomation });
+    const all = [
+      queuedAt("typed", T), queuedAt("end", T + 1, { timing: "message-end" }), queuedAt("steer", T + 2, { timing: "steer" }), queuedAt("idle", T + 3, { source: "global-idle" }),
+      auto("dm", "external_notification", "[notification] Discord/paramount · DM\n\n→ Yeyito <42> [owner]:\nand dinner?\n[msg:1]"),
+      auto("other", "external_notification", "[notification] Discord/paramount · DM\n\n→ Sam <77> [unknown]:\nhey\n[msg:2]"),
+      auto("ai", "external_notification", "[notification] WhatsApp · Mom\n\n→ Yeyito <42> [owner]:\n/ai flight?\n[msg:3]"),
+      auto("exo", "exo_send", "[message from exo:c (Child), your subagent]\n\ndone"),
+      auto("task", "background_task_completion", "Task finished"), auto("sub", "subagent_completion", "Subagent finished"), auto("chrono", "chrono", "[Chrono wake]\n\ncheck"),
+      auto("goal", "goal_continuation", "Continue"), auto("restart", "daemon_restart", "Restarted"),
+    ];
+    expect(chatQueue(all, new Set()).map((q) => q.id)).toEqual(["typed", "end", "steer", "idle"]);
+    const { ids, repeats } = deliveredEntries([typedAt("u:1", "typed", T, T), typedAt("u:2", "again", T, T), { ...typedAt("u:3", "again", T, T), metadata: typedAt("u:2", "again", T, T).metadata }]);
+    expect([...ids]).toEqual(["q-u:1", "q-u:2"]);
+    expect([...repeats]).toEqual(["u:3"]);
+    expect(chatQueue([queuedAt("q-u:1", T), queuedAt("typed", T)], ids).map((q) => q.id)).toEqual(["typed"]);
   });
 
   test("the user_message echo carries queuedAt onto his message", () => {

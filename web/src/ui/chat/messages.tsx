@@ -26,6 +26,7 @@ import { openMessageActions, registerMessageAction, type MessageActionContext } 
 import { msgPlainText } from "./plaintext";
 import { useLocalDay, useSecondTick } from "../time";
 import { agentMessageFrom, AUTOMATION_LABELS, isAgentMessage, notificationBubble, notificationLabel, notificationPreview, ownerRelay, userBubble, type AssistantFold, type GutterEntry, type MergedFold, type LiveFold, type RunFold, type UserBubble } from "./fold";
+import { openQueuedActions, WaitingStatus } from "../turns/QueuedRow";
 import { userMessageActions } from "../turns/RewindSheet";
 import { isSentMessage } from "./fold";
 import { groupClass, type RowGroup } from "./groups";
@@ -182,6 +183,7 @@ function foldKeys(...keys: Array<string | null>): string | undefined {
 function onMessageTap(e: MouseEvent, msg: Msg, ctx: MessageActionContext): void {
   if (shouldIgnoreTap(e)) return;
   e.stopPropagation();
+  if (msg.kind === "user" && msg.waiting) { openQueuedActions(ctx.app, msg.waiting); return; }
   openMessageActions(msg, ctx, undefined, msg.kind === "user" ? userMessageActions(ctx.app, ctx.convId, msg) : []);
 }
 
@@ -207,6 +209,7 @@ function UserRow({ msg, store, reaction, group = null }: { msg: UserMsg; store: 
     <div class={`row-user${msg.optimistic ? " optimistic" : ""}${bubble.automated ? " automated" : ""}${groupClass(group)}`} data-key={msg.key}>
       {msg.metadata?.replyTo && <QuoteRow quote={msg.metadata.replyTo} agent={agent} mine />}
       <BubbleBody msg={msg} store={store} bubble={bubble} />
+      {msg.waiting && <WaitingStatus q={msg.waiting} />}
       {/* The agent's reaction (react_to_message): a chip under his bubble at its right edge, never a row of its own. */}
       {reaction && <div class="reaction-chip" role="note" aria-label={`Reacted ${reaction}`}>{reaction}</div>}
     </div>

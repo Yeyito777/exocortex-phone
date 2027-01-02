@@ -260,6 +260,8 @@ try {
       id, convId: "c1", text: "Waiting " + id, createdAt: 1, timing: "message-end", source: "daemon",
     })) });
   });
+  // The chat lists his messages by when he sent them, so only the other views offer a move.
+  await page.evaluate(() => ((window as any).__exoApp as App).setView("messages"));
   const bubble = page.locator('[data-key="q:A"] .bubble');
   const later = page.locator(".action-item", { hasText: "Move later" });
   const moves = () => page.evaluate(() => {
@@ -284,7 +286,7 @@ try {
     return bridge.calls.some(c => c.method === "channel.write" && JSON.parse((c.params as { data: string }).data).type === "move_queued_message");
   });
   assert.deepEqual(await moves(), [["A", "down"]]);
-  await page.evaluate(() => ((window as any).__exoApp as App).handleEvent({ type: "queue_updated", messages: [] }));
+  await page.evaluate(() => { const app = (window as any).__exoApp as App; app.handleEvent({ type: "queue_updated", messages: [] }); app.setView("chat"); });
   console.log("Move later keeps the neighbour reviewed in the action sheet.");
 
   // An aside can be replaced or receive another question while the

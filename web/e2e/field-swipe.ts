@@ -113,7 +113,9 @@ try {
   await first.waitFor();
   const excerpt = await page.locator('[data-key="q:q2"] .sent-quote-excerpt').allTextContents();
   const selected = await pull("q:q1", "touchend");
-  await page.evaluate(() => ((window as any).__exoApp as App).clearReply("c1"));
+  // The reply opened the keyboard: with it up a tap on a message only closes it.
+  await page.waitForFunction(() => document.activeElement instanceof HTMLTextAreaElement);
+  await page.evaluate(() => { ((window as any).__exoApp as App).clearReply("c1"); (document.activeElement as HTMLElement | null)?.blur(); });
   await first.locator(".bubble").tap();
   await page.locator(".action-item.cancel").waitFor();
   const reply = page.locator(".action-item", { hasText: /^Reply$/ });

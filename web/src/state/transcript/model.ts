@@ -17,6 +17,7 @@ import type {
   UserMessageAutomation,
   UserMessageContextCheckpoint,
 } from "../../daemon/types";
+import type { QueuedMessageInfo } from "../../daemon/types";
 import type { FastMode } from "../../daemon/protocol/messages";
 
 interface MsgBase {
@@ -38,6 +39,8 @@ export interface UserMsg extends MsgBase {
   optimistic?: boolean;
   /** A chat send the daemon refused, shown where he sent it (made by the transcript, F8). */
   failed?: { id: string; convId: string; reason: string; restored: boolean; unconfirmed?: "direct" | "queue" | "legacy"; sending?: boolean };
+  /** His message waiting in the queue, shown as sent (made by the chat, chat-order.ts). */
+  waiting?: QueuedMessageInfo;
 }
 
 export interface AssistantMsg extends MsgBase {
