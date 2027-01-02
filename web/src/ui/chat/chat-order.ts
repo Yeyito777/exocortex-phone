@@ -85,11 +85,11 @@ export function splitWaitingSends<T extends { msg: Msg }>(rows: readonly T[], qu
   return { rows: rows.filter((r) => !out.has(r)), waiting: waiting.reverse() };
 }
 
-/** His queued bubbles and the sends that wait for them, by time (a send before a bubble he sent later). */
+/** His queued bubbles and the rows that come after the oldest of them (sends, his own unsent messages), by time. */
 export function mergeTail<Q extends { createdAt: number }, T extends { msg: Msg }>(queued: readonly Q[], waiting: readonly T[]): Array<{ queued: Q } | { row: T }> {
   const out: Array<{ queued: Q } | { row: T }> = [];
   let next = 0;
-  const sentAt = (r: T) => sendTime(r.msg) ?? Infinity;
+  const sentAt = (r: T) => sendTime(r.msg) ?? ownerSentAt(r.msg) ?? Infinity;
   for (const q of queued) {
     while (next < waiting.length && sentAt(waiting[next]!) < q.createdAt) out.push({ row: waiting[next++]! });
     out.push({ queued: q });

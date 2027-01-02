@@ -519,7 +519,12 @@ function TranscriptBody({ store, state, previewing }: { store: TranscriptStore; 
     // His messages where he sent them (chat-order.ts): moved up past folded work above the agent's later sends;
     // live, the agent's sends newer than his queued messages wait below their bubbles.
     const split = splitWaitingSends(chatDisplayOrder(built, rowShows), queuedSinceAt);
-    return { ...withDayRows(withFailedSends([...split.rows], failedHere), Date.now(), more), waiting: split.waiting };
+    // Likewise his own sends the daemon doesn't have yet, made after one that waits there.
+    const after = (f: { at: number }) => queuedSinceAt !== null && f.at > queuedSinceAt;
+    return {
+      ...withDayRows(withFailedSends([...split.rows], failedHere.filter((f) => !after(f))), Date.now(), more),
+      waiting: withFailedSends([...split.waiting], failedHere.filter(after)),
+    };
   }, [more, messages, tail, !!pending, folds.byKey, runs, merged, gutter, toggled, ownSubagent, chatHidden, chat, today, failedHere, queuedSinceAt]);
   // Hidden members still participate in grouping (a folded relay breaks
   // a group), search and fold expansion. They need no placeholder DOM nodes.

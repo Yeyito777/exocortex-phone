@@ -471,6 +471,9 @@ describe("chat order: his queued messages before what the agent sent after them 
     const tail = mergeTail([{ id: "q1", createdAt: T + 10 }, { id: "q2", createdAt: T + 30 }], split.waiting);
     expect(tail.map((i) => ("row" in i ? i.row.msg.key : i.queued.id))).toEqual(["q1", "s:1", "q2", "s:2"]);
     expect(splitWaitingSends(rows, null).waiting).toEqual([]);
+    // His own message the daemon doesn't have yet, written after a queued one, stays below it.
+    const unsent = { msg: { kind: "user", key: "f:1", text: "and this", metadata: { startedAt: T + 20 } } as UserMsg };
+    expect(mergeTail([{ id: "q1", createdAt: T + 10 }, { id: "q2", createdAt: T + 30 }], [unsent]).map((i) => ("row" in i ? i.row.msg.key : i.queued.id))).toEqual(["q1", "f:1", "q2"]);
   });
 
   test("the user_message echo carries queuedAt onto his message", () => {
