@@ -216,7 +216,7 @@ describe("usage view: accounts with no 5-hour limit", () => {
     const five = providerUsageView("anthropic", combined, NOW, true, NOW).windows[0]!;
     expect(five).toMatchObject({ label: "60/200% used", fraction: 30, crossed: 0 });
     expect(five.scope).toBeUndefined();
-    expect(compactUsage(combined, NOW)).toEqual({ fiveHour: 70, weekly: 83, tone: "accent", fiveHourCrossed: 0 });
+    expect(compactUsage(combined, NOW)).toEqual({ fiveHour: 30, weekly: 17, tone: "accent", fiveHourCrossed: 0 });
 
     const single = { fiveHour: { utilization: 34, resetsAt: reset }, sevenDay: weekly };
     expect(providerUsageView("anthropic", single, NOW, true, NOW).windows[0]).toMatchObject({ label: "34% used", crossed: 0 });
