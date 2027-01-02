@@ -284,7 +284,8 @@ export class QueueOps {
       const { text, files } = splitEnvelopes(q.text);
       const local = this.unwritten.get(q.id);
       if (!await this.remove(q, text)) return false;
-      this.app.restoreDraft(q.convId, text, [...files, ...fromImageAttachments(q.images ?? [])]);
+      const voice = this.app.voiceNotes.toDraft(text);
+      this.app.restoreDraft(q.convId, voice.text, [...voice.items, ...files, ...fromImageAttachments(q.images ?? [])]);
       if (reply && scope === this.app.chatRecovery.scope()) this.app.returnReply(q.convId, reply, version);
       // This may now be the only copy. Dispatch both writes together,
       // ordered behind earlier saves and retained for retry on failure.

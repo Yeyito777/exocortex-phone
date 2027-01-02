@@ -287,7 +287,8 @@ export class TurnOps {
   /** The text to edit: the message without its document envelopes (they come back as attachments). */
   editableParts(msg: UserMsg): { text: string; attachments: ComposerAttachment[] } {
     const { text, files } = splitEnvelopes(msg.text);
-    return { text, attachments: [...files, ...fromImageAttachments(msg.images ?? [])] };
+    const voice = this.app.voiceNotes.toDraft(text);
+    return { text: voice.text, attachments: [...voice.items, ...files, ...fromImageAttachments(msg.images ?? [])] };
   }
 
   /**

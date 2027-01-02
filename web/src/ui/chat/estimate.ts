@@ -31,6 +31,7 @@ function estimate(m: Msg, width: number, scale: number, fold: AssistantFold | nu
   const line = LINE * scale;
   switch (m.kind) {
     case "user":
+      if (m.metadata?.voice || m.text.startsWith("[voice:")) return 120 * scale;
       return Math.min(2400, 20 + lines(m.text.slice(0, 6000), cols - 4) * line + (m.images?.length ? 92 : 0) + (m.automation ? 18 : 0));
     case "system":
       return m.metadata?.kind ? 24 : 44;

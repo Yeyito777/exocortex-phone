@@ -96,6 +96,7 @@ export const IconClock = (p: P) => <Svg {...p}><circle cx="12" cy="12" r="8" /><
 
 // ── media ────────────────────────────────────────────────────────
 export const IconMic = (p: P) => <Svg {...p}><rect x="9" y="3.5" width="6" height="11" rx="3" /><path d="M5.5 11.5a6.5 6.5 0 0 0 13 0M12 18v2.5" /></Svg>;
+export const IconLock = (p: P) => <Svg {...p}><rect x="5.5" y="10.5" width="13" height="9.5" rx="2" /><path d="M8.5 10.5V7.5a3.5 3.5 0 0 1 7 0v3" /></Svg>;
 export const IconPause = (p: P) => <Svg {...p}><rect x="7" y="5.5" width="3.2" height="13" rx="0.8" fill="currentColor" stroke="none" /><rect x="13.8" y="5.5" width="3.2" height="13" rx="0.8" fill="currentColor" stroke="none" /></Svg>;
 export const IconPlay = (p: P) => <Svg {...p}><path d="M8 5.5v13l10.5-6.5z" fill="currentColor" stroke="none" /></Svg>;
 export const IconPhoto = (p: P) => <Svg {...p}><rect x="3.5" y="5" width="17" height="14" rx="1.5" /><circle cx="9" cy="10" r="1.7" /><path d="M20.5 15.5l-4.5-4.5-7.5 8" /></Svg>;

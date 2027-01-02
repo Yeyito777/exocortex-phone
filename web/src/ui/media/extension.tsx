@@ -23,7 +23,8 @@ export const MEDIA_COMPOSER_EXTENSION = {
   Leading: AttachButton,
   IdleTrailing: MicButton,
   ReplaceRow: VoiceStrip,
-  replacesRow: (app: App, draftId: string) => app.voice.phaseFor(draftId) !== "idle",
+  // A held mic needs its button to stay where it is.
+  replacesRow: (app: App, draftId: string) => app.voice.phaseFor(draftId) !== "idle" && app.voice.hold.value?.draftId !== draftId,
   contentCount: (app: App, draftId: string) => app.attachments.signalFor(draftId).value.length,
   busy: (app: App, draftId: string) => app.attachments.importingFor(draftId).value > 0 || app.voice.phaseFor(draftId) !== "idle",
   error: (app: App, draftId: string) => mediaError(app, draftId),

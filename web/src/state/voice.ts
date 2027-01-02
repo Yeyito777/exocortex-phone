@@ -1,11 +1,16 @@
 /**
- * Voice messages (PAR-243…250): record with the shell's `audio.*`, transcribe
- * with the daemon's `transcribe_audio`, insert the text into the draft the
- * recording started from.
+ * Recording (PAR-243…250) with the shell's `audio.*`, in one of two modes:
+ *
+ * - `message` (the mic): hold to talk, release to send. The recording itself
+ *   is the message (state/voice-notes.ts); the daemon transcribes it. A short
+ *   tap, or sliding up, keeps recording hands-free. Sliding left discards it.
+ * - `dictation` ("+"): the daemon's `transcribe_audio` turns it into text in
+ *   the draft the recording started from.
  *
  * Safety rules (old app `ChatComposerVoiceRecorder.swift`):
- * - A recording is deleted only after a non-empty transcript was inserted, or
- *   when the user explicitly cancels/discards it. Too short, no speech, errors,
+ * - A recording is deleted only once its message is in protected storage or a
+ *   non-empty transcript was inserted, or when the user explicitly
+ *   cancels/discards it. Too short, no speech, errors,
  *   interruptions, backgrounding, leaving the chat and relaunch all keep it as
  *   the draft's *saved recording* (Retry voice / Discard recording).
  * - One saved recording per draft; a new one is blocked until it is resolved.
@@ -22,8 +27,10 @@ import { batch, signal, type Signal } from "@preact/signals";
 import type { Recording } from "../bridge/types";
 import { RequestTimeoutError } from "../daemon/client";
 import type { TranscriptionResultEvent } from "../daemon/types";
+import { readVoiceWav, voiceMs } from "../daemon/protocol/voice-audio";
 import { base64ToBytes, bytesToBase64, concatWav, wavDataBytes } from "../util/wav";
 import type { App } from "./app";
+import { voiceItem } from "./voice-notes";
 import { MAX_DRAFT_CHARS, storageId, type Draft } from "./drafts";
 import { uuid } from "../util/id";
 import { keySegment, ProtectedFiles } from "./persist";
@@ -34,32 +41,36 @@ interface ProvisionalInsertion {
   undo(): void;
 }
 
+export type VoiceMode = "message" | "dictation";
 export type VoicePhase = "idle" | "permission" | "recording" | "paused" | "transcribing";
 
 export const MAX_RECORDING_MS = 5 * 60_000;
 export const TRANSCRIBE_TIMEOUT_MS = 90_000;
 /** 16 kHz mono 16-bit: 150 ms of audio. */
 const MIN_PCM_BYTES = 4_800;
+/** A message shorter than this is a slip of the thumb. */
+const MIN_MESSAGE_MS = 500;
 export const WAVEFORM_SAMPLES = 36;
 
 export const VOICE_TEXT = {
-  permission: "Microphone access is required for voice transcription.",
-  saved: "A saved voice recording is available to retry.",
-  blocked: "Retry or discard the saved recording before recording another.",
-  limit: "Five-minute recording limit reached. Your recording is saved for transcription.",
-  interrupted: "Recording saved after interruption. Retry transcription or discard it.",
+  permission: "Microphone access is off for this app.",
+  saved: "Voice recording",
+  blocked: "Send or discard the saved recording first.",
+  limit: "Five-minute recording limit reached.",
+  interrupted: "The recording was interrupted.",
   tooShort: "The recording was too short to transcribe.",
   noSpeech: "No speech was detected in the recording.",
   timeout: "Voice transcription took too long. Try again.",
   couldNotStart: "The microphone recording could not start.",
   storage: "The transcript could not be saved. Your recording is still available.",
-  incomplete: "The recording could not be read in full. Retry or discard it.",
+  incomplete: "The recording could not be read in full.",
   offline: "Connect to Exocortex to transcribe voice.",
   busy: "Another recording is in progress.",
 } as const;
 
 interface LiveSession {
   draftId: string;
+  mode: VoiceMode;
   storage: Pick<SavedVoice, "draftId" | "recoveredFor">;
   phase: "permission" | "recording" | "paused";
   /** Finished native segments, in order. */
@@ -76,6 +87,8 @@ export interface SavedVoice {
   draftId: string;
   /** Present when the owning draft differs from the recording's storage key. */
   recoveredFor?: string;
+  /** Older ones were all dictations. */
+  mode?: VoiceMode;
   segments: Recording[];
   /** A native recording that was in progress when this was written (crash safety). */
   current?: string;
@@ -89,6 +102,10 @@ export class VoiceStore {
   /** Recorded time across segments, ms. */
   readonly elapsedMs = signal(0);
   readonly saved = signal<ReadonlyMap<string, SavedVoice>>(new Map());
+  /** The thumb is on the mic: how far it slid towards discard and hands-free, 0…1. */
+  readonly hold = signal<{ draftId: string; left: number; up: number } | null>(null);
+  /** Recordings on their way into a message (their storage keys). */
+  private readonly sending = signal<ReadonlySet<string>>(new Set());
   /** Running transcriptions: draftId → attempt. */
   readonly jobs = signal<ReadonlyMap<string, AbortController>>(new Map());
   /** Bumped with the draft id after a transcript is inserted (the composer refocuses). */
@@ -114,11 +131,12 @@ export class VoiceStore {
 
   savedFor(draftId: string): SavedVoice | undefined {
     const saved = this.saved.value;
+    const sending = this.sending.value;
     const own = saved.get(draftId);
-    if (own && !own.recoveredFor) return own;
+    if (own && !own.recoveredFor && !sending.has(own.draftId)) return own;
     // Keep independently recorded clips separate. Resolving the original
     // reveals the next one, even if both survived a reload.
-    for (const sv of saved.values()) if (sv.recoveredFor === draftId) return sv;
+    for (const sv of saved.values()) if (sv.recoveredFor === draftId && !sending.has(sv.draftId)) return sv;
     return undefined;
   }
 
@@ -131,6 +149,12 @@ export class VoiceStore {
   /** Recording, paused or waiting for permission anywhere. */
   get busy(): boolean {
     return this.live.peek() !== null || !!this.starting;
+  }
+
+  /** What the saved recording was for: a message goes out, a dictation becomes text. */
+  modeFor(draftId: string): VoiceMode {
+    const live = this.live.value;
+    return (live?.draftId === draftId ? live.mode : this.savedFor(draftId)?.mode) ?? "dictation";
   }
 
   // ── lifecycle ─────────────────────────────────────────────────────
@@ -171,6 +195,7 @@ export class VoiceStore {
       }
       const restored: SavedVoice = { v: 1, draftId: sv.draftId, segments, updatedAt: sv.updatedAt ?? Date.now() };
       if (typeof sv.recoveredFor === "string") restored.recoveredFor = sv.recoveredFor;
+      if (sv.mode === "message") restored.mode = sv.mode;
       out.set(sv.draftId, restored);
       if (sv.current) void persist.setJSON(this.key(sv.draftId), restored);
     }
@@ -224,14 +249,14 @@ export class VoiceStore {
     const live = this.live.peek();
     if (!live) return;
     if (!live.segments.length && !live.current) return;
-    const sv: SavedVoice = { v: 1, ...live.storage, segments: live.segments, ...(live.current ? { current: live.current } : {}), updatedAt: Date.now() };
+    const sv: SavedVoice = { v: 1, ...live.storage, mode: live.mode, segments: live.segments, ...(live.current ? { current: live.current } : {}), updatedAt: Date.now() };
     // Kept out of `saved` while live (the strip shows instead of the retry banner).
     void this.app.persist.setJSON(this.key(sv.draftId), sv);
   }
 
   // ── recording ─────────────────────────────────────────────────────
 
-  async start(draftId: string): Promise<void> {
+  async start(draftId: string, mode: VoiceMode = "dictation"): Promise<void> {
     const err = this.errorFor(draftId);
     if (this.busy) {
       if (this.live.peek()?.draftId !== draftId) err.value = VOICE_TEXT.busy;
@@ -248,18 +273,21 @@ export class VoiceStore {
           return;
         }
       }
-      if (!this.savedFor(draftId)) this.app.ui.toast("Checking saved recordings. Tap the mic again in a moment.");
+      if (!this.savedFor(draftId)) this.app.ui.toast("Checking saved recordings. Try again in a moment.");
       return;
     }
-    if (this.savedFor(draftId)) {
+    // One dictation at a time, its text belongs in order. A message stands alone.
+    if (mode === "dictation" && this.savedFor(draftId)) {
       err.value = VOICE_TEXT.blocked;
       this.app.notifyHaptic("warning");
       return;
     }
     err.value = null;
-    this.dismissKeyboard();
+    // The keyboard stays under a held mic: closing it would move the button from under the thumb.
+    if (mode === "dictation") this.dismissKeyboard();
+    this.app.voiceNotes.stop();
     const attempt = ++this.attemptSeq;
-    this.live.value = { draftId, storage: this.reserve(draftId), phase: "permission", segments: [], current: null, currentStartedAt: 0, attempt };
+    this.live.value = { draftId, mode, storage: this.reserve(draftId), phase: "permission", segments: [], current: null, currentStartedAt: 0, attempt };
     let granted = false;
     try {
       const res = await this.app.bridge.call("audio.permission", { request: true });
@@ -311,7 +339,8 @@ export class VoiceStore {
       }
     });
     this.persistLive();
-    this.app.haptic("medium");
+    // iOS plays no haptics while the microphone runs: a held mic had its own on the way down.
+    if (live.mode === "dictation") this.app.haptic("medium");
     this.startTicker();
   }
 
@@ -378,7 +407,7 @@ export class VoiceStore {
     const segments = last && live.current === last.recordingId ? [...live.segments, last] : live.segments;
     batch(() => {
       this.live.value = null;
-      this.writeSaved(live.storage.draftId, segments.length ? { v: 1, ...live.storage, segments, updatedAt: Date.now() } : null);
+      this.writeSaved(live.storage.draftId, segments.length ? { v: 1, ...live.storage, mode: live.mode, segments, updatedAt: Date.now() } : null);
     });
   }
 
@@ -546,6 +575,103 @@ export class VoiceStore {
     this.writeSaved(sv.draftId, null);
     this.errorFor(draftId).value = null;
     this.app.haptic("light");
+  }
+
+  // ── voice messages ────────────────────────────────────────────────
+
+  /** The thumb lands on the mic. */
+  press(draftId: string): void {
+    if (this.busy) return;
+    this.app.haptic("medium");
+    this.hold.value = { draftId, left: 0, up: 0 };
+    void this.start(draftId, "message").finally(() => {
+      // Refused (no microphone, a saved recording in the way): nothing is held.
+      if (this.live.peek()?.draftId !== draftId) this.release();
+    });
+  }
+
+  /** Let go without an outcome: a running recording goes on hands-free. */
+  release(): void {
+    const held = this.hold.peek();
+    this.hold.value = null;
+    if (held && this.live.peek()?.draftId === held.draftId) this.dismissKeyboard();
+  }
+
+  /**
+   * Stop, and send the recording as a message. The bubble shows at once, with
+   * the link down too. Until the message is in protected storage the recording
+   * stays the draft's saved one, so nothing here can lose it.
+   */
+  async send(draftId: string): Promise<void> {
+    this.hold.value = null;
+    const live = this.live.peek();
+    if (live?.draftId === draftId) {
+      // Let go before the microphone was granted or opened: nothing was said.
+      if (live.phase === "permission" && !this.starting) { this.live.value = null; return; }
+      if (this.starting) {
+        await this.starting;
+        if (this.live.peek()?.attempt !== live.attempt) return;
+      }
+    }
+    if (!this.app.client.voiceMessages) return this.finish(draftId);
+    const open = this.live.peek();
+    if (open?.draftId === draftId && open.phase !== "permission") {
+      this.stopTicker();
+      const storage = open.storage.draftId;
+      this.markSending(storage, true);
+      const rec = open.phase === "recording" ? await this.stopCurrent(open) : null;
+      const cur = this.live.peek();
+      if (cur?.attempt !== open.attempt) return this.markSending(storage, false);
+      this.toSaved(cur, rec);
+      await this.sendSaved(storage, draftId);
+      return;
+    }
+    const sv = this.savedFor(draftId);
+    if (!sv || this.jobs.peek().has(draftId)) return;
+    this.errorFor(draftId).value = null;
+    this.markSending(sv.draftId, true);
+    await this.sendSaved(sv.draftId, draftId);
+  }
+
+  private markSending(key: string, on: boolean): void {
+    const next = new Set(this.sending.peek());
+    if (on) next.add(key);
+    else next.delete(key);
+    this.sending.value = next;
+  }
+
+  private async sendSaved(key: string, draftId: string): Promise<void> {
+    const sv = this.saved.peek().get(key);
+    try {
+      if (!sv) return;
+      const parts: Uint8Array[] = [];
+      for (const s of sv.segments) {
+        const bytes = base64ToBytes((await this.app.bridge.call("audio.read", { recordingId: s.recordingId })).base64);
+        if (bytes.length < s.sizeBytes) throw new Error(VOICE_TEXT.incomplete);
+        parts.push(bytes);
+      }
+      const wav = concatWav(parts);
+      const audio = wav && readVoiceWav(wav);
+      if (!audio) throw new Error(VOICE_TEXT.incomplete);
+      let kept = false;
+      const retire = () => {
+        if (kept) return;
+        kept = true;
+        void this.writeSaved(key, null).then(() => {
+          for (const s of sv.segments) void this.app.bridge.call("audio.delete", { recordingId: s.recordingId }).catch(() => {});
+        });
+        this.markSending(key, false);
+      };
+      if (voiceMs(audio) < MIN_MESSAGE_MS) return retire();
+      // Whatever comes back (sent, waiting, or returned to the draft), the recording is with its message now.
+      await this.app.sendVoice(draftId, voiceItem(uuid().toLowerCase(), audio), retire);
+      retire();
+    } catch (e) {
+      this.errorFor(draftId).value = e instanceof Error ? e.message : String(e);
+      this.app.notifyHaptic("error");
+    } finally {
+      this.markSending(key, false);
+    }
   }
 
   // ── transcription ────────────────────────────────────────────────

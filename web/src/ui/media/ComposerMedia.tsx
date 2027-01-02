@@ -4,18 +4,20 @@
  *   <ComposerNotice>   error label + saved-recording bar above the island
  *   <AttachmentTray>   chips inside the island (hidden while recording)
  *   <AttachButton>     leading "+" (photos, camera, files, paste image, voice)
- *   <MicButton>        trailing mic when the draft is empty
- *   <VoiceStrip>       replaces the editor row while recording/transcribing (48pt)
+ *   <MicButton>        trailing mic when the draft is empty: hold to talk, release to send
+ *   <VoiceStrip>       replaces the editor row while recording hands-free or dictating (48pt)
  *
  * Every action captures the draft id it started from, so imports and
  * transcripts land there even after the user switched chats (PAR-189).
  */
-import { useLayoutEffect, useRef } from "preact/hooks";
+import { useEffect, useLayoutEffect, useRef } from "preact/hooks";
 import { ATTACH_ERRORS, AttachError, fromMediaFile, MAX_ATTACHMENTS, MAX_IMAGE_BYTES, type ComposerAttachment } from "../../state/attachments";
 import { VOICE_TEXT } from "../../state/voice";
+import { transcriptControl } from "../chat/control";
 import { useApp } from "../context";
-import { IconCamera, IconCheck, IconClose, IconDoc, IconMic, IconPaste, IconPause, IconPhoto, IconPlay, IconPlus, IconWarning } from "../icons";
+import { IconArrowUp, IconCamera, IconCheck, IconChevronLeft, IconClose, IconDoc, IconLock, IconMic, IconPaste, IconPause, IconPhoto, IconPlus, IconTrash, IconWarning } from "../icons";
 import { hasActiveSheet, openActionSheet } from "../overlay/overlay";
+import { VoicePlayer } from "./VoiceNote";
 import "./media.css";
 
 export function formatBytes(n: number): string {
@@ -39,30 +41,111 @@ export function AttachButton({ draftId }: { draftId: string }) {
   const open = () => {
     app.haptic("light");
     openActionSheet({
-      title: "Add attachment or voice",
+      title: "Add",
       ...(full ? { message: `You can attach up to ${MAX_ATTACHMENTS} items to one message.` } : {}),
       actions: [
         { label: "Photo library", icon: <IconPhoto />, disabled: full, run: run("photos") },
         { label: "Take photo", icon: <IconCamera />, disabled: full, run: run("camera") },
         { label: "Browse files", detail: "PDF or text, up to 120,000 characters", icon: <IconDoc />, disabled: full, run: run("files") },
         { label: "Paste image", icon: <IconPaste />, disabled: full, run: run("paste") },
-        { label: "Record voice", icon: <IconMic />, run: () => void app.voice.start(draftId) },
+        { label: "Dictate", icon: <IconMic />, run: () => void app.voice.start(draftId) },
       ],
     });
   };
   return (
-    <button class="cbtn attach" aria-label="Add attachment or voice" onPointerDown={(e) => e.preventDefault()} onClick={open}>
+    <button class="cbtn attach" aria-label="Add attachment" onPointerDown={(e) => e.preventDefault()} onClick={open}>
       <IconPlus />
     </button>
   );
 }
 
+// ── the mic ─────────────────────────────────────────────────────────
+
+/** Shorter than this is a tap: the recording goes on hands-free. */
+const TAP_MS = 350;
+/** How far the thumb slides to discard, and to go hands-free. */
+const DISCARD_PX = 110;
+const LOCK_PX = 72;
+
+/** Send what was recorded; the chat goes to the bottom, where the bubble lands. */
+export function sendRecording(app: ReturnType<typeof useApp>, draftId: string): void {
+  if (app.ui.openConvId.peek() === draftId && app.viewOf(draftId) === "chat") transcriptControl(draftId)?.toLatest();
+  void app.voice.send(draftId);
+}
+
+/**
+ * Hold to talk, release to send. Sliding left discards, sliding up (or a
+ * short tap) leaves both hands free. The button stays mounted and under the
+ * thumb for the whole press, so iOS keeps delivering the touch.
+ */
 export function MicButton({ draftId }: { draftId: string }) {
   const app = useApp();
+  const hold = app.voice.hold.value;
+  const held = hold?.draftId === draftId ? hold : null;
+  const press = useRef<{ pointer: number; x: number; y: number; at: number; axis: "x" | "y" | null } | null>(null);
+  useEffect(() => () => { if (press.current) app.voice.release(); }, []);
+
+  const end = (outcome: "send" | "discard" | "lock") => {
+    press.current = null;
+    if (outcome === "send") return sendRecording(app, draftId);
+    if (outcome === "lock") return app.voice.release();
+    app.voice.hold.value = null;
+    void app.voice.cancel(draftId);
+  };
+  const down = (e: PointerEvent) => {
+    e.preventDefault(); // the keyboard, if up, stays up
+    if (e.button || press.current || app.voice.busy) return;
+    (e.currentTarget as HTMLElement).setPointerCapture(e.pointerId);
+    press.current = { pointer: e.pointerId, x: e.clientX, y: e.clientY, at: performance.now(), axis: null };
+    app.voice.press(draftId);
+  };
+  const move = (e: PointerEvent) => {
+    const p = press.current;
+    if (!p || p.pointer !== e.pointerId || !app.voice.hold.peek()) return;
+    const dx = p.x - e.clientX;
+    const dy = p.y - e.clientY;
+    if (!p.axis && Math.max(dx, dy) > 10) p.axis = dx > dy ? "x" : "y";
+    // Back near the start the thumb can choose again.
+    if (p.axis && Math.max(Math.abs(dx), Math.abs(dy)) < 8) p.axis = null;
+    const left = p.axis === "x" ? Math.max(0, Math.min(1, dx / DISCARD_PX)) : 0;
+    const up = p.axis === "y" ? Math.max(0, Math.min(1, dy / LOCK_PX)) : 0;
+    app.voice.hold.value = { draftId, left, up };
+    if (left === 1) end("discard");
+    else if (up === 1) end("lock");
+  };
+  const up = (e: PointerEvent) => {
+    const p = press.current;
+    if (!p || p.pointer !== e.pointerId) return;
+    end(performance.now() - p.at < TAP_MS ? "lock" : "send");
+  };
+  // The system took the touch (an alert, a call): keep what is being said.
+  const lost = (e: PointerEvent) => { if (press.current?.pointer === e.pointerId) end("lock"); };
   return (
-    <button class="cbtn mic" aria-label="Record voice message" onPointerDown={(e) => e.preventDefault()} onClick={() => void app.voice.start(draftId)}>
-      <IconMic />
-    </button>
+    <>
+      {held && <HoldRow draftId={draftId} left={held.left} />}
+      <button class={`cbtn mic${held ? " held" : ""}`} aria-label="Record voice message"
+        style={held ? { transform: `translate(${-held.left * DISCARD_PX * 0.55}px, ${-held.up * LOCK_PX * 0.55}px)` } : undefined}
+        onPointerDown={down} onPointerMove={move} onPointerUp={up} onPointerCancel={lost} onLostPointerCapture={lost}
+        onContextMenu={(e) => e.preventDefault()}
+        onClick={(e) => { if (e.detail === 0 && !app.voice.busy) { app.voice.press(draftId); app.voice.release(); } }}>
+        {held && <span class="mic-lock" style={{ transform: `translateY(${held.up * 14}px)`, opacity: 1 - held.left }} aria-hidden="true"><IconLock /></span>}
+        <span class="mic-face"><IconMic /></span>
+      </button>
+    </>
+  );
+}
+
+/** Over the editor while the mic is held: the time, the voice, and the way out to the left. */
+function HoldRow({ draftId, left }: { draftId: string; left: number }) {
+  const app = useApp();
+  const recording = app.voice.phaseFor(draftId) === "recording";
+  return (
+    <div class={`voice-hold${left > 0.6 ? " discarding" : ""}`} aria-hidden="true">
+      <span class="voice-hold-trash"><IconTrash /></span>
+      {recording ? <VoiceClock /> : <span class="voice-clock">0:00</span>}
+      <Waveform />
+      <span class="voice-hold-slide" style={{ opacity: 1 - left }}><IconChevronLeft /></span>
+    </div>
   );
 }
 
@@ -87,6 +170,16 @@ export function AttachmentTray({ draftId }: { draftId: string }) {
 }
 
 function AttachmentChip({ item, onRemove }: { item: ComposerAttachment; onRemove: () => void }) {
+  const app = useApp();
+  if (item.kind === "voice") {
+    app.voiceNotes.rememberItems([item]);
+    return (
+      <div class="att-chip voice" role="listitem">
+        <VoicePlayer id={item.id} />
+        <button class="att-remove" aria-label="Discard voice message" onClick={onRemove}><IconClose /></button>
+      </div>
+    );
+  }
   const detail = item.kind === "file"
     ? `${formatBytes(item.sizeBytes)}${item.pageCount ? ` · ${item.pageCount} p` : ""}${item.truncated ? " · truncated" : ""}`
     : formatBytes(item.sizeBytes);
@@ -137,19 +230,24 @@ export function ComposerNotice({ draftId }: { draftId: string }) {
   );
 }
 
-/** "A saved voice recording is available to retry." with Retry voice / Discard recording (PAR-249). */
+/** A recording that was interrupted, or that came back: send it (or, dictated, make it text), or discard it (PAR-249). */
 export function SavedRecordingBar({ draftId }: { draftId: string }) {
   const app = useApp();
   const saved = app.voice.phaseFor(draftId) === "idle" ? app.voice.savedFor(draftId) : undefined;
   const ready = app.client.status.value === "ready";
   if (!saved) return null;
+  const message = saved.mode === "message";
+  const ms = saved.segments.reduce((n, s) => n + (s.durationMs || 0), 0);
   return (
     <div class="composer-notices">
       <div class="saved-voice" role="group" aria-label="Saved voice recording">
-        <span class="saved-voice-text">{VOICE_TEXT.saved}</span>
+        <span class="saved-voice-text"><IconMic />{VOICE_TEXT.saved}{ms > 0 && <span class="muted"> {formatClock(ms)}</span>}</span>
         <span class="saved-voice-actions">
-          <button class="btn secondary" disabled={!ready} onClick={() => void app.voice.finish(draftId)}>Retry voice</button>
-          <button class="btn destructive" onClick={() => app.voice.discard(draftId)}>Discard recording</button>
+          <button class="cbtn" aria-label="Discard recording" onClick={() => app.voice.discard(draftId)}><IconTrash /></button>
+          <button class="cbtn finish" aria-label={message ? "Send voice message" : "Turn into text"} disabled={!message && !ready}
+            onClick={() => (message ? sendRecording(app, draftId) : void app.voice.finish(draftId))}>
+            <span class="cbtn-face">{message ? <IconArrowUp /> : <IconCheck />}</span>
+          </button>
         </span>
       </div>
     </div>
@@ -161,32 +259,35 @@ export function SavedRecordingBar({ draftId }: { draftId: string }) {
 export function VoiceStrip({ draftId }: { draftId: string }) {
   const app = useApp();
   const phase = app.voice.phaseFor(draftId);
-  const finish = () => void app.voice.finish(draftId);
+  const message = app.voice.modeFor(draftId) === "message" && phase !== "transcribing";
+  const finish = () => (message ? sendRecording(app, draftId) : void app.voice.finish(draftId));
+  const done = <button class="cbtn finish" aria-label={message ? "Send voice message" : "Turn into text"} onClick={finish}>
+    <span class="cbtn-face">{message ? <IconArrowUp /> : <IconCheck />}</span>
+  </button>;
   return (
     <div class={`voice-strip phase-${phase}`} key={phase}>
-      <button class="cbtn" aria-label={phase === "transcribing" ? "Cancel transcription" : "Cancel recording"} onClick={() => void app.voice.cancel(draftId)}>
-        <IconClose />
+      <button class="cbtn" aria-label={phase === "transcribing" ? "Cancel transcription" : "Discard recording"} onClick={() => void app.voice.cancel(draftId)}>
+        {phase === "transcribing" ? <IconClose /> : <IconTrash />}
       </button>
       {phase === "recording" && (
         <>
           <VoiceClock />
           <Waveform />
           <button class="cbtn" aria-label="Pause recording" onClick={() => void app.voice.pause()}><IconPause /></button>
-          <button class="cbtn finish" aria-label="Finish recording and transcribe" onClick={finish}><IconCheck /></button>
+          {done}
         </>
       )}
       {phase === "paused" && (
         <>
-          <span class="voice-label">Paused · <VoiceClockText /></span>
+          <span class="voice-label"><VoiceClockText /></span>
           <span class="voice-spacer" />
-          <button class="cbtn" aria-label="Resume recording" onClick={() => void app.voice.resume()}><IconPlay /></button>
-          <button class="cbtn finish" aria-label="Transcribe saved recording" onClick={finish}><IconCheck /></button>
+          <button class="cbtn" aria-label="Resume recording" onClick={() => void app.voice.resume()}><IconMic /></button>
+          {done}
         </>
       )}
       {(phase === "permission" || phase === "transcribing") && (
         <>
           <span class="spinner voice-spin" />
-          <span class="voice-label muted">{phase === "transcribing" ? "Transcribing…" : "Microphone…"}</span>
           <span class="voice-spacer" />
         </>
       )}

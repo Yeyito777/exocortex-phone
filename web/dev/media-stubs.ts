@@ -7,7 +7,7 @@
  *   extracted text; media.save → logged.
  * - audio.* → a fake recorder: `audio.level` events at ~20 Hz while
  *   "recording", 16 kHz mono 16-bit WAV files of silence (or speech from
- *   macOS `say` after `POST /__dev/audio?say=…`), kept under
+ *   `say` / `espeak-ng` after `POST /__dev/audio?say=…`), kept under
  *   `<storage>-audio/` until `audio.delete`, like the native shell.
  *
  * HTTP hooks (see bridge-server.ts):
@@ -280,7 +280,10 @@ function wavDurationMs(wav: Buffer): number {
 /** Speech via macOS `say`, as 16 kHz mono 16-bit WAV. */
 async function speechWAV(text: string): Promise<Buffer> {
   const out = join(process.env.TMPDIR ?? "/tmp", `exo-dev-say-${Date.now()}.wav`);
-  const proc = Bun.spawn(["/usr/bin/say", "-o", out, "--file-format=WAVE", "--data-format=LEI16@16000", text], { stdout: "ignore", stderr: "ignore" });
+  const say = ["/usr/bin/say", "-o", out, "--file-format=WAVE", "--data-format=LEI16@16000", text];
+  // Linux: espeak-ng speaks at 22 kHz; ffmpeg makes it what the shell records.
+  const linux = ["sh", "-c", 'espeak-ng --stdout "$1" | ffmpeg -v error -i - -ar 16000 -ac 1 -c:a pcm_s16le "$2"', "sh", text, out];
+  const proc = Bun.spawn(existsSync(say[0]!) ? say : linux, { stdout: "ignore", stderr: "ignore" });
   if ((await proc.exited) !== 0 || !existsSync(out) || statSync(out).size < 100) throw new Error("say failed");
   const wav = readFileSync(out);
   rmSync(out, { force: true });

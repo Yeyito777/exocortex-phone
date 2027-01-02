@@ -69,6 +69,8 @@ export interface RequestOptions {
   /** Only for a single newest page. Held until its reply, timeout or disconnect. */
   historyBase?: HistoryBase;
   timeoutMs?: number;
+  /** Photos or a recording in the command: a slow link gets the time to carry them. */
+  uploadBytes?: number;
   /** Resolve only on a matching event with this reqId (others with the reqId are ignored). */
   accept?: (event: Event) => boolean;
   /**
@@ -92,7 +94,13 @@ export interface DaemonClientOptions {
   log?: (level: "debug" | "info" | "warn" | "error", message: string, data?: unknown) => void;
 }
 
+/** 160 kbit/s: slower than any link worth waiting for. */
+const UPLOAD_BYTES_PER_MS = 20;
+const SMALL_UPLOAD = 64 * 1024;
+
 interface Pending {
+  /** Carries photos or a recording. */
+  upload?: true;
   beforeWrite?: () => void;
   handedOff?: boolean;
   stop?: Extract<Command, { type: "abort" }>;
@@ -151,11 +159,14 @@ export class DaemonClient {
   private writeChain: Promise<unknown> = Promise.resolve();
   private reqSeq = 0;
   private taggedSends = false;
+  private takesVoice = true;
   private negotiatedEpoch?: string;
   private taggedSidebarUndo = false;
 
   /** Negotiated by the readiness probe on this channel only. */
   get directSendIds(): boolean { return this.taggedSends; }
+  /** Takes recordings for every model. Assumed until a daemon has said otherwise, so one made offline can wait. */
+  get voiceMessages(): boolean { return this.takesVoice; }
   /** Capture alongside a fresh ID, never when retrying or serializing an old one. */
   get deliveryEpoch(): string | undefined { return this.negotiatedEpoch; }
   get sidebarUndoAck(): boolean { return this.taggedSidebarUndo; }
@@ -273,7 +284,8 @@ export class DaemonClient {
 
   /** Send a command and resolve with the first event carrying its reqId (`error` rejects). */
   async request<E extends Event = Event>(cmd: Command, options: RequestOptions = {}): Promise<E> {
-    const timeoutMs = options.timeoutMs ?? this.opts.requestTimeoutMs;
+    const upload = options.uploadBytes ?? 0;
+    const timeoutMs = (options.timeoutMs ?? this.opts.requestTimeoutMs) + upload / UPLOAD_BYTES_PER_MS;
     const started = Date.now();
     if (options.waitForReady !== false && this.statusS.value !== "ready") {
       await this.waitForReady(timeoutMs);
@@ -297,7 +309,7 @@ export class DaemonClient {
       const pending: Pending = {
         reqId, stop, history, type: cmd.type, generation: this.generation, beforeWrite: options.beforeWrite,
         resolve: resolve as (e: Event) => void, reject, accept: options.accept, resolveOn: options.resolveOn,
-        deadline: started + timeoutMs, expire, timer: setTimeout(expire, remaining),
+        deadline: started + timeoutMs, expire, timer: setTimeout(expire, remaining), ...(upload > SMALL_UPLOAD ? { upload: true } : {}),
       };
       this.pending.set(reqId, pending);
       if (signal) {
@@ -407,6 +419,7 @@ export class DaemonClient {
       const pong = await this.request({ type: "ping" }, { timeoutMs: this.opts.handshakeTimeoutMs, waitForReady: false, accept: (e) => e.type === "pong" });
       if (this.generation !== generation) return;
       this.taggedSends = pong.type === "pong" && pong.directSendIds === true;
+      this.takesVoice = pong.type === "pong" && pong.voiceMessages === true;
       this.negotiatedEpoch = pong.type === "pong" ? pong.deliveryEpoch : undefined;
       this.taggedSidebarUndo = pong.type === "pong" && pong.sidebarUndoAck === true;
       this.latencyS.value = Date.now() - t0;
@@ -658,6 +671,8 @@ export class DaemonClient {
   private idleProbe(): void {
     if (this.statusS.value !== "ready" || !this.appActive) return;
     if (Date.now() - this.lastInboundAt < this.opts.idleProbeMs) return;
+    // A ping would wait behind the upload and call a slow link dead.
+    for (const p of this.pending.values()) if (p.upload && p.handedOff) return;
     void this.probe(this.opts.probeTimeoutMs);
   }
 

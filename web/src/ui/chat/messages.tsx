@@ -226,7 +226,7 @@ function BubbleBody({ msg, store, bubble }: { msg: UserMsg; store: TranscriptSto
     <>
       {relay?.replyTo && <div class="relay-quote meta">↳ in reply to a message</div>}
       <div class="bubble selectable" onClick={(e) => onMessageTap(e, msg, ctx)} role="article" aria-label={automated ? `Automated message, ${bubble.label?.replace(/^⚙ /, "")}` : "Your message"}>
-        <UserText text={relay?.text ?? msg.text} showEmpty={!images.length} />
+        <UserText text={relay?.text ?? msg.text} {...(msg.metadata?.voice ? { voice: msg.metadata.voice } : {})} showEmpty={!images.length} />
       </div>
       {viewable.length > 0 && <ImageStrip images={viewable} convId={store.convId} square />}
       {images.length > viewable.length && <div class="image-count meta">{images.length - viewable.length} image attachment{images.length - viewable.length === 1 ? "" : "s"}</div>}

@@ -1,16 +1,19 @@
 /**
- * A waiting chat send belongs to this live page only. A subsequent page
- * can show the protected original or resolve its receipt, never drain it.
+ * Chat sends until the daemon has them. A later page takes up the recent ones
+ * where the last one stopped: the daemon takes one identity once, so a copy
+ * that did arrive is never sent twice. The rest (old ones, a chat that was
+ * still being created) show as the message he wrote, for him to decide.
  */
 import { computed, effect, signal } from "@preact/signals";
 import type { SSHState } from "../bridge/types";
 import type { DisplayEntry, Event, MessageQuote } from "../daemon/types";
 import { uuid } from "../util/id";
 import type { App, ChatSubmission, FailedSend } from "./app";
-import { MAX_MESSAGE_BYTES, toImageAttachments, type ComposerAttachment } from "./attachments";
+import { MAX_MESSAGE_BYTES, toImageAttachments, validAttachment, type ComposerAttachment } from "./attachments";
 import { storageId, type DraftLoadState } from "./drafts";
 import { HELD_SENDS_PREFIX, keySegment } from "./persist";
 import { messageKey, someReceipt } from "./receipts";
+import { sameSentText } from "./voice-notes";
 
 export type HeldAttempt = { id: string; startedAt?: undefined } | {
   id?: string;
@@ -35,6 +38,8 @@ interface StoredSend {
   replyTo?: MessageQuote;
   /** Saved before admitting a write. Missing id means a legacy direct send. */
   attempt?: HeldAttempt;
+  /** Goes by itself from a later page. Never a draft, a refusal, or a send its settings were still changing for. */
+  resume?: true;
 }
 
 export type KeptSend = StoredSend & FailedSend;
@@ -42,7 +47,14 @@ export type KeptSend = StoredSend & FailedSend;
 const keyFor = (id: string) => HELD_SENDS_PREFIX + keySegment(id);
 export const daemonScope = (ssh: SSHState) => JSON.stringify([ssh.host, ssh.hostKeyFingerprint]);
 
-function proofs(row: StoredSend): string[] {
+/** Older than this, a message he wrote has probably lost its moment. */
+const RESUME_MS = 24 * 60 * 60_000;
+
+function resumable(row: StoredSend): boolean {
+  return row.resume === true && Date.now() - row.at < RESUME_MS && (!row.attempt || !!row.attempt.id);
+}
+
+function proofs(row: Pick<StoredSend, "attempt" | "convId">): string[] {
   const p = row.attempt;
   const keys = p?.id ? [messageKey(row.convId, p.id, p.startedAt)] : [];
   if (p?.startedAt !== undefined && p.queueIfBusy) keys.push(messageKey(row.convId, p.queueIfBusy));
@@ -129,7 +141,7 @@ export class ChatRecovery {
    * unsent follow-ups to the newly established conversation. */
   private settleCreation(scope: string, convId: string, first: FirstUser): void {
     const head = this.saved.peek().find(row => row.scope === scope && row.convId === convId && row.creation?.firstId === row.id);
-    if (!head || head.attempt?.startedAt === undefined || head.attempt.startedAt !== first.metadata?.startedAt || head.text !== first.text
+    if (!head || head.attempt?.startedAt === undefined || head.attempt.startedAt !== first.metadata?.startedAt || !sameSentText(head.text, first)
       || first.metadata?.directSendId || first.metadata?.queueEntryId || first.metadata?.automation
       || (head.images?.length ?? 0) !== (first.images?.length ?? 0)
       || head.images?.some((photo, i) => !photo.base64 || photo.base64 !== first.images?.[i]?.base64
@@ -178,7 +190,7 @@ export class ChatRecovery {
     const { scope, id, convId, at, text, replyTo, origin } = send;
     const attachments = origin.restoreAttachments ?? [];
     const original = origin.restoreText !== text ? origin.restoreText : undefined;
-    const record: StoredSend = { v: 1, id, scope, convId, at, creation: send.creation, order: send.order, text, original, attachments, replyTo, attempt };
+    const record: StoredSend = { v: 1, id, scope, convId, at, creation: send.creation, order: send.order, text, original, attachments, replyTo, attempt, resume: send.resume };
     const key = keyFor(id);
     this.copies.set(id, record);
     if (this.loadState.peek() !== "ok") this.skip.add(key);
@@ -191,7 +203,9 @@ export class ChatRecovery {
     this.admissions.set(group, done);
     try {
       await done;
-      return this.copies.get(id) === record && !this.app.persist.isScheduled(key);
+      const kept = this.copies.get(id) === record && !this.app.persist.isScheduled(key);
+      if (kept) origin.onKept?.();
+      return kept;
     } finally {
       if (this.admissions.get(group) === done) this.admissions.delete(group);
     }
@@ -232,8 +246,8 @@ export class ChatRecovery {
   keep(id: string, status?: "unsent"): void {
     let row = this.copies.get(id);
     if (!row) return;
-    if (status === "unsent" && row.attempt) {
-      row = { ...row, attempt: undefined };
+    if (row.resume || (status === "unsent" && row.attempt)) {
+      row = { ...row, resume: undefined, ...(status === "unsent" ? { attempt: undefined } : {}) };
       this.copies.set(id, row);
       void this.app.persist.setJSON(keyFor(id), row);
     }
@@ -269,13 +283,12 @@ export class ChatRecovery {
         }
         if (!row || row.v !== 1 || typeof row.id !== "string" || key !== keyFor(row.id)
           || typeof row.scope !== "string" || typeof row.text !== "string" || typeof row.convId !== "string"
-          || typeof row.at !== "number" || !Array.isArray(row.attachments)
-          || !row.attachments.every(a => typeof a?.id === "string" && (a.kind === "image"
-            ? typeof a.base64 === "string" && a.base64.length : a.kind === "file" && typeof a.text === "string"))) {
+          || typeof row.at !== "number" || !Array.isArray(row.attachments) || !row.attachments.every(validAttachment)) {
           failed = true;
           continue;
         }
         this.copies.set(row.id, row);
+        this.app.voiceNotes.rememberItems(row.attachments);
         next.push(bubble(row));
       }
       const kept = next.filter(row => {
@@ -284,7 +297,13 @@ export class ChatRecovery {
         this.remove(row.id, true);
         return false;
       });
-      if (kept.length) this.saved.value = [...this.saved.peek(), ...kept].sort((a, b) => a.at - b.at || a.order - b.order);
+      kept.sort((a, b) => a.at - b.at || a.order - b.order);
+      const shown = kept.filter(row => !resumable(row));
+      if (shown.length) this.saved.value = [...this.saved.peek(), ...shown].sort((a, b) => a.at - b.at || a.order - b.order);
+      for (const { id, scope, convId, at, text, original, attachments, images, replyTo, attempt } of kept.filter(resumable)) {
+        this.app.resumeHeld({ id, scope, convId, at, text, images, replyTo, attempt,
+          origin: { draftId: convId, fromChat: true, restoreText: original ?? text, restoreAttachments: attachments } });
+      }
     } catch { failed = true; }
     for (const [id, { scope, convId }] of this.confirmedCreations) this.adoptFollowUps(scope, convId, id);
     for (const { scope, convId, first } of this.initial.values()) this.settleCreation(scope, convId, first);
@@ -323,15 +342,18 @@ export class ChatRecovery {
         this.settleCreation(scope, event.convId, first);
       }
     }
-    const pending = new Map<string, KeptSend>();
-    for (const row of this.rows.peek()) {
+    const pending = new Map<string, { id: string }>();
+    for (const row of [...this.rows.peek(), ...this.app.heldSends.peek()]) {
       for (const key of proofs(row)) pending.set(key, row);
     }
     if (!waiting && !pending.size) return;
     someReceipt(event, (convId, id, at) => {
       const key = messageKey(convId, id, at);
       const row = pending.get(key);
-      if (row) this.retire(row.id, true);
+      if (row) {
+        this.app.dropHeld(row.id);
+        this.retire(row.id, true);
+      }
       if (waiting) {
         this.early.add(scope + key);
         if (this.early.size > 8192) this.early.delete(this.early.values().next().value!);

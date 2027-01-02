@@ -13,6 +13,8 @@ import type { App } from "../../state/app";
 import { ImageStrip } from "../chat/blocks";
 import { QuoteRow } from "../chat/sent";
 import { queuedReplyTarget } from "../../state/chat-reply";
+import { messageVoice, voiceWords } from "../../state/voice-notes";
+import { VoiceBody } from "../media/VoiceNote";
 import { useApp } from "../context";
 import { IconArrowDown, IconArrowUp, IconCopy, IconPencil, IconReply, IconRewind, IconTrash } from "../icons";
 import { openActionSheet } from "../overlay/overlay";
@@ -40,7 +42,7 @@ export function openQueuedActions(app: App, q: QueuedMessageInfo): void {
         { label: "Move earlier", icon: <IconArrowUp stroke-width="1.8" />, disabled: !up, run: () => { if (up) void app.queueOps.move(q, "up", up); } },
         { label: "Move later", icon: <IconArrowDown stroke-width="1.8" />, disabled: !down, run: () => { if (down) void app.queueOps.move(q, "down", down); } },
       ] : []),
-      { label: "Copy text", icon: <IconCopy />, run: () => app.copy(q.text) },
+      { label: "Copy text", icon: <IconCopy />, run: () => app.copy(voiceWords(q.text, "[voice message]")) },
       { label: chat ? "Remove" : "Remove from queue", icon: <IconTrash />, destructive: true, run: () => void app.queueOps.remove(q) },
     ],
   });
@@ -57,6 +59,7 @@ export function QueuedRow({ q, delivered = false, group = null }: { q: QueuedMes
   const removing = app.queueOps.removing.value.has(q.id);
   const error = app.queueOps.errors.value.get(q.id);
   const { text, files } = splitEnvelopes(q.text);
+  const voice = messageVoice(q.text).length > 0;
   const onLong = (e: Event) => { e.preventDefault(); openQueuedActions(app, q); };
   // A queued notification or another conversation's prompt reads like the delivered ones: the
   // automated bubble, `⚙ <reason> · from <source>` before its timing (TUI parity), never your bubble.
@@ -72,12 +75,12 @@ export function QueuedRow({ q, delivered = false, group = null }: { q: QueuedMes
     return (
       <div class={`row-user delivered${removing ? " removing" : ""}${groupClass(group)}`} data-key={`q:${q.id}`}>
         {quote && <QuoteRow quote={quote} agent={agent} mine />}
-        <button class="queued-hit" aria-label="Your message" onClick={() => openQueuedActions(app, q)} onContextMenu={onLong}>
+        {voice ? <div class="bubble" onContextMenu={onLong}><VoiceBody text={text} /></div> : <button class="queued-hit" aria-label="Your message" onClick={() => openQueuedActions(app, q)} onContextMenu={onLong}>
           <div class="bubble">
             {text && <div class="bubble-text">{text}</div>}
             {files.length > 0 && <div class="bubble-files meta">{files.map((f) => <span>📎 {f.name}</span>)}</div>}
           </div>
-        </button>
+        </button>}
         {q.images?.length ? <ImageStrip images={q.images} convId={q.convId} square /> : null}
         {(removing || error) && <div class={`queued-label meta${error ? " error-text" : ""}`}>{removing ? "Removing…" : error}</div>}
       </div>
@@ -89,7 +92,7 @@ export function QueuedRow({ q, delivered = false, group = null }: { q: QueuedMes
       {quote && <QuoteRow quote={quote} agent={agent} mine />}
       <button class="queued-hit" aria-label={automated ? `Queued automated message, ${why!.replace(/^⚙ /, "")}: actions` : "Queued message actions"} onClick={() => openQueuedActions(app, q)} onContextMenu={onLong}>
         <div class="bubble">
-          {text && <div class="bubble-text">{text}</div>}
+          {text && <div class="bubble-text">{voiceWords(text, "Voice message")}</div>}
           {files.length > 0 && <div class="bubble-files meta">{files.map((f) => <span>📎 {f.name}</span>)}</div>}
           {!text && !files.length && q.images?.length ? <div class="bubble-text muted">{q.images.length} image{q.images.length === 1 ? "" : "s"}</div> : null}
         </div>

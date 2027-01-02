@@ -20,8 +20,8 @@ if (!exoDir || !outDir) {
 }
 const srcDir = resolve(exoDir, "shared/src");
 const ENTRY = "protocol";
-/** Browser-side display helpers the phone renders with, vendored beside the protocol (PAR-116, PAR-118). */
-const EXTRA_ENTRIES = ["model-display", "generation-throughput"];
+/** Browser-side helpers the phone uses, vendored beside the protocol: display (PAR-116, PAR-118) and voice recordings. */
+const EXTRA_ENTRIES = ["model-display", "generation-throughput", "voice-audio"];
 
 const IMPORT_RE = /(?:^|\n)\s*(import|export)\s+(type\s+)?([^"';]*?\s+from\s+)?["']([^"']+)["']/g;
 

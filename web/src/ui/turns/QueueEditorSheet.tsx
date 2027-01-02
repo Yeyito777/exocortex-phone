@@ -8,6 +8,7 @@ import { useRef, useState } from "preact/hooks";
 import type { ImageAttachment, QueueTiming } from "../../daemon/types";
 import { QUEUE_CHANGED, queueTimingOptions, sameQueuedContent } from "../../state/queue-ops";
 import { QUEUE_CHOICES } from "../chat/queue-labels";
+import { voiceWords } from "../../state/voice-notes";
 import { useApp } from "../context";
 import { IconClose } from "../icons";
 import { openSheet } from "../overlay/overlay";
@@ -26,7 +27,7 @@ function QueueEditor({ queueId, chat, onDone, setBusy }: { queueId: string; chat
   const app = useApp();
   const entry = app.queueOps.entry(queueId);
   const initial = useRef(entry);
-  const [text, setText] = useState(entry?.text ?? "");
+  const [text, setText] = useState(voiceWords(entry?.text ?? ""));
   const [timing, setTiming] = useState<QueueTiming>(entry?.timing ?? "message-end");
   const [images, setImages] = useState<ImageAttachment[]>(entry?.images ?? []);
   const [busy, setBusyState] = useState(false);

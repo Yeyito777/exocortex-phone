@@ -19,7 +19,7 @@ export function someReceipt(e: Event, match: (convId: string, id: string, starte
   });
 }
 
-/** A lost reply never warrants repeating a send or matching by clock or text alone. */
+/** Receipts match by identity, never by clock or text alone. */
 export function hasReceipt(e: Event, convId: string, id: string, startedAt?: number): boolean {
   return someReceipt(e, (conv, key, time) => conv === convId && key === id && time === startedAt);
 }

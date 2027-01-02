@@ -1,4 +1,4 @@
-/** A waiting send may drain only in the page that accepted the tap. */
+/** Chat sends until the daemon has them: this page's, a later page's, and the ones left for him to decide. */
 import { afterEach, expect, test } from "bun:test";
 import { FakeBridge } from "../src/bridge/fake";
 import { App } from "../src/state/app";
@@ -49,6 +49,19 @@ async function phone(saved?: ReadonlyMap<string, string>, fingerprint = "SHA256:
   }
   return { app, daemon, bridge, close };
 }
+
+/** The same phone, opened days later: sends this old wait for him instead of going by themselves. */
+function aged(saved: ReadonlyMap<string, string>): Map<string, string> {
+  return new Map([...saved].map(([key, value]) => {
+    if (!key.startsWith("chat/heldSends/")) return [key, value];
+    const row = JSON.parse(value);
+    return [key, JSON.stringify(row.at ? { ...row, at: row.at - 2 * 24 * 60 * 60_000 } : row)];
+  }));
+}
+
+/** What a send command is known by on the daemon. */
+const identity = (c: { type: string; queueId?: string; directSendId?: string; startedAt?: number }) =>
+  c.type === "queue_message" ? { queueId: c.queueId } : { directSendId: c.directSendId, startedAt: c.startedAt };
 
 const transmissions = (d: FakeDaemon) => d.received.filter(c => c.type === "send_message" || c.type === "queue_message");
 
@@ -538,21 +551,19 @@ for (const queued of [false, true]) {
       await pending;
       expect(transmissions(daemon)).toHaveLength(handoff ? 1 : 0);
       const cold = await phone(saved);
-      const kept = () => cold.app.chatRecovery.rows.peek();
-      expect(kept()).toMatchObject([{ convId: "c1", replyTo: quote, attachments: [image, file], original: "dictated" }]);
+      // It goes by itself, under the identity the daemon may already know.
+      await until(() => transmissions(cold.daemon).length === 1);
+      const again = transmissions(cold.daemon)[0]!;
+      expect(again).toMatchObject({ convId: "c1", replyTo: quote.id, images: [{ base64: image.base64 }] });
+      expect(again.text).toContain("dictated");
+      if (handoff) expect(identity(again)).toEqual(identity(transmissions(daemon)[0]!));
+      cold.daemon.reply(again, { type: "ack" });
+      await until(() => !copies(cold.bridge).length);
+      expect(cold.app.chatRecovery.rows.peek()).toEqual([]);
+      expect(cold.app.heldSends.peek()).toEqual([]);
       expect(cold.app.drafts.get("c1")).toBe("newer");
       expect(cold.app.attachments.get("c1").map(a => a.id)).toEqual(["newer"]);
-      expect(transmissions(cold.daemon)).toEqual([]);
-      if (handoff) {
-        const cmd = transmissions(daemon)[0]!;
-        const proof = cmd.type === "queue_message" ? { queueId: cmd.queueId } : { directSendId: cmd.directSendId };
-        const at = cmd.type === "send_message" ? cmd.startedAt! : 10;
-        cold.app.handleEvent({ type: "user_message", convId: "c2", startedAt: at, text: cmd.text, ...proof });
-        expect(kept()).toHaveLength(1);
-        cold.app.handleEvent({ type: "user_message", convId: "c1", startedAt: at, text: cmd.text, ...proof });
-        expect(kept()).toEqual([]);
-        expect(cold.app.drafts.get("c1")).toBe("newer");
-      }
+      expect(transmissions(cold.daemon)).toHaveLength(1);
     });
   }
 
@@ -637,10 +648,12 @@ for (const block of ["unlink", "mark", "both"] as const) {
     expect(app.chatRecovery.rows.peek()).toEqual([]);
     if (block !== "both") expect(app.persist.hasPendingDrafts).toBe(false);
     const cold = await phone(await first.close());
-    expect(cold.app.chatRecovery.rows.peek()).toHaveLength(block === "both" ? 1 : 0);
-    cold.app.handleEvent({ type: "user_message", convId: "c1", startedAt: cmd.startedAt!, directSendId: cmd.directSendId, text: cmd.text });
+    // The one the phone could not write down as done asks again, as itself.
+    await cold.app.client.probe();
+    expect(transmissions(cold.daemon).map(identity)).toEqual(block === "both" ? [identity(cmd)] : []);
+    cold.daemon.push({ type: "user_message", convId: "c1", startedAt: cmd.startedAt!, directSendId: cmd.directSendId, text: cmd.text });
+    await until(() => !cold.app.heldSends.peek().length && !copies(cold.bridge).length);
     expect(cold.app.chatRecovery.rows.peek()).toHaveLength(0);
-    expect(transmissions(cold.daemon)).toEqual([]);
   });
 }
 
@@ -745,10 +758,33 @@ async function waiting(why: "link" | "sign-in", multi = false) {
 }
 
 for (const why of ["link", "sign-in"] as const) {
-  test(`relaunch while waiting for ${why} keeps all three messages without sending them`, async () => {
+  test(`relaunch while waiting for ${why} sends all three, in order, and leaves the draft alone`, async () => {
     const first = await waiting(why, true);
-    const saved = await first.close();
-    const { app, daemon, close } = await phone(saved);
+    const { app, daemon, bridge, close } = await phone(await first.close());
+    await until(() => transmissions(daemon).length === 2);
+    const sent = (convId: string) => transmissions(daemon).filter(c => c.convId === convId);
+    expect(sent("c1")).toMatchObject([{ replyTo: quote.id, images: [{ base64: image.base64 }] }]);
+    expect(sent("c1")[0]!.text).toContain("dictated");
+    expect(sent("c2")).toMatchObject([{ text: "third", images: [{ base64: "BwgJ" }] }]);
+    daemon.reply(sent("c1")[0]!, { type: "ack" });
+    daemon.reply(sent("c2")[0]!, { type: "ack" });
+    await until(() => sent("c1").length === 2);
+    expect(sent("c1")[1]!.text).toBe("second");
+    daemon.reply(sent("c1")[1]!, { type: "ack" });
+    await until(() => !copies(bridge).length);
+    expect(app.heldSends.peek()).toHaveLength(0);
+    expect(app.drafts.get("c1")).toBe("new typing");
+    expect(app.attachments.get("c1")).toMatchObject([{ id: "later", base64: "BAUG" }]);
+    const cold = await phone(await close());
+    await cold.app.client.probe();
+    expect(cold.app.chatRecovery.rows.peek()).toEqual([]);
+    expect(transmissions(cold.daemon)).toEqual([]);
+  });
+
+  test(`days after waiting for ${why}, all three show without being sent`, async () => {
+    const first = await waiting(why, true);
+    const { app, daemon, close } = await phone(aged(await first.close()));
+    await app.client.probe();
     expect(app.heldSends.peek()).toHaveLength(0);
     expect(transmissions(daemon)).toEqual([]);
     const recovered = app.chatRecovery.rows.peek();
@@ -768,33 +804,66 @@ for (const why of ["link", "sign-in"] as const) {
 }
 
 for (const queued of [false, true]) {
-  test(`relaunch during a held ${queued ? "queue" : "direct"} handoff needs its exact receipt`, async () => {
+  test(`relaunch during a held ${queued ? "queue" : "direct"} handoff asks again as itself until its exact receipt`, async () => {
     const first = await waiting("sign-in", true);
     first.app.sidebar.upsert(summary("c1", { ownerChat: true, streaming: queued }));
     first.app.daemon.authByProvider.value = { anthropic: true };
     await until(() => transmissions(first.daemon).length === 2);
     const cmd = transmissions(first.daemon).find(c => c.convId === "c1")!;
     expect(cmd.type).toBe(queued ? "queue_message" : "send_message");
-    const stored = await first.close();
-    const { app, daemon, close } = await phone(stored);
-    const kept = () => app.chatRecovery.rows.peek();
-    expect(kept()).toHaveLength(3);
-    expect(kept()[0]?.unconfirmed).toBe(queued ? "queue" : "direct");
-    expect(kept()[1]?.unconfirmed).toBeUndefined();
-    expect(kept()[2]?.unconfirmed).toBe("direct");
+    const { app, daemon, bridge } = await phone(await first.close());
+    await until(() => transmissions(daemon).length === 2);
+    const again = transmissions(daemon).find(c => c.convId === "c1")!;
+    expect(again.type).toBe(cmd.type);
+    expect(identity(again)).toEqual(identity(cmd));
     const proof = cmd.type === "queue_message" ? { queueId: cmd.queueId } : { directSendId: cmd.directSendId };
     const at = cmd.type === "send_message" ? cmd.startedAt! : 10;
+    const copiesFor = () => copies(bridge).filter(key => bridge.storage.get(key)!.includes("dictated"));
     app.handleEvent({ type: "user_message", convId: "c2", startedAt: at, text: cmd.text, ...proof });
     app.handleEvent({ type: "user_message", convId: "c1", startedAt: at + 1, text: cmd.text, ...(queued ? { queueId: "peer" } : proof) });
-    expect(kept()).toHaveLength(3);
-    app.handleEvent({ type: "user_message", convId: "c1", startedAt: at, text: cmd.text, ...proof });
-    expect(kept().map(f => f.text)).toEqual(["second", "third"]);
+    await app.client.probe();
+    expect(copiesFor()).toHaveLength(1);
+    daemon.push({ type: "user_message", convId: "c1", startedAt: at, text: cmd.text, ...proof });
+    await until(() => !copiesFor().length);
+    await until(() => transmissions(daemon).some(c => c.text === "second"));
     expect(app.drafts.get("c1")).toBe("new typing");
-    expect(transmissions(daemon)).toEqual([]);
-    const again = await phone(await close());
-    expect(again.app.chatRecovery.rows.peek().map(f => f.text)).toEqual(["second", "third"]);
   });
 }
+
+test("a dropped link sends the unanswered message again, once, and it never looks failed", async () => {
+  const { app, daemon, bridge } = await phone();
+  const sending = app.submit("bus");
+  await until(() => transmissions(daemon).length === 1);
+  bridge.dropSSH();
+  expect(await sending).toBe(true);
+  expect(app.heldSends.peek()).toMatchObject([{ text: "bus" }]);
+  expect(app.failedSends.peek()).toEqual([]);
+  expect(app.drafts.get("c1")).toBe("");
+  expect(await app.submit("next")).toBe(true);
+  daemon.on("send_message", (cmd, d) => d.reply(cmd, { type: "ack" }));
+  daemon.on("queue_message", (cmd, d) => d.reply(cmd, { type: "ack" }));
+  bridge.setSSH({ state: "connected" });
+  await until(() => transmissions(daemon).length === 3);
+  const [lost, again, next] = transmissions(daemon);
+  expect(identity(again!)).toEqual(identity(lost!));
+  expect(next!.text).toBe("next");
+  await until(() => !copies(bridge).length);
+  expect(app.heldSends.peek()).toEqual([]);
+});
+
+test("a chat that turned out to be busy takes the message into its queue", async () => {
+  const { app, daemon, bridge } = await phone();
+  daemon.on("send_message", (cmd, d) => {
+    d.push({ type: "conversation_updated", summary: summary("c1", { ownerChat: true, streaming: true }) });
+    d.reply(cmd, { type: "error", message: "Already streaming" });
+  });
+  daemon.on("queue_message", (cmd, d) => d.reply(cmd, { type: "ack" }));
+  expect(await app.submit("bus")).toBe(true);
+  await until(() => transmissions(daemon).some(c => c.type === "queue_message"));
+  await until(() => !copies(bridge).length);
+  expect(app.failedSends.peek()).toEqual([]);
+  expect(app.heldSends.peek()).toEqual([]);
+});
 
 test("a different daemon with the same chat id cannot see, deliver or erase held work", async () => {
   const { app, daemon, bridge, close } = await waiting("link");
@@ -804,10 +873,13 @@ test("a different daemon with the same chat id cannot see, deliver or erase held
   expect(transmissions(daemon)).toEqual([]);
   expect(app.heldSends.peek()).toHaveLength(0);
   const foreign = await phone(await close(), "SHA256:other");
+  await foreign.app.client.probe();
+  expect(foreign.app.heldSends.peek()).toHaveLength(0);
   expect(foreign.app.chatRecovery.rows.peek()).toHaveLength(0);
+  expect(transmissions(foreign.daemon)).toEqual([]);
   const original = await phone(await foreign.close());
-  expect(original.app.chatRecovery.rows.peek()).toMatchObject([{ convId: "c1", replyTo: quote, attachments: [image, file] }]);
-  expect(transmissions(original.daemon)).toEqual([]);
+  await until(() => transmissions(original.daemon).length === 1);
+  expect(transmissions(original.daemon)).toMatchObject([{ convId: "c1", replyTo: quote.id, images: [{ base64: image.base64 }] }]);
 });
 
 test("successful live drain retires its copy, refusal leaves one ordinary failure", async () => {
@@ -828,7 +900,7 @@ test("successful live drain retires its copy, refusal leaves one ordinary failur
 });
 
 test("return to draft protects the exact text, files and quote before retiring just that copy", async () => {
-  const cold = await phone(await (await waiting("link", true)).close());
+  const cold = await phone(aged(await (await waiting("link", true)).close()));
   const { app, daemon, close } = cold;
   const original = app.chatRecovery.rows.peek()[0]!;
   await expect(app.chatRecovery.returnToDraft(original)).rejects.toThrow(/draft/i);
@@ -861,7 +933,7 @@ test("return to draft protects the exact text, files and quote before retiring j
 });
 
 test("a protected storage failure cannot consume a held copy or its attachments", async () => {
-  const { app, daemon, bridge } = await phone(await (await waiting("link")).close());
+  const { app, daemon, bridge } = await phone(aged(await (await waiting("link")).close()));
   const original = app.chatRecovery.rows.peek()[0]!;
   bridge.handlers["storage.setMany"] = ({ entries }) => {
     if ("attachments/c1" in entries) throw Error("locked");
@@ -889,14 +961,15 @@ test("a refused hold still has its original when the ordinary failure index cann
   app.daemon.authByProvider.value = { anthropic: true };
   await until(() => app.failedSends.peek().length === 1);
   await app.flush();
+  // Refused, and nothing on disk says so: it asks once more, as itself.
   const next = await phone(await close());
   expect(next.app.drafts.get("c1")).toBe("newer");
-  expect(next.app.chatRecovery.rows.peek()).toMatchObject([{ convId: "c1", replyTo: quote, attachments: [image, file] }]);
-  expect(transmissions(next.daemon)).toEqual([]);
+  await until(() => transmissions(next.daemon).length === 1);
+  expect(identity(transmissions(next.daemon)[0]!)).toEqual(identity(transmissions(daemon)[0]!));
 });
 
 test("typing or changing replies while recovery is saving keeps the edit and the protected original", async () => {
-  const { app, bridge, close } = await phone(await (await waiting("link")).close());
+  const { app, bridge, close } = await phone(aged(await (await waiting("link")).close()));
   const original = app.chatRecovery.rows.peek()[0]!;
   let release: (() => void) | undefined;
   bridge.handlers["storage.setMany"] = async ({ entries }) => {
@@ -920,7 +993,7 @@ test("typing or changing replies while recovery is saving keeps the edit and the
 });
 
 test("one unreadable held record survives retry while the other copies stay independent", async () => {
-  const saved = await (await waiting("link", true)).close();
+  const saved = aged(await (await waiting("link", true)).close());
   const key = [...saved.keys()].find(k => k.startsWith("chat/heldSends/") && saved.get(k)!.includes("dictated"))!;
   const { app, daemon, bridge, close } = await phone(saved, undefined, b => {
     b.handlers["storage.get"] = p => { if (p.key === key) throw Error("locked"); };
@@ -943,7 +1016,7 @@ test("a receipt that beats a protected read removes just its waiting handoff on 
   await until(() => transmissions(first.daemon).length === 2);
   const cmd = transmissions(first.daemon).find(c => c.convId === "c1")!;
   if (cmd.type !== "send_message" || !cmd.directSendId) throw Error("expected a direct send");
-  const saved = await first.close();
+  const saved = aged(await first.close());
   const { app, bridge, close } = await phone(saved, undefined, b => {
     b.handlers["storage.get"] = p => { if (p.key.startsWith("chat/heldSends/")) throw Error("locked"); };
   });
@@ -957,7 +1030,7 @@ test("a receipt that beats a protected read removes just its waiting handoff on 
 });
 
 test("a waiting copy from this session is never imported by a protected retry", async () => {
-  const saved = await (await waiting("link")).close();
+  const saved = aged(await (await waiting("link")).close());
   const { app, bridge } = await phone(saved, undefined, b => {
     b.handlers["storage.list"] = ({ prefix }) => { if (prefix === "chat/heldSends/") throw Error("locked"); };
   });
@@ -976,7 +1049,7 @@ test("a quote on a returned photo-only hold survives relaunch, then Cancel reply
   first.app.attachments.set("c1", [image]);
   first.app.chatReplies.value = new Map([["c1", quote]]);
   expect(await first.app.submit("")).toBe(true);
-  const cold = await phone(await first.close());
+  const cold = await phone(aged(await first.close()));
   await cold.app.chatRecovery.returnToDraft(cold.app.chatRecovery.rows.peek()[0]!);
   const next = await phone(await cold.close());
   expect(next.app.drafts.get("c1")).toBe("");
@@ -1003,8 +1076,8 @@ test("a tunnel replacement during a handoff cannot restore into the new daemon's
   expect(app.failedSends.peek()).toHaveLength(0);
   expect(app.chatRecovery.rows.peek()).toHaveLength(0);
   const original = await phone(await close());
-  expect(original.app.chatRecovery.rows.peek()).toMatchObject([{ original: "dictated", unconfirmed: "direct" }]);
-  expect(transmissions(original.daemon)).toEqual([]);
+  await until(() => transmissions(original.daemon).length === 1);
+  expect(identity(transmissions(original.daemon)[0]!)).toEqual(identity(transmissions(daemon)[0]!));
 });
 
 for (const queued of [false, true]) {
@@ -1054,11 +1127,10 @@ for (const queued of [false, true]) {
       // Simulate termination after the daemon received the write, before
       // the phone could save the acknowledgement.
       const cold = await phone(diskAtHandoff);
-      expect(cold.app.chatRecovery.rows.peek()[0]?.unconfirmed).toBe(queued ? "queue" : "direct");
-      cold.app.handleEvent({ type: "user_message", convId: "c1", text: cmd.text,
-        ...(cmd.type === "queue_message" ? { queueId: cmd.queueId } : { directSendId: cmd.directSendId, startedAt: cmd.startedAt }) });
-      expect(cold.app.chatRecovery.rows.peek()).toHaveLength(0);
-      expect(transmissions(cold.daemon)).toHaveLength(0);
+      await until(() => transmissions(cold.daemon).length === 1);
+      expect(identity(transmissions(cold.daemon)[0]!)).toEqual(identity(cmd));
+      cold.daemon.reply(transmissions(cold.daemon)[0]!, { type: "ack" });
+      await until(() => !copies(cold.bridge).length);
     });
   }
 }
@@ -1084,8 +1156,8 @@ test("a scoped hold rechecks the daemon after its storage write unblocks", async
   expect(transmissions(daemon)).toHaveLength(0);
   expect(app.chatRecovery.rows.peek()).toHaveLength(0);
   const original = await phone(await close());
-  expect(original.app.chatRecovery.rows.peek()).toMatchObject([{ original: "dictated" }]);
-  expect(original.app.chatRecovery.rows.peek()[0]?.unconfirmed).toBeUndefined();
+  await until(() => transmissions(original.daemon).length === 1);
+  expect(transmissions(original.daemon)[0]!.text).toContain("dictated");
 });
 
 test("a refused receipt write pauses that chat in order while another chat can drain", async () => {
@@ -1412,9 +1484,10 @@ for (const queued of [false, true]) {
   });
 }
 
-async function lostReceipt(text: string, opts: { chat?: boolean; quoted?: boolean; photo?: boolean } = {}) {
+/** The Messages view hands an unanswered prompt back to the composer (a chat sends it again itself). */
+async function lostReceipt(text: string, opts: { quoted?: boolean; photo?: boolean } = {}) {
   const { app, daemon, bridge, close } = await phone();
-  if (opts.chat === false) app.setView("messages");
+  app.setView("messages");
   if (opts.quoted) app.chatReplies.value = new Map([["c1", quote]]);
   if (opts.photo) app.attachments.set("c1", [image]);
   const pending = app.submit(text);
@@ -1430,22 +1503,20 @@ async function lostReceipt(text: string, opts: { chat?: boolean; quoted?: boolea
   return { ...(await phone(await close())), echo };
 }
 
-for (const chat of [true, false]) {
-  test(`an older ${chat ? "Chat" : "Messages"} receipt cannot erase identical text from a different returned queue entry`, async () => {
-    const { app, daemon, close, echo } = await lostReceipt("same", { chat });
-    const q = { id: "other", text: "same", convId: "c1", timing: "message-end" as const, source: "daemon" as const, createdAt: 10 };
-    app.handleEvent({ type: "queue_updated", messages: [q] });
-    daemon.on("unqueue_message", (cmd, d) => d.reply(cmd, { type: "ack", removedQueueId: q.id }));
-    expect(await app.queueOps.pullBack(q)).toBe(true);
-    expect(app.drafts.get("c1")).toBe("same");
-    app.handleEvent(echo);
-    expect(app.drafts.get("c1")).toBe("same");
-    expect(app.drafts.restoredFrom("c1")).toBeUndefined();
-    const cold = await phone(await close());
-    expect(cold.app.drafts.get("c1")).toBe("same");
-    expect(transmissions(cold.daemon)).toEqual([]);
-  });
-}
+test("an older receipt cannot erase identical text from a different returned queue entry", async () => {
+  const { app, daemon, close, echo } = await lostReceipt("same");
+  const q = { id: "other", text: "same", convId: "c1", timing: "message-end" as const, source: "daemon" as const, createdAt: 10 };
+  app.handleEvent({ type: "queue_updated", messages: [q] });
+  daemon.on("unqueue_message", (cmd, d) => d.reply(cmd, { type: "ack", removedQueueId: q.id }));
+  expect(await app.queueOps.pullBack(q)).toBe(true);
+  expect(app.drafts.get("c1")).toBe("same");
+  app.handleEvent(echo);
+  expect(app.drafts.get("c1")).toBe("same");
+  expect(app.drafts.restoredFrom("c1")).toBeUndefined();
+  const cold = await phone(await close());
+  expect(cold.app.drafts.get("c1")).toBe("same");
+  expect(transmissions(cold.daemon)).toEqual([]);
+});
 
 test("an older receipt cannot erase the edited rewind draft with the same caption", async () => {
   const { app, daemon, close, echo } = await lostReceipt("same");
@@ -1494,21 +1565,19 @@ for (const action of ["direct", "queue"] as const) {
   });
 }
 
-for (const chat of [true, false]) {
-  for (const select of ["original", "cancelled", "same target"] as const) {
-    test(`a late ${chat ? "Chat" : "Messages"} receipt after reload only drops its own reply (${select})`, async () => {
-      const { app, close, echo, daemon } = await lostReceipt("missed", { chat, quoted: true });
-      expect(app.chatReplies.peek().get("c1")).toEqual(quote);
-      if (select !== "original") app.clearReply("c1");
-      const fresh = { ...quote };
-      if (select === "same target") app.restoreReply("c1", fresh);
-      app.handleEvent(echo);
-      expect(app.drafts.get("c1")).toBe("");
-      expect(app.chatReplies.peek().get("c1")).toBe(select === "same target" ? fresh : undefined);
-      expect(transmissions(daemon)).toEqual([]);
-      expect((await phone(await close())).app.chatReplies.peek().has("c1")).toBe(false);
-    });
-  }
+for (const select of ["original", "cancelled", "same target"] as const) {
+  test(`a late receipt after reload only drops its own reply (${select})`, async () => {
+    const { app, close, echo, daemon } = await lostReceipt("missed", { quoted: true });
+    expect(app.chatReplies.peek().get("c1")).toEqual(quote);
+    if (select !== "original") app.clearReply("c1");
+    const fresh = { ...quote };
+    if (select === "same target") app.restoreReply("c1", fresh);
+    app.handleEvent(echo);
+    expect(app.drafts.get("c1")).toBe("");
+    expect(app.chatReplies.peek().get("c1")).toBe(select === "same target" ? fresh : undefined);
+    expect(transmissions(daemon)).toEqual([]);
+    expect((await phone(await close())).app.chatReplies.peek().has("c1")).toBe(false);
+  });
 }
 
 for (const chat of [true, false]) {
@@ -1641,38 +1710,36 @@ test("cancelling a returned quote during the rewind save never revives it on ret
   expect(cold.app.drafts.get("c1")).toBe("edited");
 });
 
-for (const chat of [true, false]) {
-  for (const action of ["cancel", "save failed", "saved", "different receipt"] as const) {
-    test(`a ${chat ? "Chat" : "Messages"} receipt during a provisional dictation affects only rolled-back text (${action})`, async () => {
-      const { app, bridge, daemon, echo, close } = await lostReceipt("earlier", { chat, quoted: true, photo: true });
-      daemon.on("transcribe_audio", (cmd, d) => d.reply(cmd, { type: "transcription_result", text: "spoken" }));
-      await app.voice.start("c1");
-      let release!: () => void;
-      bridge.handlers["storage.set"] = ({ key }) => {
-        if (key === "drafts/c1") return new Promise<void>((ok, no) => {
-          release = () => action === "save failed" ? no(Error("full")) : ok();
-        });
-      };
-      const saving = app.voice.finish("c1");
-      await until(() => !!release);
-      expect(app.drafts.get("c1")).toBe("earlier spoken");
-      app.handleEvent(action === "different receipt" ? { ...echo, directSendId: "other" } as Event : echo);
-      if (action === "cancel" || action === "different receipt") await app.voice.cancel("c1");
-      delete bridge.handlers["storage.set"];
-      release();
-      await saving;
-      const expected = action === "saved" ? "earlier spoken" : action === "different receipt" ? "earlier" : "";
-      expect(!!app.voice.savedFor("c1")).toBe(action !== "saved");
-      expect(app.drafts.get("c1")).toBe(expected);
-      expect(app.chatReplies.peek().has("c1")).toBe(!!expected);
-      expect(app.attachments.get("c1")).toEqual(expected ? [image] : []);
-      const cold = await phone(await close());
-      expect(cold.app.drafts.get("c1")).toBe(expected);
-      expect(cold.app.chatReplies.peek().has("c1")).toBe(!!expected);
-      expect(cold.app.attachments.get("c1")).toEqual(expected ? [image] : []);
-      expect(transmissions(cold.daemon)).toEqual([]);
-    });
-  }
+for (const action of ["cancel", "save failed", "saved", "different receipt"] as const) {
+  test(`a receipt during a provisional dictation affects only rolled-back text (${action})`, async () => {
+    const { app, bridge, daemon, echo, close } = await lostReceipt("earlier", { quoted: true, photo: true });
+    daemon.on("transcribe_audio", (cmd, d) => d.reply(cmd, { type: "transcription_result", text: "spoken" }));
+    await app.voice.start("c1");
+    let release!: () => void;
+    bridge.handlers["storage.set"] = ({ key }) => {
+      if (key === "drafts/c1") return new Promise<void>((ok, no) => {
+        release = () => action === "save failed" ? no(Error("full")) : ok();
+      });
+    };
+    const saving = app.voice.finish("c1");
+    await until(() => !!release);
+    expect(app.drafts.get("c1")).toBe("earlier spoken");
+    app.handleEvent(action === "different receipt" ? { ...echo, directSendId: "other" } as Event : echo);
+    if (action === "cancel" || action === "different receipt") await app.voice.cancel("c1");
+    delete bridge.handlers["storage.set"];
+    release();
+    await saving;
+    const expected = action === "saved" ? "earlier spoken" : action === "different receipt" ? "earlier" : "";
+    expect(!!app.voice.savedFor("c1")).toBe(action !== "saved");
+    expect(app.drafts.get("c1")).toBe(expected);
+    expect(app.chatReplies.peek().has("c1")).toBe(!!expected);
+    expect(app.attachments.get("c1")).toEqual(expected ? [image] : []);
+    const cold = await phone(await close());
+    expect(cold.app.drafts.get("c1")).toBe(expected);
+    expect(cold.app.chatReplies.peek().has("c1")).toBe(!!expected);
+    expect(cold.app.attachments.get("c1")).toEqual(expected ? [image] : []);
+    expect(transmissions(cold.daemon)).toEqual([]);
+  });
 }
 
 test("a new chat confirmed while a dictation is saving cannot return as a second prompt on cancel", async () => {

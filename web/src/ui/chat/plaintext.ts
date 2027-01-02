@@ -7,6 +7,7 @@ import type { Block, ExternalToolStyle, ToolDisplayInfo, ToolResultBlock } from 
 import type { Msg } from "../../state/transcript/model";
 import { trimNewlines, trimTrailingNewlines } from "./newlines";
 import { plainUserText } from "./fileenvelope";
+import { voiceWords } from "../../state/voice-notes";
 import { toolCallDisplay } from "./tools/display";
 
 export interface PlainTextEnv {
@@ -37,7 +38,7 @@ function blockText(b: Block, env: PlainTextEnv): string {
 export function msgPlainText(m: Msg, env: PlainTextEnv): string {
   switch (m.kind) {
     case "user": {
-      const parts = [plainUserText(m.text)];
+      const parts = [plainUserText(voiceWords(m.text, "[voice message]"))];
       if (m.images?.length) parts.push(`${m.images.length} image attachment${m.images.length === 1 ? "" : "s"}`);
       return parts.filter(Boolean).join("\n\n");
     }

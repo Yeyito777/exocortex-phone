@@ -16,7 +16,7 @@ import { NOT_ON_PHONE } from "./builtin/info";
 import { slashEnv, type CommandScope } from "./env";
 import { INLINE_COMMANDS, parseInline } from "./inline";
 import { expandMacros } from "./macros";
-import { ATTACH_ERRORS, textOverBudget } from "../state/attachments";
+import { ATTACH_ERRORS, textOverBudget, type VoiceItem } from "../state/attachments";
 import { modelInfo, type Generation } from "../state/models";
 import { getCommand } from "./registry";
 import { runCommand, showNotice } from "./run";
@@ -37,6 +37,8 @@ export interface Delivery {
   body: string;
   timing?: QueueTiming;
   images?: ImageAttachment[];
+  /** A voice message: sent alone, whatever the draft holds stays there. */
+  voice?: VoiceItem;
   /** Draft id and the typed text to restore on failure. */
   origin: SendOrigin;
   /** `/queue [target]`: the daemon's idle queue instead of a send. */

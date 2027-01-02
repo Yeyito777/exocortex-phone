@@ -2,8 +2,12 @@
 import { IconDoc } from "../icons";
 import { openReader } from "../reader";
 import { formatBytes, splitUserText } from "./fileenvelope";
+import { messageVoice } from "../../state/voice-notes";
+import type { VoiceNote } from "../../daemon/protocol/messages";
+import { VoiceBody } from "../media/VoiceNote";
 
-export function UserText({ text, showEmpty = false }: { text: string; showEmpty?: boolean }) {
+export function UserText({ text, voice, showEmpty = false }: { text: string; voice?: VoiceNote[]; showEmpty?: boolean }) {
+  if (messageVoice(text, { voice }).length) return <VoiceBody text={text} {...(voice ? { voice } : {})} />;
   const parts = splitUserText(text);
   if (!parts.length && showEmpty) return <div class="bubble-text muted">(empty message)</div>;
   return <>{parts.map((p, i) => p.kind === "text"

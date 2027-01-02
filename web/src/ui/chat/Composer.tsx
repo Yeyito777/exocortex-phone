@@ -307,15 +307,13 @@ export function Composer({ draftId, convId }: { draftId: string; convId: string 
 
   // The chat view sends at once even mid-turn (no queue choice), so its button stays a plain send.
   const queues = streaming && !isCommand && asksTiming;
-  // Chat view mid-turn: one button. Stop while the prompt line is empty; once he types, send takes its place.
-  const sendTakesStop = streaming && chatView && (hasContent || submitting);
   // His reply (Exocortex docs/owner-chat.md "His replies"): one row above the composer, kept with its conversation.
   const reply = convId ? app.chatReplies.value.get(convId) ?? null : null;
   const agentName = (reply && convId ? app.sidebar.conversations.value.get(convId)?.title?.split("\n")[0] : null) || "agent";
   const replyExcerpt = reply ? plainExcerpt(reply.excerpt) || "(earlier message)" : "";
   const canSubmit = hasContent && !edit.composing && !submitting && !busy && action.available(ready, chatView, extCount);
   const idleTrailing = exts.filter((x) => x.IdleTrailing);
-  const showSend = hasContent || submitting || (idleTrailing.length === 0 && !(streaming && chatView));
+  const showSend = hasContent || submitting || idleTrailing.length === 0;
 
   return (
     <div class="composer-wrap" ref={wrap}>
@@ -383,7 +381,8 @@ export function Composer({ draftId, convId }: { draftId: string; convId: string 
                 <span class="cbtn-face">{submitting ? <span class="spinner" /> : isCommand ? <span class="cbtn-text">Run</span> : queues ? <IconQueue /> : <IconArrowUp />}</span>
               </button>
             ) : idleTrailing.map((x) => (x.IdleTrailing ? <x.IdleTrailing key={x.id} {...slotProps} /> : null))}
-            {streaming && !sendTakesStop && (
+            {/* In the chat he is talking to someone: Stop is in the header's menu, not under the thumb beside the mic. */}
+            {streaming && !chatView && (
               <button class="cbtn stop" aria-label="Stop generation" disabled={stopping} onPointerDown={(e) => e.preventDefault()} onClick={stop}>
                 <span class="cbtn-face">{stopping ? <span class="spinner" /> : <IconStop />}</span>
               </button>

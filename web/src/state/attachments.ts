@@ -17,7 +17,7 @@
 import { batch, signal, type Signal } from "@preact/signals";
 import type { Bridge, MediaFile } from "../bridge/types";
 import type { ImageAttachment } from "../daemon/types";
-import type { ImageMediaType } from "../daemon/protocol/messages";
+import { voiceMarker, type ImageMediaType } from "../daemon/protocol/messages";
 import { uuid } from "../util/id";
 import { clipText } from "../util/text";
 import { inlineDocuments, trailingDocuments } from "../util/file-envelopes";
@@ -71,7 +71,26 @@ export interface FileItem {
   pageCount?: number;
 }
 
-export type ComposerAttachment = ImageItem | FileItem;
+/** A recording: normally sent the moment it ends, here when a send came back. Its id is the clip's. */
+export interface VoiceItem {
+  id: string;
+  kind: "voice";
+  name: string;
+  /** IMA ADPCM WAV. */
+  base64: string;
+  sizeBytes: number;
+  ms: number;
+  levels: string;
+}
+
+export type ComposerAttachment = ImageItem | FileItem | VoiceItem;
+
+/** An attachment read back from storage, whole. */
+export function validAttachment(a: Partial<ComposerAttachment> | null | undefined): boolean {
+  if (typeof a?.id !== "string") return false;
+  if (a.kind === "image" || a.kind === "voice") return typeof a.base64 === "string" && a.base64.length > 0;
+  return a.kind === "file" && typeof a.text === "string";
+}
 
 export class AttachError extends Error {}
 
@@ -103,8 +122,9 @@ export function fileEnvelope(f: FileItem): string {
 export function resolveText(text: string, attachments: readonly ComposerAttachment[]): string {
   const base = text.trim();
   const files = attachments.filter((a): a is FileItem => a.kind === "file");
-  if (!files.length) return base;
-  const rendered = files.map(fileEnvelope).join("\n\n");
+  const voice = attachments.filter((a) => a.kind === "voice").map((a) => voiceMarker(a.id));
+  if (!files.length && !voice.length) return base;
+  const rendered = [...voice, ...files.map(fileEnvelope)].join("\n\n");
   return base ? `${base}\n\n${rendered}` : rendered;
 }
 
@@ -157,6 +177,11 @@ export function submissionBytes(text: string, attachments: readonly { sizeBytes:
   let n = new TextEncoder().encode(text).length;
   for (const a of attachments) n += a.sizeBytes;
   return n;
+}
+
+/** What the attachments add to the wire, for a request's time limit. */
+export function uploadBytes(attachments: readonly ComposerAttachment[] = []): number {
+  return attachments.reduce((n, a) => n + (a.kind === "file" ? 0 : a.base64.length), 0);
 }
 
 // ── MediaFile → attachment ──────────────────────────────────────────
@@ -251,8 +276,7 @@ export class AttachmentStore {
         const saved = value as Partial<Saved>;
         const draftId = saved?.draftId ?? key.slice("attachments/".length);
         if (saved?.v !== 1 || typeof draftId !== "string" || this.storageKey(draftId) !== key
-          || !Array.isArray(saved.items) || !saved.items.every(a => typeof a?.id === "string"
-            && (a.kind === "image" ? typeof a.base64 === "string" : a.kind === "file" && typeof a.text === "string"))) {
+          || !Array.isArray(saved.items) || !saved.items.every(validAttachment)) {
           read.invalid(key);
           continue;
         }

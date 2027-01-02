@@ -1,4 +1,4 @@
-/home/yeyito/Workspace/exocortex @ 5494f344
+/home/yeyito/Workspace/exocortex/.worktrees/phone-ux @ 5be162f7
 app-api.ts
 chrono.ts
 config.d.ts
@@ -13,3 +13,4 @@ sidebar-first-page.ts
 updatecheck.d.ts
 user-macros.ts
 video.ts
+voice-audio.ts

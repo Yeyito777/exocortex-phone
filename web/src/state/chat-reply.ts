@@ -6,6 +6,7 @@ import { isOwnerPrompt, SENT_MESSAGE_KIND, type MessageQuote, type QueuedMessage
 import { chatMessageId } from "../daemon/protocol/messages";
 import { clipText } from "../util/text";
 import type { Msg, UserMsg } from "./transcript/model";
+import { voiceWords } from "./voice-notes";
 
 /** Same one-level labels as !?[label](url). All openings before the
  * first ] share that close, so a failed match can skip them together. */
@@ -60,7 +61,7 @@ export function chatQuoteOf(m: Msg): MessageQuote | null {
     return { id, author: "agent", excerpt: clipText(plainExcerpt(m.text), 200) || "(attachment)", at: m.metadata!.startedAt };
   }
   if (m.kind !== "user" || !m.metadata?.messageId) return null;
-  return { id: m.metadata.messageId, author: "owner", excerpt: clipText(plainExcerpt(m.text), 200) || (m.images?.length ? "(image)" : ""), at: m.metadata.startedAt };
+  return { id: m.metadata.messageId, author: "owner", excerpt: clipText(plainExcerpt(voiceWords(m.text, "(voice message)")), 200) || (m.images?.length ? "(image)" : ""), at: m.metadata.startedAt };
 }
 
 /** The daemon uses the same chat id before and after taking this message. */

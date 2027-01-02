@@ -83,10 +83,12 @@ async function loseReply(queued: boolean, view: "chat" | "messages" = "chat") {
   const cmd = daemon.received.find(c => c.type === type)!;
   if (cmd.type !== "send_message" && cmd.type !== "queue_message") throw new Error("not sent");
   bridge.dropSSH();
-  expect(await sending).toBe(false);
-  expect(app.drafts.get("c1")).toBe("bus");
-  expect(app.attachments.get("c1")).toEqual([picture]);
-  expect(app.failedSends.peek()).toHaveLength(view === "chat" ? 1 : 0);
+  // A chat holds on to it and sends it again; the Messages view hands it back to the composer.
+  expect(await sending).toBe(view === "chat");
+  expect(app.drafts.get("c1")).toBe(view === "chat" ? "" : "bus");
+  expect(app.attachments.get("c1")).toEqual(view === "chat" ? [] : [picture]);
+  expect(app.heldSends.peek()).toHaveLength(view === "chat" ? 1 : 0);
+  expect(app.failedSends.peek()).toEqual([]);
   const receipt = cmd.type === "queue_message" ? { queueEntryId: cmd.queueId } : { directSendId: cmd.directSendId };
   const at = cmd.type === "send_message" ? cmd.startedAt : 500;
   const entry = { type: "user" as const, text: "bus", images: cmd.images,
@@ -95,7 +97,7 @@ async function loseReply(queued: boolean, view: "chat" | "messages" = "chat") {
 }
 
 for (const queued of [false, true]) {
-  test(`a saved ${queued ? "follow-up" : "prompt"} supersedes a lost reply without a second send`, async () => {
+  test(`a saved ${queued ? "follow-up" : "prompt"} supersedes a lost reply and shows once`, async () => {
     const { app, daemon, bridge, entry, cmd } = await loseReply(queued);
     daemon.on("load_conversation", (req, d) => d.reply(req, {
       type: "conversation_loaded", convId: "c1", entries: [entry], historyTotalEntries: 1, hasOlderHistory: false,
@@ -107,10 +109,12 @@ for (const queued of [false, true]) {
     expect(app.drafts.get("c1")).toBe("");
     expect(app.attachments.get("c1")).toEqual([]);
     expect(app.chatReplies.peek().get("c1")).toBeUndefined();
-    expect(daemon.types().filter(type => type === cmd.type)).toHaveLength(1);
+    await until(() => !app.heldSends.peek().length && ![...bridge.storage.keys()].some(k => k.startsWith("chat/heldSends/")));
+    // Asked again, if at all, as the same message: the daemon takes it once.
+    for (const again of daemon.received.filter(c => c.type === cmd.type)) {
+      expect(again).toMatchObject(cmd.type === "queue_message" ? { queueId: cmd.queueId } : { directSendId: cmd.directSendId, startedAt: cmd.startedAt });
+    }
     expect(app.transcripts.peek("c1")?.current.messages.filter(m => m.kind === "user")).toHaveLength(1);
-    await app.flush();
-    expect(JSON.parse(bridge.storage.get("chat/failedSends")!)).toEqual([]);
   });
 }
 
@@ -290,33 +294,33 @@ test("a confirmed follow-up still waiting on reconnect keeps the new draft and i
   app.chatReplies.value = new Map([["c1", { ...quote, id: "new" }]]);
   const item = { id: cmd.queueId!, convId: "c1", createdAt: 1, text: "bus", source: "daemon" as const, timing: "message-end" as const };
   app.handleEvent({ type: "queue_updated", messages: [{ ...item, convId: "c2" }] });
-  expect(app.failedSends.peek()).toHaveLength(1);
+  expect(app.heldSends.peek()).toHaveLength(1);
   app.handleEvent({ type: "queue_updated", messages: [item] });
-  expect(app.failedSends.peek()).toEqual([]);
+  expect(app.heldSends.peek()).toEqual([]);
   expect(app.drafts.get("c1")).toBe("new caption");
   expect(app.attachments.get("c1")).toEqual([fresh]);
   expect(app.chatReplies.peek().get("c1")?.id).toBe("new");
 });
 
-test("the exact receipt clears a warning, without clearing a retyped identical draft", async () => {
+test("the exact receipt settles the waiting message, without clearing a retyped identical draft", async () => {
   const { app, cmd } = await loseReply(false);
   if (cmd.type !== "send_message") throw new Error("no direct send");
   expect(cmd.acceptAck).toBe(true);
   expect(cmd.directSendId).toBeTruthy();
-  app.drafts.set("c1", "another message");
   app.drafts.set("c1", "bus");
+  app.attachments.set("c1", [picture]);
   const event = { type: "user_message" as const, convId: "c1", text: cmd.text, startedAt: cmd.startedAt };
   app.handleEvent({ ...event, directSendId: "other" });
   app.handleEvent(event);
-  expect(app.failedSends.peek()).toHaveLength(1);
+  expect(app.heldSends.peek()).toHaveLength(1);
   app.handleEvent({ ...event, directSendId: cmd.directSendId! });
-  expect(app.failedSends.peek()).toEqual([]);
+  expect(app.heldSends.peek()).toEqual([]);
   expect(app.drafts.get("c1")).toBe("bus");
   expect(app.attachments.get("c1")).toEqual([picture]);
 });
 
 test("a restored caption takes its own files only, even when another photo was picked offline", async () => {
-  const { app, cmd } = await loseReply(false);
+  const { app, cmd } = await loseReply(false, "messages");
   if (cmd.type !== "send_message" || !cmd.directSendId) throw new Error("no direct receipt");
   const second = { ...picture, id: "second" };
   app.attachments.add("c1", [second]);
@@ -325,14 +329,17 @@ test("a restored caption takes its own files only, even when another photo was p
   expect(app.attachments.get("c1")).toEqual([second]);
 });
 
-test("an unconfirmed send with no matching history keeps the recoverable caption and photo", async () => {
-  const { app, bridge, daemon } = await loseReply(false);
+test("an unanswered message the daemon never got goes again with its photo and reply", async () => {
+  const { app, bridge, daemon, cmd } = await loseReply(false);
   bridge.setSSH({ state: "connected" });
-  await until(() => app.client.status.peek() === "ready" && daemon.types().filter(t => t === "load_conversation").length >= 2);
-  expect(app.failedSends.peek()).toMatchObject([{ unconfirmed: "direct", text: "bus" }]);
-  expect(app.attachments.get("c1")).toEqual([picture]);
-  expect(app.drafts.get("c1")).toBe("bus");
-  expect(daemon.types().filter(type => type === "send_message")).toHaveLength(1);
+  await until(() => daemon.types().filter(t => t === "send_message").length === 2);
+  const again = daemon.received.filter(c => c.type === "send_message")[1]!;
+  if (again.type !== "send_message" || cmd.type !== "send_message") throw new Error("not sent");
+  expect(again).toMatchObject({ text: "bus", directSendId: cmd.directSendId, startedAt: cmd.startedAt, replyTo: quote.id });
+  expect(again.images).toEqual(cmd.images);
+  daemon.reply(again, { type: "ack" });
+  await until(() => ![...bridge.storage.keys()].some(k => k.startsWith("chat/heldSends/")));
+  expect(app.transcripts.peek("c1")?.current.messages.filter(m => m.kind === "user")).toHaveLength(1);
 });
 
 test("a tagged send is confirmed by its own echo even after identical peer text and an open refresh", async () => {
@@ -562,9 +569,9 @@ test("the next legacy channel does not inherit support for direct identifiers", 
   expect(cmd).not.toHaveProperty("acceptAck");
 });
 
-for (const view of ["chat", "messages"] as const) for (const early of [true, false]) {
-  test(`${view}: after app reload a receipt arriving ${early ? "before" : "after"} draft storage clears only the automatic restore`, async () => {
-    const { app, bridge, entry } = await loseReply(false, view);
+for (const early of [true, false]) {
+  test(`Messages view: after app reload a receipt arriving ${early ? "before" : "after"} draft storage clears only the automatic restore`, async () => {
+    const { app, bridge, entry } = await loseReply(false, "messages");
     await app.flush();
     app.dispose();
     const cold = new FakeBridge();
@@ -589,7 +596,7 @@ for (const view of ["chat", "messages"] as const) for (const early of [true, fal
 const photoPrefix = "chat/failedImages/";
 const newer = { ...picture, id: "next", base64: "BAUG" };
 
-async function failPhoto(queued: boolean, refused: boolean) {
+async function failPhoto(queued: boolean) {
   const { app, daemon, bridge } = await phone("active", undefined, true);
   app.openConversation("c1");
   await until(() => !!app.transcripts.peek("c1")?.current.loaded);
@@ -603,8 +610,7 @@ async function failPhoto(queued: boolean, refused: boolean) {
   if (cmd.type !== "send_message" && cmd.type !== "queue_message") throw new Error("not sent");
   app.drafts.set("c1", "new caption");
   app.attachments.set("c1", [newer]);
-  if (refused) daemon.reply(cmd, { type: "error", message: "refused" });
-  else bridge.dropSSH();
+  daemon.reply(cmd, { type: "error", message: "refused" });
   expect(await sending).toBe(false);
   expect(app.drafts.get("c1")).toBe("new caption");
   expect(app.attachments.get("c1")).toEqual([newer]);
@@ -616,9 +622,9 @@ async function failPhoto(queued: boolean, refused: boolean) {
   return { saved: bridge.storage, receipt, images: cmd.images };
 }
 
-for (const queued of [false, true]) for (const refused of [false, true]) {
-  test(`a ${refused ? "refused" : "disconnected"} Chat ${queued ? "follow-up" : "prompt"} keeps its photos across launch without changing a newer draft`, async () => {
-    const { saved, receipt, images } = await failPhoto(queued, refused);
+for (const queued of [false, true]) {
+  test(`a refused Chat ${queued ? "follow-up" : "prompt"} keeps its photos across launch without changing a newer draft`, async () => {
+    const { saved, images } = await failPhoto(queued);
     expect(saved.get("chat/failedSends")).not.toContain(picture.base64);
     const { app, daemon, bridge } = await phone("active", undefined, true, saved);
     await until(() => app.draftStorageState !== "loading");
@@ -630,8 +636,7 @@ for (const queued of [false, true]) for (const refused of [false, true]) {
     expect(await app.sendMessage("c2", "elsewhere", undefined, { fromChat: true })).toBe(true);
     await app.flush();
     expect(photos()).toHaveLength(1);
-    if (refused) expect(await app.sendMessage("c1", "new send", undefined, { fromChat: true })).toBe(true);
-    else app.handleEvent(receipt);
+    expect(await app.sendMessage("c1", "new send", undefined, { fromChat: true })).toBe(true);
     await app.flush();
     expect(photos()).toEqual([]);
     expect(app.failedSends.peek()).toEqual([]);
@@ -641,7 +646,7 @@ for (const queued of [false, true]) for (const refused of [false, true]) {
 }
 
 test("a locked photo can be retried without reloading the editor or duplicating the bubble", async () => {
-  const { saved, images } = await failPhoto(false, true);
+  const { saved, images } = await failPhoto(false);
   const cold = new FakeBridge();
   for (const [key, value] of saved) cold.storage.set(key, value);
   const key = [...saved.keys()].find(k => k.startsWith(photoPrefix))!;
@@ -669,7 +674,9 @@ test("a locked photo can be retried without reloading the editor or duplicating 
 });
 
 test("a receipt while a photo is loading retires the photo and cannot bring its bubble back", async () => {
-  const { saved, receipt } = await failPhoto(true, false);
+  const { saved, receipt } = await failPhoto(true);
+  // As an earlier version left an unanswered send.
+  saved.set("chat/failedSends", JSON.stringify(JSON.parse(saved.get("chat/failedSends")!).map((f: object) => ({ ...f, unconfirmed: "queue" }))));
   const cold = new FakeBridge();
   for (const [key, value] of saved) cold.storage.set(key, value);
   const key = [...saved.keys()].find(k => k.startsWith(photoPrefix))!;
@@ -868,14 +875,15 @@ for (const photos of [false, true]) for (const saving of [true, false]) {
     const cmd = daemon.received.find(c => c.type === "send_message")!;
     if (saving) block();
     app.drafts.set("c1", "second caption");
-    bridge.dropSSH();
+    daemon.reply(cmd, { type: "error", message: "refused" });
     expect(await sending).toBe(false);
     expect(app.failedSends.peek()[0]).toMatchObject({ text: "first caption", restored: false });
     if (!saving) {
       await app.flush();
       expect(JSON.parse(bridge.storage.get(key)!)).toHaveLength(1);
       block();
-      app.handleEvent({ type: "user_message", convId: "c1", text: cmd.text, directSendId: cmd.directSendId, startedAt: cmd.startedAt } as Event);
+      daemon.on("send_message", (cmd, d) => d.reply(cmd, { type: "ack" }));
+      expect(await app.sendMessage("c1", "next", undefined, { fromChat: true })).toBe(true);
       expect(app.failedSends.peek()).toEqual([]);
     }
     const reloaded = () => bridge.calls.some(c => c.method === "updates.rollback");
@@ -925,10 +933,9 @@ test("a listed but unreadable Chat refusal survives a later refusal in a differe
   expect(app.failedSends.peek()[0]?.images).toMatchObject([{ base64: picture.base64 }]);
 });
 
-for (const key of ["drafts/c1", "attachments/c1", "chat/failedSends"]) {
+for (const key of ["drafts/c1", "attachments/c1"]) {
   test(`an exact receipt after a failed read of ${key} still settles on Retry`, async () => {
-    const chat = key === "chat/failedSends";
-    const { app, bridge, entry } = await loseReply(!chat, chat ? "chat" : "messages");
+    const { app, bridge, entry } = await loseReply(false, "messages");
     await app.flush();
     app.dispose();
     const cold = new FakeBridge();
@@ -978,24 +985,3 @@ for (const change of ["receipt clock", "new draft"]) {
     expect(next.attachments.get("c1")).toEqual([picture]);
   });
 }
-
-test("a live receipt clears a restored draft even if its Chat refusal needs a second read", async () => {
-  const { app, bridge, entry } = await loseReply(false);
-  await app.flush();
-  app.dispose();
-  const cold = new FakeBridge();
-  for (const [key, value] of bridge.storage) cold.storage.set(key, value);
-  cold.handlers["storage.getMany"] = ({ keys }) => {
-    if (keys.includes("chat/failedSends")) return { "chat/failedSends": null };
-  };
-  await cold.start();
-  const next = running = new App(cold);
-  await next.hydrate();
-  next.handleEvent({ type: "history_updated", convId: "c1", entries: [entry], historyTotalEntries: 1 } as Event);
-  delete cold.handlers["storage.getMany"];
-  await next.loadDraftStorage();
-  expect(next.drafts.get("c1")).toBe("");
-  expect(next.attachments.get("c1")).toEqual([]);
-  await next.flush();
-  expect(JSON.parse(cold.storage.get("chat/failedSends")!)).toEqual([]);
-});

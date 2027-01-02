@@ -76,9 +76,10 @@
   border: var(--hair) solid color-mix(in srgb, var(--border) 45%, transparent);
   animation: notice-in 0.2s var(--ease-out);
 }
-.saved-voice-text { font-size: var(--fs-meta); color: var(--muted); }
-.saved-voice-actions { display: flex; gap: 8px; margin-left: auto; max-width: 100%; }
-.saved-voice-actions .btn { flex-shrink: 1; overflow-wrap: anywhere; }
+.saved-voice { padding: 2px 4px 2px 12px; border-radius: 22px; }
+.saved-voice-text { display: inline-flex; align-items: center; gap: 7px; font-size: calc(13px * var(--text-scale)); font-variant-numeric: tabular-nums; }
+.saved-voice-text svg { width: calc(16px * var(--icon-scale)); height: calc(16px * var(--icon-scale)); color: var(--muted); }
+.saved-voice-actions { display: flex; margin-left: auto; max-width: 100%; }
 
 /* ── recording strip (fixed 40px row inside the 48px island) ── */
 .voice-strip {
@@ -92,8 +93,9 @@
 }
 @keyframes voice-in { from { opacity: 0; } }
 .voice-strip .cbtn { flex: none; }
-.voice-strip .cbtn.finish { background: var(--accent); color: var(--on-accent); }
-.voice-strip .cbtn.finish svg { stroke-width: 2.4; }
+.cbtn.finish .cbtn-face { background: var(--accent); color: var(--on-accent); }
+.cbtn.finish:disabled .cbtn-face { opacity: 0.4; }
+.cbtn.finish svg { stroke-width: 2.4; }
 .voice-clock {
   display: inline-flex;
   align-items: center;
@@ -128,6 +130,99 @@
   transition: height 0.05s linear;
 }
 .wf-bar.on { background: color-mix(in srgb, var(--accent) 85%, transparent); }
+
+/* ── the held mic ─────────────────────────────────────── */
+/* No scroll, zoom or callout may take the touch while he talks. */
+.cbtn.mic { position: relative; z-index: 2; touch-action: none; -webkit-touch-callout: none; -webkit-user-select: none; user-select: none; }
+.mic-face {
+  width: calc(36px * var(--icon-scale));
+  height: calc(36px * var(--icon-scale));
+  border-radius: 50%;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  transition: transform 0.16s var(--ease-out), background 0.12s, color 0.12s;
+}
+.cbtn.mic.held .mic-face { transform: scale(1.75); background: var(--accent); color: var(--on-accent); }
+.cbtn.mic.held .mic-face svg { transform: scale(0.72); }
+.mic-lock {
+  position: absolute;
+  bottom: calc(100% + 34px);
+  left: 50%;
+  margin-left: -19px;
+  width: 38px;
+  height: 46px;
+  border-radius: 19px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  color: color-mix(in srgb, var(--text) 75%, transparent);
+  background: var(--surface-background);
+  border: var(--hair) solid color-mix(in srgb, var(--border) 70%, transparent);
+  animation: voice-in 0.2s ease;
+}
+.mic-lock svg { width: 17px; height: 17px; }
+.composer { position: relative; }
+.voice-hold {
+  position: absolute;
+  inset: 0;
+  z-index: 1;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 0 calc(58px * var(--icon-scale)) 0 14px;
+  border-radius: 26px;
+  background: var(--surface-background);
+  animation: voice-in 0.12s ease;
+}
+.voice-hold-trash { display: inline-flex; color: color-mix(in srgb, var(--text) 45%, transparent); transition: color 0.15s, transform 0.15s; }
+.voice-hold-trash svg, .voice-hold-slide svg { width: calc(18px * var(--icon-scale)); height: calc(18px * var(--icon-scale)); }
+.voice-hold.discarding .voice-hold-trash { color: var(--error); transform: scale(1.25); }
+.voice-hold.discarding .waveform, .voice-hold.discarding .voice-clock { opacity: 0.4; }
+.voice-hold-slide { display: inline-flex; color: var(--muted); animation: slide-left 1.4s ease-in-out infinite; }
+@keyframes slide-left { 50% { transform: translateX(-5px); } }
+
+/* ── a voice message's player ─────────────────────────── */
+.voice-note { display: flex; align-items: center; gap: 9px; width: 236px; max-width: 100%; }
+.voice-play {
+  position: relative;
+  flex: none;
+  width: 34px;
+  height: 34px;
+  border-radius: 50%;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  background: var(--accent);
+  color: var(--on-accent);
+}
+.voice-play::before { content: ""; position: absolute; inset: -6px; } /* 44pt target */
+.voice-play svg { width: 19px; height: 19px; }
+.voice-play .spinner { width: 14px; height: 14px; border-top-color: currentColor; }
+.voice-play:active { opacity: 0.7; }
+.voice-wave { position: relative; flex: 1; min-width: 0; height: 34px; padding: 0; }
+.voice-bars { position: absolute; inset: 0; display: flex; align-items: center; justify-content: space-between; }
+.voice-bars > span { flex: none; width: 2px; border-radius: 1px; background: color-mix(in srgb, var(--text) 32%, transparent); }
+.voice-bars.played > span { background: var(--accent); }
+.voice-time { flex: none; min-width: 2.4em; font-size: calc(12px * var(--text-scale)); color: var(--muted); font-variant-numeric: tabular-nums; text-align: right; }
+.voice-words {
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 3;
+  width: 236px;
+  max-width: 100%;
+  overflow: hidden;
+  padding: 0;
+  text-align: left;
+  font-size: calc(12.5px * var(--text-scale));
+  line-height: 1.45;
+  color: color-mix(in srgb, var(--text) 62%, transparent);
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+.voice-words.open { display: block; }
+.att-chip.voice { padding: 0 10px 0 5px; }
+.att-chip.voice .voice-note { width: 200px; }
 
 /* Transcript: images whose bytes and preview id are both gone (PAR-255). */
 .image-missing { padding: 6px 10px; border: var(--hair) dashed color-mix(in srgb, var(--border) 70%, transparent); align-self: flex-end; }

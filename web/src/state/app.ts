@@ -19,7 +19,7 @@ import type {
   QueueTiming,
   ToolOutputsLoadedEvent,
 } from "../daemon/types";
-import { AttachmentStore, ATTACH_ERRORS, MAX_ATTACHMENTS, MAX_MESSAGE_BYTES, fromImageAttachments, resolveText, submissionBytes, toImageAttachments, type ComposerAttachment } from "./attachments";
+import { AttachmentStore, ATTACH_ERRORS, MAX_ATTACHMENTS, MAX_MESSAGE_BYTES, fromImageAttachments, resolveText, submissionBytes, toImageAttachments, uploadBytes, type ComposerAttachment, type VoiceItem } from "./attachments";
 import { DaemonInfoStore, type DaemonInfoSnapshot } from "./daemon-info";
 import { DraftStore, newDraftId, storageId, type DraftLoadState, type RestoredPrompt } from "./drafts";
 import { ImageStore } from "./images";
@@ -39,6 +39,7 @@ import { TurnOps, TURN_TEXT } from "./turns";
 import { UiStore, type Page, type UiSnapshot } from "./ui";
 import { UpdatesStore } from "./updates";
 import { VoiceStore } from "./voice";
+import { voiceClips, VoiceNotes } from "./voice-notes";
 import { Ops } from "./ops";
 import { notificationChat } from "./ops/notify";
 import { applyTheme } from "../theme/apply";
@@ -85,6 +86,8 @@ function photoKey(id: string): string {
   return FAILED_IMAGES_PREFIX + keySegment(id);
 }
 
+const RESEND_AFTER_TIMEOUT_MS = 10_000;
+
 function uncertainDelivery(err: unknown): boolean {
   return err instanceof ConnectionLostError || err instanceof RequestTimeoutError;
 }
@@ -106,11 +109,18 @@ export interface ChatSubmission {
   origin: SendOrigin;
   /** The chat message it replies to. */
   replyTo?: MessageQuote;
+  /** He sent it and nothing stands in its way but the link: a later page may send it. */
+  resume?: true;
 }
 
-/** Only sends made offline or signed out enter the live backlog (F9, F19). */
+/** Waiting to go: made offline or signed out (F9, F19), or written without an answer. */
 export interface HeldSend extends ChatSubmission {
   waitingFor: "link" | "sign-in";
+  /** Written before and never answered. The daemon takes one identity once, so it goes again unchanged. */
+  attempt?: HeldAttempt;
+  epoch?: string;
+  /** No answer on a channel that still looks fine: not again on it before `until`. */
+  rest?: { on: number; until: number };
 }
 
 interface ProtectedChat extends ChatSubmission {
@@ -153,6 +163,8 @@ export interface SendOrigin {
   protectedChat?: ProtectedChat;
   /** Reuse the protected file made while a new chat was being created. */
   creationCopy?: string;
+  /** The message is in protected storage: its source recording can go. */
+  onKept?: () => void;
 }
 
 /**
@@ -197,6 +209,7 @@ export class App {
   readonly attachments: AttachmentStore;
   /** Voice recording + transcription (state/voice.ts). */
   readonly voice: VoiceStore;
+  readonly voiceNotes: VoiceNotes = new VoiceNotes(this);
   /** Queue mutations (state/queue-ops.ts). */
   readonly queueOps: QueueOps;
   /** Stop, rewind, replay, compact, trim (state/turns.ts). */
@@ -857,6 +870,9 @@ export class App {
         }
         break;
       }
+      case "voice_transcript":
+        this.voiceNotes.onTranscript(e);
+        break;
       case "scratchpads":
       case "scratchpad_updated":
         this.scratchpads.apply(e);
@@ -1195,27 +1211,35 @@ export class App {
    */
   async deliver(d: Delivery, prepare?: () => Promise<boolean>): Promise<boolean> {
     const draftId = d.origin.draftId ?? this.currentDraftId();
+    /** Nothing was taken from the draft yet. A recording has no draft of its own to stay in. */
+    const refuse = (): false => {
+      if (d.voice) this.attachments.restore(draftId, [d.voice]);
+      return false;
+    };
     if (this.turns.isRewinding(d.convId)) {
       this.ui.toast(TURN_TEXT.rewinding, "warning");
-      return false;
+      return refuse();
     }
-    const attachments = this.attachments.get(draftId);
+    const attachments = d.voice ? [d.voice] : this.attachments.get(draftId);
     const items = d.images?.length ? [...attachments, ...d.images] : attachments;
     if (items.length > MAX_ATTACHMENTS) {
       this.attachments.errorFor(draftId).value = ATTACH_ERRORS.tooMany;
-      return false;
+      return refuse();
     }
-    if (this.attachments.importingFor(draftId).peek() > 0) return false;
+    if (!d.voice && this.attachments.importingFor(draftId).peek() > 0) return false;
     if (items.length && submissionBytes(d.body, items) > MAX_MESSAGE_BYTES) {
       this.attachments.errorFor(draftId).value = ATTACH_ERRORS.budget;
-      return false;
+      return refuse();
     }
-    const body = attachments.some((a) => a.kind === "file") ? resolveText(d.body, attachments) : d.body;
+    const body = attachments.some((a) => a.kind !== "image") ? resolveText(d.body, attachments) : d.body;
     const images = [...(d.images ?? []), ...toImageAttachments(attachments)];
     // Claim one complete submission before a modifier can wait on the wire.
     // Anything typed, attached or quoted after this point belongs to the next one.
-    if (attachments.length) this.attachments.clear(draftId);
-    if (d.convId) this.drafts.clear(draftId);
+    if (!d.voice) {
+      if (attachments.length) this.attachments.clear(draftId);
+      if (d.convId) this.drafts.clear(draftId);
+    }
+    this.voiceNotes.rememberItems(attachments);
     // Capture a scheduled reply before any settings request. Its quote
     // stays selected until the daemon accepts this queue entry.
     const reply = !d.convId || d.idle?.command ? undefined
@@ -1265,6 +1289,12 @@ export class App {
       return sent;
     }
     return pending;
+  }
+
+  /** Send a finished recording to the chat it was made in, as a message of its own. */
+  sendVoice(draftId: string, voice: VoiceItem, onKept: () => void): Promise<boolean> {
+    const convId = this.sidebar.conversations.peek().has(draftId) || this.creating.has(draftId) ? draftId : null;
+    return this.deliver({ convId, body: "", voice, origin: { draftId, restoreText: "", onKept } });
   }
 
   private retireAfterDraft(draftId: string, ids: string[], cleanup?: () => void): void {
@@ -1371,7 +1401,7 @@ export class App {
         const id = origin.creationCopy ?? uuid().toLowerCase();
         if (!origin.creationCopy) this.chatRecovery.reserve(id, origin.draftId ?? convId);
         origin = { ...origin, protectedChat: {
-          id, convId, scope, text: body, images, origin, replyTo: reply, at: Date.now(), order: this.chatRecovery.nextOrder(),
+          id, convId, scope, text: body, images, origin, replyTo: reply, resume: true, at: Date.now(), order: this.chatRecovery.nextOrder(),
           attempt: this.newChatAttempt(this.isStreaming(convId)), epoch: this.client.deliveryEpoch, readyOn: this.client.connections.peek(),
         } };
       }
@@ -1454,8 +1484,9 @@ export class App {
       let peerEcho = false;
       await this.client.request({
         type: "send_message", convId, text, startedAt, ...(directSendId ? { directSendId, acceptAck: true, deliveryEpoch } : {}),
-        ...(images?.length ? { images } : {}), ...(reply ? { replyTo: reply.id } : {}),
+        ...(images?.length ? { images } : {}), ...voiceClips(text, send.restoreAttachments), ...(reply ? { replyTo: reply.id } : {}),
       }, {
+        uploadBytes: uploadBytes(send.restoreAttachments),
         beforeWrite: send.protectedChat && (() => this.requireChatConnection(send.protectedChat!)),
         accept: (e) => e.type === "ack",
         resolveOn: (e) => {
@@ -1474,6 +1505,8 @@ export class App {
       // Never leave a message looking sent after telling the user it failed.
       store.dispatch({ type: "local_send_failed", startedAt, ...identity });
       const reason = err instanceof Error ? err.message : String(err);
+      const busy = /already streaming/i.test(reason);
+      if (chat && send.protectedChat && (busy || uncertainDelivery(err)) && this.holdAgain(send.protectedChat, err, !busy)) return true;
       if (chat) this.recordFailedSend({
         id: directSendId ?? `s${startedAt}`, convId, at: startedAt, text, images, reason, ...(reply ? { replyTo: reply } : {}),
         ...(uncertainDelivery(err) ? { unconfirmed: directSendId ? "direct" : "legacy" } : {}),
@@ -1501,8 +1534,9 @@ export class App {
         this.sidebar.removeQueued(queueId);
         return false;
       }
-      await this.client.request({ type: "queue_message", queueId, deliveryEpoch, convId, text, timing, ...(images?.length ? { images } : {}), ...(reply ? { replyTo: reply.id } : {}) }, {
+      await this.client.request({ type: "queue_message", queueId, deliveryEpoch, convId, text, timing, ...(images?.length ? { images } : {}), ...voiceClips(text, send.restoreAttachments), ...(reply ? { replyTo: reply.id } : {}) }, {
         timeoutMs: 20_000,
+        uploadBytes: uploadBytes(send.restoreAttachments),
         signal: controller?.signal,
         beforeWrite: send.protectedChat && (() => {
           this.requireChatConnection(send.protectedChat!);
@@ -1519,6 +1553,7 @@ export class App {
       if (controller?.signal.aborted) return false;
       this.sidebar.removeQueued(queueId);
       const reason = err instanceof Error ? err.message : String(err);
+      if (send.fromChat && send.protectedChat && uncertainDelivery(err) && this.holdAgain(send.protectedChat, err, true)) return true;
       if (send.fromChat) {
         this.recordFailedSend({
           id: queueId, convId, at: optimistic.createdAt, text, images, reason, ...(reply ? { replyTo: reply } : {}),
@@ -1585,8 +1620,8 @@ export class App {
       const created = await this.client.request<ConversationCreatedEvent>({
         type: "new_conversation", convId, title: "pending", folderId,
         ...overrides,
-        initialMessage: { text, startedAt, ...(images?.length ? { images } : {}) },
-      }, { accept: (e) => e.type === "conversation_created", beforeWrite: () => {
+        initialMessage: { text, startedAt, ...(images?.length ? { images } : {}), ...voiceClips(text, first.origin.restoreAttachments) },
+      }, { uploadBytes: uploadBytes(first.origin.restoreAttachments), accept: (e) => e.type === "conversation_created", beforeWrite: () => {
         this.chatRecovery.requireScope(first);
         handedOff = true;
       } });
@@ -1839,7 +1874,7 @@ export class App {
       return false;
     }
     this.clearFailedSends(convId);
-    const held: HeldSend = { id, scope, order: this.chatRecovery.nextOrder(), convId, at: Date.now(),
+    const held: HeldSend = { id, scope, order: this.chatRecovery.nextOrder(), convId, at: Date.now(), resume: true,
       text, ...(images?.length ? { images } : {}), origin, waitingFor, ...(reply ? { replyTo: reply } : {}) };
     this.savingHolds.add(held);
     try {
@@ -1852,8 +1887,13 @@ export class App {
   }
 
   private enqueueHeld(held: HeldSend): true {
-    this.waitingSends.value = [...this.waitingSends.peek(), held];
     this.haptic("light");
+    return this.hold(held);
+  }
+
+  /** Sends go in the order they were made, also one that comes back. */
+  private hold(held: HeldSend): true {
+    this.waitingSends.value = [...this.waitingSends.peek(), held].sort((a, b) => a.order - b.order);
     // Retried when the link, a sign-in or a conversation's model changes.
     this.heldWatch ??= effect(() => {
       void this.client.status.value;
@@ -1862,6 +1902,33 @@ export class App {
       if (this.heldSends.value.length) queueMicrotask(() => this.flushHeldSends());
     });
     return true;
+  }
+
+  /**
+   * The link dropped between a send and its answer, or the chat turned out to
+   * be busy: back in line, `sending…`, until the daemon answers. `same` keeps
+   * the identity of a copy that may have arrived; to a busy chat it goes as a
+   * queue entry.
+   */
+  private holdAgain(send: ProtectedChat, err: unknown, same: boolean): boolean {
+    const { readyOn, prepared, attempt, epoch, ...chat } = send;
+    if (same && !attempt.id) return false;
+    const timeout = err instanceof RequestTimeoutError;
+    const on = this.client.connections.peek();
+    if (timeout) setTimeout(() => this.flushHeldSends(), RESEND_AFTER_TIMEOUT_MS + 50);
+    return this.hold({ ...chat, waitingFor: "link", 
+      ...(same ? { attempt, epoch } : { attempt: this.newChatAttempt(true), epoch: this.client.deliveryEpoch }),
+      ...(timeout ? { rest: { on, until: Date.now() + RESEND_AFTER_TIMEOUT_MS } } : {}) });
+  }
+
+  /** An unfinished send of an earlier page (state/chat-recovery.ts). */
+  resumeHeld(send: Omit<HeldSend, "waitingFor" | "order">): void {
+    this.hold({ ...send, resume: true, order: this.chatRecovery.nextOrder(), waitingFor: "link" });
+  }
+
+  /** The daemon has it, or he took it back. */
+  dropHeld(id: string): void {
+    if (this.waitingSends.peek().some((h) => h.id === id)) this.waitingSends.value = this.waitingSends.peek().filter((h) => h.id !== id);
   }
 
   /** The conversation's provider when the daemon says it isn't signed in, else null. */
@@ -1887,7 +1954,8 @@ export class App {
     const blocked = new Set(this.preparingChats.peek().filter(h => h.scope === scope).map(h => h.convId));
     for (const next of this.heldSends.peek()) {
       if (this.flushing.has(next.convId) || blocked.has(next.convId) || this.signedOutProvider(next.convId)) continue;
-      if (this.blockedHolds.peek().has(next.id)) {
+      if (this.blockedHolds.peek().has(next.id)
+        || (next.rest && next.rest.on === this.client.connections.peek() && Date.now() < next.rest.until)) {
         blocked.add(next.convId);
         continue;
       }
@@ -1905,25 +1973,27 @@ export class App {
     // the bubble in the backlog so a newer tap cannot overtake it, and
     // leave the channel free for pings while protected storage waits.
     const connection = this.client.connections.peek();
-    const epoch = this.client.deliveryEpoch;
-    const queued = this.isStreaming(next.convId);
-    const attempt = this.newChatAttempt(queued);
+    const prior = next.attempt;
+    const epoch = prior ? next.epoch : this.client.deliveryEpoch;
+    const queued = prior ? prior.startedAt === undefined : this.isStreaming(next.convId);
+    const attempt = prior ?? this.newChatAttempt(queued);
     const saved = await this.chatRecovery.protect(next, attempt);
     if (!saved || this.client.status.peek() !== "ready" || connection !== this.client.connections.peek()
       || this.chatRecovery.scope() !== next.scope || this.signedOutProvider(next.convId)
-      || queued !== this.isStreaming(next.convId)) {
-      void this.chatRecovery.protect(next);
+      || (!prior && queued !== this.isStreaming(next.convId))) {
+      if (!prior) void this.chatRecovery.protect(next);
       if (saved) return;
       const alreadyBlocked = this.blockedHolds.peek().size;
       this.blockedHolds.value = new Set(this.blockedHolds.peek()).add(next.id);
       if (!alreadyBlocked) this.ui.toast("Message waiting. Protected storage is unavailable.", "warning", 6000);
       return;
     }
+    if (!this.waitingSends.peek().includes(next)) return; // its receipt came meanwhile
     this.waitingSends.value = this.waitingSends.peek().filter((send) => send !== next);
-    await this.deliverNow({
-      convId: next.convId, body: next.text, images: next.images,
-      origin: { ...next.origin, protectedChat: { ...next, attempt, epoch } }, reply: next.replyTo,
-    });
+    const { waitingFor, rest, ...chat } = next;
+    const origin = { ...next.origin, fromChat: true, protectedChat: { ...chat, attempt, epoch } };
+    if (queued) await this.queueMessage(next.convId, next.text, this.queueOps.timingFor(next.convId, undefined, true), next.images, origin, next.replyTo);
+    else await this.sendMessage(next.convId, next.text, next.images, origin, next.replyTo);
   }
 
   /** Restore the original message only to an empty composer. Keep the bubble until the next send or a receipt. */
@@ -2146,6 +2216,7 @@ export class App {
     this.heldWatch?.();
     this.sidebarActions.dispose();
     this.voice.dispose();
+    this.voiceNotes.stop();
     this.images.dispose();
     this.client.stop();
     this.updates.stop();
