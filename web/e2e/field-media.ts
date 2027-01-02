@@ -206,9 +206,9 @@ try {
   await page.getByRole("button", { name: "Pause recording" }).tap();
   const finishFits = await fits(".phase-paused .finish");
   await page.evaluate(() => ((window as any).__exoApp as App).voice.suspend());
-  const discardFits = await fits(".saved-voice .destructive");
+  const discardFits = await fits(".saved-voice [aria-label='Discard recording']");
   assert.deepEqual({ finishFits, discardFits }, { finishFits: true, discardFits: true });
-  await page.locator(".saved-voice .destructive").tap();
+  await page.locator(".saved-voice [aria-label='Discard recording']").tap();
   await page.evaluate(() => ((window as any).__exoApp as App).settings.update({ textSize: 0 }));
   await page.setViewportSize({ width: 390, height: 844 });
 
@@ -217,7 +217,7 @@ try {
   await page.locator(".composer .mic").tap();
   await page.getByRole("button", { name: "Pause recording" }).tap();
   await page.getByRole("button", { name: "Resume recording" }).tap();
-  await page.getByRole("button", { name: "Finish recording and transcribe" }).tap();
+  await page.getByRole("button", { name: "Send voice message" }).tap();
   await editor.waitFor();
   assert.equal(await editor.inputValue(), "A voice draft");
   await page.keyboard.insertText(" plus typing");

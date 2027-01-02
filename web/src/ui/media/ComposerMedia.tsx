@@ -96,7 +96,7 @@ export function MicButton({ draftId }: { draftId: string }) {
     e.preventDefault(); // the keyboard, if up, stays up
     if (e.button || press.current || app.voice.busy) return;
     (e.currentTarget as HTMLElement).setPointerCapture(e.pointerId);
-    press.current = { pointer: e.pointerId, x: e.clientX, y: e.clientY, at: performance.now(), axis: null };
+    press.current = { pointer: e.pointerId, x: e.clientX, y: e.clientY, at: e.timeStamp, axis: null };
     app.voice.press(draftId);
   };
   const move = (e: PointerEvent) => {
@@ -116,7 +116,7 @@ export function MicButton({ draftId }: { draftId: string }) {
   const up = (e: PointerEvent) => {
     const p = press.current;
     if (!p || p.pointer !== e.pointerId) return;
-    end(performance.now() - p.at < TAP_MS ? "lock" : "send");
+    end(e.timeStamp - p.at < TAP_MS ? "lock" : "send");
   };
   // The system took the touch (an alert, a call): keep what is being said.
   const lost = (e: PointerEvent) => { if (press.current?.pointer === e.pointerId) end("lock"); };
@@ -127,6 +127,8 @@ export function MicButton({ draftId }: { draftId: string }) {
         style={held ? { transform: `translate(${-held.left * DISCARD_PX * 0.55}px, ${-held.up * LOCK_PX * 0.55}px)` } : undefined}
         onPointerDown={down} onPointerMove={move} onPointerUp={up} onPointerCancel={lost} onLostPointerCapture={lost}
         onContextMenu={(e) => e.preventDefault()}
+        // Without this the tap's click lands on Send, which takes the mic's place.
+        onTouchEnd={(e) => e.preventDefault()}
         onClick={(e) => { if (e.detail === 0 && !app.voice.busy) { app.voice.press(draftId); app.voice.release(); } }}>
         {held && <span class="mic-lock" style={{ transform: `translateY(${held.up * 14}px)`, opacity: 1 - held.left }} aria-hidden="true"><IconLock /></span>}
         <span class="mic-face"><IconMic /></span>

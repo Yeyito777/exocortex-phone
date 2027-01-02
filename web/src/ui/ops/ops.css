@@ -189,7 +189,7 @@ html.text-large .acct-note { grid-column: 2 / 4; }
 .scratch-chip[data-open] .chat-chip-inner .eyebrow { color: var(--text); }
 .scratch-card {
   position: absolute;
-  top: 46px;
+  top: 8px;
   right: calc(var(--sar) + 8px);
   left: calc(var(--sal) + 8px);
   margin-left: auto;
@@ -211,6 +211,8 @@ html.text-large .acct-note { grid-column: 2 / 4; }
   backdrop-filter: blur(14px);
   animation: chip-in-plain 0.2s var(--ease-out);
 }
+/* Chips float above it. */
+.chat-chips:not(:empty) ~ .scratch-card { top: 46px; }
 .scratch-line { display: flex; gap: 0.45em; min-width: 0; white-space: nowrap; }
 .scratch-text { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
 /* Floating actions belong to the transcript. A tall keyboard can

@@ -163,7 +163,7 @@ await check("voice: mic → recording strip with live waveform, pause/resume, ca
   await p.locator('[aria-label="Resume recording"]').click();
   await p.waitForSelector(".voice-strip.phase-recording");
   await p.waitForTimeout(600);
-  await p.locator('[aria-label="Cancel recording"]').click();
+  await p.locator('[aria-label="Discard recording"]').click();
   await p.waitForSelector(".voice-strip", { state: "detached" });
   const left = await appEval<number>(p, `return app.voice.saved.value.size;`);
   const list = (await (await fetch(new URL("/__dev/calls", BASE_URL))).json()) as { method: string }[];
@@ -172,22 +172,16 @@ await check("voice: mic → recording strip with live waveform, pause/resume, ca
   return `waveform ${bars} bars, island ${h.toFixed(0)}px, cancel deleted (${left} saved elsewhere)`;
 });
 
-await check("voice: too short is kept with Retry/Discard; swipe away suspends safely", async () => {
+await check("voice: a slip sends nothing; leaving the chat keeps the recording", async () => {
   const draft = await freshDraft();
   await dev("/__dev/audio?say=&durationMs=60"); // next recordings are 60 ms of silence: never uploaded
   await p.locator(".cbtn.mic").click();
-  await p.waitForSelector(".voice-strip.phase-recording");
-  await p.locator('[aria-label="Finish recording and transcribe"]').click();
-  await p.waitForSelector(".saved-voice", { timeout: 8000 });
-  const err = await p.locator(".composer-error-text").textContent();
-  assert(err === "The recording was too short to transcribe.", `error ${err}`);
-  await themed("07-saved-recording");
-  // Mic is blocked until resolved.
-  await p.locator(".cbtn.mic").click();
-  const blocked = await p.locator(".composer-error-text").textContent();
-  assert(blocked === "Retry or discard the saved recording before recording another.", `blocked: ${blocked}`);
-  await p.locator(".saved-voice .btn", { hasText: "Discard recording" }).click();
-  await p.waitForSelector(".saved-voice", { state: "detached" });
+  await p.locator('[aria-label="Send voice message"]').click();
+  await p.waitForSelector(".voice-strip", { state: "detached" });
+  await p.waitForFunction(() => !(window as any).__exoApp.voice.busy);
+  assert(!(await p.locator(".saved-voice, .composer-error-text").count()), "a slip left something behind");
+  assert((await appEval<string | null>(p, `return app.ui.openConvId.value;`)) === null, "a slip started a chat");
+  await dev("/__dev/audio?durationMs=");
   // Recording, then leave the chat page: kept as a saved recording.
   await p.locator(".cbtn.mic").click();
   await p.waitForSelector(".voice-strip.phase-recording");
@@ -196,8 +190,10 @@ await check("voice: too short is kept with Retry/Discard; swipe away suspends sa
   await p.waitForFunction((d) => (window as any).__exoApp.voice.savedFor(d), draft, { timeout: 5000 });
   await appEval(p, `app.setPage("chat");`);
   await p.waitForSelector(".saved-voice");
-  await dev("/__dev/audio?durationMs=");
-  return "too short kept, new recording blocked, discard, page exit keeps recording";
+  await themed("07-saved-recording");
+  await p.locator('.saved-voice [aria-label="Discard recording"]').click();
+  await p.waitForSelector(".saved-voice", { state: "detached" });
+  return "slip dropped, page exit keeps the recording, discard";
 });
 
 if (args.has("--transcribe")) {
@@ -217,7 +213,7 @@ if (args.has("--transcribe")) {
     await p.reload();
     await p.waitForFunction(() => (window as any).__exoApp?.client.status.value === "ready", null, { timeout: 30000 });
     await p.waitForSelector(".saved-voice", { timeout: 10000 });
-    await p.locator(".saved-voice .btn", { hasText: "Retry voice" }).click();
+    await p.locator('.saved-voice [aria-label="Turn into text"]').click();
     await p.waitForSelector(".voice-strip.phase-transcribing", { timeout: 5000 });
     await shot("08-transcribing");
     await p.waitForSelector(".voice-strip", { state: "detached", timeout: 95000 });

@@ -51,7 +51,8 @@ const shot = async (name: string) => { await p.screenshot({ path: join(out, `${p
 /** The rows on screen, one line each (class: text). */
 const rows = (page: Page) => page.evaluate(() => [...document.querySelectorAll(".vrows > *")]
   .filter((r) => (r as HTMLElement).offsetHeight > 0)
-  .map((r) => `${r.className.split(" ")[0]}: ${(r as HTMLElement).innerText.replace(/\s+/g, " ").slice(0, 100)}`));
+  // The Chat view's working row is three dots: its label says what they mean ("Working", later "Working, 12s").
+  .map((r) => `${r.className.split(" ")[0]}: ${(r.querySelector(".chat-working")?.getAttribute("aria-label") ?? (r as HTMLElement).innerText).replace(/\s+/g, " ").slice(0, 100)}`));
 
 async function setView(view: "chat" | "messages" | "work" | "detail"): Promise<void> {
   await p.evaluate((v) => {
@@ -73,15 +74,11 @@ for (const view of ["chat", "messages", "work", "detail"] as const) {
 }
 await setView("chat");
 {
-  // Footer rows read like the TUI's: "Opus-5.5 | 11s | 10:32am", "↗ Opus-5.5 | 1m 26s | yesterday 8:01pm | phone".
+  // A message says when, nothing else; the rest opens with its actions. The clock names its day unless it's today.
   const lines = await p.evaluate(() => [...document.querySelectorAll(".chat-meta, .sent-line")].map((e) => (e as HTMLElement).innerText.trim()));
-  // The clock has no day: the day rows carry it (F3).
-  // The clock names its day unless it's today: `Yesterday 3:03pm`, `Tuesday 2:10pm`, `Dec 8 2:10pm`, `Dec 8 2025 2:10pm`.
-  const tui = /^(↗ )?[A-Z][\w .-]* \| (\d+[wdhms] ?)+ \| ((Yesterday|Monday|Tuesday|Wednesday|Thursday|Friday|Saturday|Sunday|[A-Z][a-z]{2} \d{1,2}( \d{4})?) )?\d{1,2}:\d\d(am|pm)( \| (phone|phone failed))?$/;
+  const time = /^((Yesterday|Monday|Tuesday|Wednesday|Thursday|Friday|Saturday|Sunday|[A-Z][a-z]{2} \d{1,2}( \d{4})?) )?\d{1,2}:\d\d(am|pm)( \| phone failed)?$/;
   console.log(`--- chat footers\n${lines.join("\n")}`);
-  check(lines.length > 0 && lines.every((l) => tui.test(l)), "chat footers: the TUI's text exactly (case, separators, am/pm)");
-  // Names as the messages view writes them (Opus-5.5, GPT-6-Astra), never with the hyphen turned into a space.
-  check(!lines.some((l) => /\b(Opus|Sonnet|Haiku|Fable) \d|GPT-\d+ [A-Z]/.test(l)), "chat footers: model name as the messages view writes it (Opus-5.5)");
+  check(lines.length > 0 && lines.every((l) => time.test(l)), "chat footers: only the time");
 }
 
 if (live && sock) {
@@ -94,14 +91,13 @@ if (live && sock) {
   });
   const frames: string[][] = [];
   const sample = async (ms: number, every = 150) => { const end = Date.now() + ms; while (Date.now() < end) { frames.push(await rows(p)); await p.waitForTimeout(every); } };
-  // The TUI's text exactly ("Working · 3s"): innerText follows text-transform, so case is checked too.
-  const workingRows = (f: string[]) => f.filter((r) => /^row-assistant: Working · \d+[smhdw]/.test(r)).length;
+  const workingRows = (f: string[]) => f.filter((r) => /^row-assistant: Working/.test(r)).length;
   const dumpBad = (label: string, list: string[][], ok: (f: string[]) => boolean) => {
     const bad = list.find((f) => !ok(f));
     if (bad) console.log(`  first bad frame (${label}):\n    ${bad.slice(-6).join("\n    ")}`);
   };
 
-  // 1. He sends from an idle chat: his bubble, then only "Working · Ns" until the reply.
+  // 1. He sends from an idle chat: his bubble, then only the three dots until the reply.
   await p.locator(".composer textarea").fill("what time is the tutorial?");
   await p.locator(".cbtn.send").tap();
   await p.waitForTimeout(300);
@@ -167,7 +163,8 @@ if (live && sock) {
   await sample(2500, 250);
   await shot("live-6b-queued-on-quiet");
   const queuedFrames = frames.splice(0).slice(1);
-  const clock = (f: string[]) => Number(/^row-assistant: Working · (\d+)s/.exec(f.find((r) => /^row-assistant: Working/.test(r)) ?? "")?.[1] ?? NaN);
+  /** Seconds the working row shows: none for the first ten. */
+  const clock = (f: string[]) => Number(/^row-assistant: Working, (\d+)s/.exec(f.find((r) => /^row-assistant: Working/.test(r)) ?? "")?.[1] ?? 0);
   dumpBad("queued on a quiet turn", queuedFrames, (f) => workingRows(f) === 1 && clock(f) <= 3 && !f.some((r) => /mail sweep|tok\/s|tool call/i.test(r)));
   check(queuedFrames.length > 0 && queuedFrames.every((f) => workingRows(f) === 1 && clock(f) <= 3), "his message queued on a quiet turn: the Working row at once, its clock from his message");
   check(queuedFrames.every((f) => !f.some((r) => /mail sweep|tok\/s|tool call/i.test(r))), "his message queued on a quiet turn: the quiet work stays hidden");
@@ -516,7 +513,7 @@ if (finish && sock) {
     for (let i = 0; i < 16 && !sent.some((r) => /^row-assistant: Working/.test(r)); i++) { await p.waitForTimeout(250); sent = await rows(p); }
     const bubble = sent.filter((r) => r.includes(`and the pool ${runTag}`));
     console.log(`  after: ${JSON.stringify(sent.slice(-4))}`);
-    check(bubble.length === 1 && !/sending…/.test(bubble[0]!) && sent.some((r) => /^row-assistant: Working · [0-2]s/.test(r)), "F9: on reconnect it goes, its time from then");
+    check(bubble.length === 1 && !/sending…/.test(bubble[0]!) && sent.some((r) => /^row-assistant: Working$/.test(r)), "F9: on reconnect it goes, its time from then");
     await idle();
   }
 

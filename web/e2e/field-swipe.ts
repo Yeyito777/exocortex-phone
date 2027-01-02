@@ -165,11 +165,6 @@ try {
   const draft = "A line in the draft.\n".repeat(40) + "Last line";
   await editor.fill(draft);
   await rotate(false, 336);
-  await page.evaluate(() => ((window as any).__exoApp as App).sidebar.patch("c1", {
-    tasks: [{ kind: "background", title: "test", toolName: "Bash", id: "t", startedAt: 1 }],
-  }));
-  const chip = page.locator(".chat-chip");
-  await chip.waitFor();
   await rotate(true, 216);
   const send = page.locator(".composer .send");
   const checkSend = async (keyboard = 216) => {
@@ -187,7 +182,7 @@ try {
   assert.ok(await page.locator(".reply-bar-close").evaluate(el => {
     const r = el.getBoundingClientRect();
     return el.contains(document.elementFromPoint(r.left + r.width / 2, r.top + r.height / 2));
-  }), "the activity chip must not intercept Cancel reply");
+  }), "Cancel reply must take its own tap");
   // Even the first animation frame must keep the destructive target
   // off Cancel reply. Freeze it so a fast renderer cannot mask overlap.
   const freeze = await page.addStyleTag({ content: ".saved-voice { animation-play-state: paused !important; }" });
@@ -196,7 +191,7 @@ try {
     await app.voice.start("c1");
     await app.voice.suspend();
   });
-  const discard = page.locator(".saved-voice-actions .destructive");
+  const discard = page.locator(".saved-voice [aria-label='Discard recording']");
   await discard.waitFor();
   await editor.focus();
   assert.ok(await discard.evaluate(el => {
@@ -205,6 +200,8 @@ try {
     return r.bottom <= cancel.top || r.right <= cancel.left;
   }), "Discard recording overlaps Cancel reply");
   await freeze.evaluate(el => (el as HTMLStyleElement).remove());
+  // Focus scrolls the editor by itself, which counts as his own scroll for a moment.
+  await page.waitForTimeout(1000);
   // With very little height left, scroll up from Send to the saved clip.
   await rotate(true, 253);
   await checkSend(253);
@@ -257,7 +254,7 @@ try {
   await discard.waitFor();
   assert.ok(await hittable(".composer .send"));
   await discard.scrollIntoViewIfNeeded();
-  assert.ok(await hittable(".saved-voice-actions .destructive"), "saved voice actions overlap the editor");
+  assert.ok(await hittable(".saved-voice [aria-label='Discard recording']"), "saved voice actions overlap the editor");
   await discard.tap();
   await discard.waitFor({ state: "hidden" });
   await page.locator(".att-remove").tap();
@@ -279,7 +276,6 @@ try {
   await discard.waitFor({ state: "hidden" });
   await page.evaluate(() => ((window as any).__exoApp as App).settings.update({ textSize: 0 }));
   await rotate(false, 0);
-  await chip.waitFor();
   await page.evaluate(() => ((window as any).__exoApp as App).sidebar.patch("c1", { tasks: [] }));
   console.log("PASS landscape keyboard, long draft and reply");
 

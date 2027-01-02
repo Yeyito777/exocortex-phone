@@ -7,9 +7,9 @@
  *
  *   EXO_WEB_URL=http://127.0.0.1:<port>/ bun e2e/scratchpad.ts <convId> <path/to/scratchpad.md> <convIdWithout>
  *
- * Checks: the chip and its count, the card closed by default, opening it,
+ * Checks: the note in the header, the card closed by default, opening it,
  * the markdown subset, a live edit shown without a reload, the open card
- * remembered across a reload, no chip without a file, and a blanked file
+ * remembered across a reload, no note without a file, and a blanked file
  * removing it. Screenshots: web/.artifacts/scratchpad-*.png
  */
 import { readFileSync, writeFileSync } from "node:fs";
@@ -50,17 +50,15 @@ let p = s.page;
 try {
   await openChat(p, convId);
 
-  await check("chip shows with the open to-do count; card closed by default", async () => {
-    await p.waitForSelector(".scratch-chip", { timeout: 10000 });
-    const text = (await p.textContent(".scratch-chip"))?.trim();
-    assert(text === "Scratchpad4", `chip text ${text}`);
+  await check("the note shows in the header; card closed by default", async () => {
+    await p.waitForSelector(".scratch-btn", { timeout: 10000 });
     assert(!(await p.$(".scratch-card")), "card open by default");
     await s.shot("scratchpad-closed");
-    return text!;
+    return "ok";
   });
 
   await check("tap opens the card with the TUI's markdown subset", async () => {
-    await p.tap(".scratch-chip");
+    await p.tap(".scratch-btn");
     await p.waitForSelector(".scratch-card");
     const lines = await cardLines(p);
     assert(lines[0] === "heading|Today", `first ${lines[0]}`);
@@ -78,10 +76,8 @@ try {
   await check("a live edit shows without a reload", async () => {
     writeFileSync(file, original.replace("- [ ] Book the dentist cleaning", "- [x] Book the dentist cleaning\n- [ ] Live edit from the test **now**"));
     await p.waitForFunction(() => [...document.querySelectorAll(".scratch-card .scratch-line")].some((e) => e.textContent?.includes("Live edit from the test")), null, { timeout: 15000 });
-    const chip = (await p.textContent(".scratch-chip"))?.trim();
-    assert(chip === "Scratchpad4", `chip after edit ${chip}`);
     await s.shot("scratchpad-live-edit");
-    return `chip ${chip}`;
+    return "ok";
   });
 
   await check("tapping the card wraps every line, again collapses", async () => {
@@ -99,20 +95,20 @@ try {
     return "open after reload";
   });
 
-  await check("no chip in a conversation without a scratchpad", async () => {
+  await check("no note in a conversation without a scratchpad", async () => {
     await openChat(p, otherId);
     await p.waitForTimeout(500);
-    assert(!(await p.$(".scratch-chip")), "chip shown");
+    assert(!(await p.$(".scratch-btn")), "note shown");
     assert(!(await p.$(".scratch-card")), "card shown");
     return "none";
   });
 
-  await check("tapping the chip folds the card; a blanked file removes the chip", async () => {
+  await check("tapping the note folds the card; a blanked file removes the note", async () => {
     await openChat(p, convId);
-    await p.tap(".scratch-chip");
+    await p.tap(".scratch-btn");
     assert(!(await p.$(".scratch-card")), "card still open");
     writeFileSync(file, "\n  \n");
-    await p.waitForFunction(() => !document.querySelector(".scratch-chip"), null, { timeout: 15000 });
+    await p.waitForFunction(() => !document.querySelector(".scratch-btn"), null, { timeout: 15000 });
     return "gone";
   });
 } finally {
