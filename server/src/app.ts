@@ -1,16 +1,20 @@
 // Routes for the update server (docs/UPDATES.md).
 
 import { jsonResponse, serve, type Request, type Response } from "./http.ts";
+import type { PushDevices } from "./push.ts";
 import { SECRET_NAME_RE, type SecretSaver } from "./secret.ts";
 import { SHA256_RE, Store } from "./store.ts";
 import { VIDEO_ID_RE, type VideoStore } from "./video.ts";
-import { MAX_VOICE_BODY, VOICE_ID_RE, type VoiceInbox } from "./voice.ts";
+import { MAX_VOICE_BODY, VOICE_ID_RE, type VoiceDaemon, type VoiceInbox } from "./voice.ts";
 
 export const MAX_REPORT_BODY = 64 * 1024;
 export const MAX_REPORTS_PER_POST = 100;
 const VOICE_PREFIX = "/v1/voice/";
 const VIDEO_PREFIX = "/v1/video/";
 const SECRET_PREFIX = "/v1/secret/";
+const PUSH_DEVICE = "/v1/push/device";
+const REPLY_PREFIX = "/v1/reply/";
+const CONV_ID_RE = /^[a-z0-9-]{1,64}$/i;
 const MAX_WAIT_S = 55;
 const DEFAULT_WAIT_S = 50;
 
@@ -22,6 +26,10 @@ export type AppOptions = {
   video?: VideoStore;
   /** Saves a secret typed on the phone; without one its route answers 503. */
   saveSecret?: SecretSaver;
+  /** Where messages to the owner are pushed; without it the phone's registration answers 503. */
+  push?: PushDevices;
+  /** Takes a reply typed into a notification; without it the route answers 503 and the phone keeps the reply. */
+  daemon?: Pick<VoiceDaemon, "queue">;
   hostname?: string;
   port?: number;
 };
@@ -103,6 +111,45 @@ async function secretRoute(req: Request, save: SecretSaver | undefined): Promise
   return jsonResponse(result === "saved" ? 200 : result === "exists" ? 409 : 500, { result });
 }
 
+/** The phone's APNs token: PUT registers it, DELETE ?device= forgets the phone. */
+async function pushDeviceRoute(req: Request, push: PushDevices | undefined): Promise<Response> {
+  if (req.method !== "PUT" && req.method !== "DELETE") return methodNotAllowed();
+  if (!push) return jsonResponse(503, { error: "push_disabled" });
+  if (req.method === "DELETE") {
+    const device = req.query.get("device");
+    if (!device) return jsonResponse(400, { error: "bad_device" });
+    await push.remove((d) => d.device === device);
+    return jsonResponse(200, { ok: true });
+  }
+  let body: unknown;
+  try {
+    body = JSON.parse(new TextDecoder().decode(req.body));
+  } catch {
+    return jsonResponse(400, { error: "invalid_json" });
+  }
+  return await push.register(body) ? jsonResponse(200, { ok: true }) : jsonResponse(400, { error: "bad_device" });
+}
+
+/**
+ * A reply typed into a notification, as his own message in that chat. The
+ * daemon takes one queue id once, so the phone sends it again until it hears 200.
+ */
+async function replyRoute(req: Request, daemon: AppOptions["daemon"]): Promise<Response> {
+  if (req.method !== "PUT") return methodNotAllowed();
+  const id = req.path.slice(REPLY_PREFIX.length);
+  const convId = req.query.get("conv") ?? "";
+  if (!VOICE_ID_RE.test(id) || !CONV_ID_RE.test(convId)) return jsonResponse(400, { error: "bad_id" });
+  const text = new TextDecoder().decode(req.body).trim();
+  if (!text) return jsonResponse(400, { error: "empty_body" });
+  if (!daemon) return jsonResponse(503, { error: "replies_disabled" });
+  try {
+    await daemon.queue({ queueId: `push-reply-${id}`, convId, text });
+    return jsonResponse(200, { ok: true });
+  } catch (err) {
+    return jsonResponse(502, { error: err instanceof Error ? err.message : String(err) });
+  }
+}
+
 function mediaResponse(bytes: Uint8Array | null): Response {
   if (!bytes) return notFound();
   return { status: 200, headers: { "Content-Type": "application/octet-stream", "Cache-Control": "no-store" }, body: bytes };
@@ -132,13 +179,15 @@ async function videoRoute(req: Request, video: VideoStore | undefined): Promise<
   }
 }
 
-export function createHandler(store: Store, voice?: VoiceInbox, video?: VideoStore, saveSecret?: SecretSaver) {
+export function createHandler({ store, voice, video, saveSecret, push, daemon }: AppOptions) {
   return async (req: Request): Promise<Response> => {
     const { path, method } = req;
 
     if (path.startsWith(VOICE_PREFIX)) return voiceRoute(req, voice);
     if (path.startsWith(VIDEO_PREFIX)) return videoRoute(req, video);
     if (path.startsWith(SECRET_PREFIX)) return secretRoute(req, saveSecret);
+    if (path === PUSH_DEVICE) return pushDeviceRoute(req, push);
+    if (path.startsWith(REPLY_PREFIX)) return replyRoute(req, daemon);
 
     if (path === "/v1/report") {
       if (method !== "POST") return methodNotAllowed();
@@ -198,7 +247,7 @@ export async function startServer(opts: AppOptions & { pollMs?: number }) {
   const server = serve({
     hostname: opts.hostname ?? "127.0.0.1",
     port: opts.port ?? 46283,
-    handler: createHandler(opts.store, opts.voice, opts.video, opts.saveSecret),
+    handler: createHandler(opts),
     maxBodyBytes: (method, target) => (method === "PUT" && target.startsWith(VOICE_PREFIX) ? MAX_VOICE_BODY : MAX_REPORT_BODY),
     accessLog: process.env.EXO_PHONE_UPDATES_ACCESS_LOG !== "0",
   });
