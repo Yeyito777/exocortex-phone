@@ -398,10 +398,15 @@
 .jump-latest svg { width: 20px; height: 20px; }
 
 /* ── owner chat (Exocortex docs/owner-chat.md) ────────── */
-.chat-working { pointer-events: none; }
-/* Owner chat rows read exactly like the TUI's ("Working · 16s", "Opus-5.5 | 11s | 10:32am",
-   "↗ 3:41pm · phone"): no inherited eyebrow/meta uppercase or tracking. */
-.chat-working .eyebrow, .meta-line.sent-line, .meta-line.chat-meta, .meta-line.agent-message-line { text-transform: none; letter-spacing: 0; }
+.chat-working { pointer-events: none; display: flex; align-items: center; gap: 10px; min-height: 1lh; }
+.chat-dots { display: inline-flex; gap: 5px; }
+.chat-dots i { width: 7px; height: 7px; border-radius: 50%; background: var(--text); opacity: 0.25; animation: chat-dot 1.3s ease-in-out infinite; }
+.chat-dots i:nth-child(2) { animation-delay: 0.16s; }
+.chat-dots i:nth-child(3) { animation-delay: 0.32s; }
+@keyframes chat-dot { 0%, 60%, 100% { opacity: 0.25; transform: none; } 30% { opacity: 0.85; transform: translateY(-2px); } }
+.chat-working-time { font-size: calc(11px * var(--text-scale)); color: var(--muted); font-variant-numeric: tabular-nums; }
+/* Owner chat rows: no inherited meta uppercase or tracking. */
+.meta-line.sent-line, .meta-line.chat-meta, .meta-line.agent-message-line { text-transform: none; letter-spacing: 0; }
 .row-user.failed-send .bubble { opacity: 0.86; }
 .row-user.failed-send .automation-label { font-style: normal; color: var(--error); }
 

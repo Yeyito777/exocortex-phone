@@ -1,17 +1,22 @@
-/** Chat page: header (title, model/effort, live status), transcript, composer. */
+/**
+ * Chat page: header, transcript, composer. A chat's header is its name, and a
+ * second line only for trouble that lasts; the other views keep model, live
+ * status and context size there.
+ */
 import { useComputed } from "@preact/signals";
-import { useLayoutEffect } from "preact/hooks";
+import { useEffect, useLayoutEffect, useState } from "preact/hooks";
 import { newDraftId } from "../../state/drafts";
 import { useApp } from "../context";
 import { TopBar } from "../common/TopBar";
 import { formatTokens } from "../format";
-import { IconChevronLeft, IconCopy, IconMore, IconRefresh, IconStop } from "../icons";
+import { IconChevronLeft, IconCopy, IconMore, IconNote, IconRefresh, IconStop } from "../icons";
 import { closeImageViewer } from "../media/ImageViewer";
 import { closeActionSheets, openActionSheet } from "../overlay/overlay";
 import { Composer } from "./Composer";
 import { discardDraftAction, generationLabel, modelMenuAction, openGenerationSheet } from "./generation";
 import { chatMenuActions } from "./menu";
 import { ChatOverlays } from "../ops/chat/ChatOverlays";
+import { useScratchpadLines } from "../ops/chat/Scratchpad";
 import { Transcript } from "./Transcript";
 import { FailedSendRow } from "./sent";
 import { findInChatAction, transcriptMenuActions } from "./chat-menu";
@@ -67,6 +72,30 @@ function NewChatEmpty({ folderId }: { folderId: string | null }) {
   );
 }
 
+/** A reconnect this short is nobody's business. */
+const TROUBLE_AFTER_MS = 2500;
+
+/** True once `on` has held for `ms`. */
+function useLasting(on: boolean, ms: number): boolean {
+  const [lasted, setLasted] = useState(false);
+  useEffect(() => {
+    if (!on) { setLasted(false); return; }
+    const timer = setTimeout(() => setLasted(true), ms);
+    return () => clearTimeout(timer);
+  }, [on, ms]);
+  return on && lasted;
+}
+
+function ScratchpadButton({ convId }: { convId: string }) {
+  const app = useApp();
+  if (!useScratchpadLines(convId).length) return null;
+  const open = app.scratchpads.isOpen(convId);
+  return (
+    <button class="icon-btn scratch-btn" data-open={open ? "" : undefined} aria-expanded={open} aria-label="Scratchpad"
+      onClick={() => { app.haptic("selection"); app.scratchpads.setOpen(convId, !open); }}><IconNote /></button>
+  );
+}
+
 function ChatHeader({ convId }: { convId: string | null }) {
   const app = useApp();
   const summary = useComputed(() => convId ? app.sidebar.conversations.value.get(convId) : undefined).value;
@@ -85,15 +114,22 @@ function ChatHeader({ convId }: { convId: string | null }) {
   const named = summary?.title?.trim();
   const title = convId ? (named || (streaming || summary?.title === "" ? "" : "Untitled")) : "New chat";
 
-  let subtitle = generationLabel(app, g);
+  const chat = useComputed(() => !!convId && app.viewOf(convId) === "chat").value;
+  const offline = useLasting(!conn.connected, TROUBLE_AFTER_MS);
+  const elsewhere = useComputed(() => {
+    const own = convId ? app.sidebar.conversations.value.get(convId) : undefined;
+    return app.sidebar.totals.value.messages - (own?.unread && !own.notificationsMuted ? Math.max(1, own.unreadCount ?? 1) : 0) > 0;
+  }).value;
+  let subtitle = chat ? "" : generationLabel(app, g);
   let dot: "accent" | "warning" | "error" | null = null;
-  if (!conn.connected) { subtitle = conn.label; dot = conn.phase === "failed" ? "error" : "warning"; }
+  if (!conn.connected && (!chat || offline)) { subtitle = conn.label; dot = conn.phase === "failed" ? "error" : "warning"; }
   else if (store?.loadError.value) { subtitle = "Couldn't load · Retry in menu"; dot = "error"; }
+  else if (chat) { if (summary?.providerWaiting || waiting) { subtitle = "Waiting for the network"; dot = "warning"; } }
   else if (retrying) { subtitle = `Retrying · ${label}`; dot = "warning"; }
   else if (summary?.providerWaiting || waiting) { subtitle = `Waiting · ${label}`; dot = "warning"; }
   else if (streaming) { subtitle = `Working · ${label}`; dot = "accent"; }
   else if (store?.loading.value) { subtitle = "Syncing…"; dot = "accent"; }
-  if (goal && goal.status !== "complete" && dot !== "error" && conn.connected) subtitle += ` · goal ${goal.status}`;
+  if (!chat && goal && goal.status !== "complete" && dot !== "error" && conn.connected) subtitle += ` · goal ${goal.status}`;
 
   const menu = () => {
     if (!convId) {
@@ -119,19 +155,18 @@ function ChatHeader({ convId }: { convId: string | null }) {
 
   return (
     <TopBar
-      page={2}
-      left={<button class="icon-btn" aria-label="Back to chats" onClick={() => app.setPage("sidebar")}><IconChevronLeft /></button>}
+      left={<button class="icon-btn" aria-label={elsewhere ? "Back to chats, unread messages there" : "Back to chats"} onClick={() => app.setPage("sidebar")}><IconChevronLeft />{elsewhere && <span class="back-dot" />}</button>}
       center={
-        <button class="chat-title" aria-label={`${title}, ${subtitle}`} onClick={() => openGenerationSheet(app, convId, draftId)}>
+        <button class="chat-title" aria-label={[title, subtitle].filter(Boolean).join(", ")} onClick={() => openGenerationSheet(app, convId, draftId)}>
           <span class="chat-title-text">{title}</span>
-          <span class="chat-subtitle">
+          {subtitle && <span class="chat-subtitle">
             {dot && <span class={`sub-dot ${dot}`} />}
             <span class="chat-subtitle-text">{subtitle}</span>
-            {ctx != null && conn.connected && !streaming && <span class="chat-ctx">· {formatTokens(ctx)} ctx</span>}
-          </span>
+            {!chat && ctx != null && conn.connected && !streaming && <span class="chat-ctx">· {formatTokens(ctx)} ctx</span>}
+          </span>}
         </button>
       }
-      right={<button class="icon-btn" aria-label="Conversation menu" onClick={menu}><IconMore /></button>}
+      right={<>{chat && <ScratchpadButton convId={convId!} />}<button class="icon-btn" aria-label="Conversation menu" onClick={menu}><IconMore /></button></>}
     />
   );
 }

@@ -19,13 +19,13 @@ import { ImageStrip } from "./blocks";
 import { Markdown } from "./Markdown";
 import { openMessageActions } from "./message-actions";
 import { groupClass, type RowGroup } from "./groups";
-import { agentMessageLine, chatClock, chatMetadataText, sentMessageLine, sentWorkStartedAt } from "./metadata";
+import { agentMessageLine, chatClock, chatMetadataText, formatClock, sentMessageLine, sentWorkStartedAt } from "./metadata";
 import { agentMessageFrom, ownerWaitingSince } from "./fold";
 
 /**
  * A message the agent sent the owner: its text as the agent's, the files sent
- * with it, and one dim row. In the chat view `Opus-5.5 | 2m 5s | 8:29am |
- * phone` (no ↗, Exocortex ac93a9cb), elsewhere `↗ 3:41pm · phone`. Every view shows it.
+ * with it, and one dim row. In the chat view its time, the rest (`Opus-5.5 |
+ * 2m 5s | 8:29am | phone`) in its menu; elsewhere `↗ 3:41pm · phone`. Every view shows it.
  */
 export function SentRow({ msg, store, chat, group = null }: { msg: SystemMsg; store: TranscriptStore; chat: boolean; group?: RowGroup }) {
   const app = useApp();
@@ -36,16 +36,16 @@ export function SentRow({ msg, store, chat, group = null }: { msg: SystemMsg; st
   const meta = msg.metadata;
   const showLine = !chat || (group !== "first" && group !== "mid");
   const workStartedAt = useWorkStart(store, msg, showLine && chat);
-  const line = !showLine ? "" : chat && meta
-    ? chatMetadataText(meta, { now: Date.now(), sent: { route: meta.sent?.route, pushFailed: meta.sent?.pushFailed, workStartedAt } })
-    : sentMessageLine(meta, Date.now());
+  const details = showLine && chat && meta
+    ? chatMetadataText(meta, { now: Date.now(), sent: { route: meta.sent?.route, pushFailed: meta.sent?.pushFailed, workStartedAt } }) : undefined;
+  const line = details !== undefined ? formatClock(meta?.startedAt) ?? "" : sentMessageLine(meta, Date.now());
   return (
     <div class={`row-assistant row-sent${groupClass(group)}`} data-key={msg.key}>
       {meta?.sent?.replyTo && <QuoteRow quote={meta.sent.replyTo} agent={agentName} />}
       <div class="blk-text selectable"><Markdown text={msg.text} /></div>
       {images.length > 0 && <ImageStrip images={images} convId={store.convId} />}
       {/* In a message group only the last keeps its info line. */}
-      {showLine && <button class="meta-line sent-line" aria-label={`Sent to you${meta?.sent?.route === "phone" ? ", also to your phone" : meta?.sent?.pushFailed ? ", the push to your phone failed" : ""}. ${line.replace(/^↗ /, "")}`} aria-description="Double tap for message actions" onClick={() => openMessageActions(msg, ctx)}>
+      {showLine && <button class="meta-line sent-line" aria-label={`Sent to you${meta?.sent?.route === "phone" ? ", also to your phone" : meta?.sent?.pushFailed ? ", the push to your phone failed" : ""}. ${line.replace(/^↗ /, "")}`} aria-description="Double tap for message actions" onClick={() => openMessageActions(msg, ctx, undefined, [], details)}>
         <span class="meta-rest">{line}</span>
       </button>}
     </div>
@@ -145,31 +145,33 @@ function useWorkStart(store: TranscriptStore, msg: Msg, enabled: boolean): numbe
   return start === null ? since : since === null ? start : Math.max(start, since);
 }
 
-/** The chat view's row under a reply to the owner: `Opus-5.5 | 6m 34s | 8:17am`. */
-export function ChatMetaLine({ meta, onTap }: { meta: MessageMetadata; onTap?: () => void }) {
-  useLocalDay(); // "today"/"yesterday" in the finish time roll over at local midnight
-  const text = chatMetadataText(meta, { now: Date.now() });
+/** The chat view's row under a reply to the owner: its time. `Opus-5.5 | 6m 34s | 8:17am` heads its menu. */
+export function ChatMetaLine({ meta, onTap }: { meta: MessageMetadata; onTap?: (details: string) => void }) {
+  const time = formatClock(meta.endedAt ?? meta.startedAt) ?? "";
   return (
-    <button class="meta-line chat-meta" aria-label={text.replace(/ \| /g, ", ")} aria-description="Double tap for message actions" onClick={onTap}>
-      <span class="meta-rest">{text}</span>
+    <button class="meta-line chat-meta" aria-label={time} aria-description="Double tap for message actions" onClick={() => onTap?.(chatMetadataText(meta, { now: Date.now() }))}>
+      <span class="meta-rest">{time}</span>
     </button>
   );
 }
 
+/** Long enough that he may wonder; before it the dots say it all. */
+const WORK_TIME_FROM_MS = 10_000;
+
 /**
- * The chat view's live row for a reply on its way: `⠋ Working · 16s` (this
- * turn's time), nothing else; `Working · retrying · 16s` while the provider
- * call is being retried (F14).
+ * The chat view's live row for a reply on its way: three dots and, once it
+ * takes a while, this turn's time; `retrying · 16s` while the provider call is
+ * being retried (F14).
  */
 export function ChatWorkingRow({ startedAt, retrying = false }: { startedAt: number; retrying?: boolean }) {
   // A preview/cache may know the turn is live before its start time arrives.
   const now = useSecondTick(startedAt > 0);
-  const time = startedAt > 0 ? formatDuration(Math.max(0, now - startedAt)) : null;
+  const ms = startedAt > 0 ? Math.max(0, now - startedAt) : 0;
+  const time = ms >= WORK_TIME_FROM_MS || (retrying && ms > 0) ? formatDuration(ms) : null;
   return (
-    <div class="turn-fold working-row chat-working" role="status" aria-label={`Working${retrying ? ", retrying" : ""}${time ? `, ${time}` : ""}`}>
-      <span class="spinner mini" />
-      <span class="eyebrow shimmer">Working</span>
-      {(retrying || time) && <span class="eyebrow turn-fold-label">{[retrying && "retrying", time].filter(Boolean).map((part) => `· ${part}`).join(" ")}</span>}
+    <div class="working-row chat-working" role="status" aria-label={`Working${retrying ? ", retrying" : ""}${time ? `, ${time}` : ""}`}>
+      <span class="chat-dots"><i /><i /><i /></span>
+      {(retrying || time) && <span class="chat-working-time">{[retrying && "retrying", time].filter(Boolean).join(" · ")}</span>}
     </div>
   );
 }

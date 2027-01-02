@@ -434,7 +434,7 @@ function AssistantRow({ msg, store, meta, fold, live = false, chat = false, grou
       {live && <LiveStatus store={store} />}
       {/* In a message group only the last keeps its info line. */}
       {meta && !(fold as AssistantFold | null)?.metaHidden && !(chat && (group === "first" || group === "mid")) && (chat && !live
-        ? <ChatMetaLine meta={meta} onTap={() => openMessageActions(msg, ctx)} />
+        ? <ChatMetaLine meta={meta} onTap={(details) => openMessageActions(msg, ctx, undefined, [], details)} />
         : <MetaLine meta={meta} live={live} onTap={() => openMessageActions(msg, ctx)} />)}
     </div>
   );

@@ -1,6 +1,8 @@
 /**
  * Floating chips under the chat header (absolutely positioned, so the
- * transcript never shifts): the activity chip with the task count
+ * transcript never shifts). The chat view keeps its messages clear: only an
+ * aside he asked for floats there, the rest is in the header and its menu.
+ * Elsewhere also the activity chip with the task count
  * (PAR-299), the BTW chip while this conversation has an aside, and the
  * Scratchpad chip with its card (PAR-409).
  */
@@ -64,7 +66,16 @@ function UsageWarnChip({ convId }: { convId: string }) {
 }
 
 export function ChatOverlays({ convId }: { convId: string | null }) {
+  const app = useApp();
   if (!convId) return null;
+  if (app.viewOf(convId) === "chat") {
+    return (
+      <>
+        <div class="chat-chips"><BtwChip convId={convId} /></div>
+        <ScratchpadCard convId={convId} />
+      </>
+    );
+  }
   return (
     <>
       <div class="chat-chips">

@@ -1,7 +1,7 @@
 /**
  * Scratchpad (PAR-409–411): the open conversation's scratchpad.md, read-only.
- * A chip under the chat header ("Scratchpad" and its open to-do count) folds
- * and unfolds a card below it; each conversation remembers whether its card
+ * In the chat view a button in the header, elsewhere a chip under it
+ * ("Scratchpad" and its open to-do count), folds and unfolds a card below it; each conversation remembers whether its card
  * is open, closed by default so it never covers the chat unasked. Like the
  * TUI's card, the open card shows one truncated row per line, capped with
  * "▸ N more"; a tap on it shows every line wrapped (scrolling past its height
@@ -14,7 +14,7 @@ import { useApp } from "../../context";
 
 const GLYPHS: Record<ScratchpadLine["kind"], string> = { heading: "", open: "○", done: "✓", bullet: "•", note: "" };
 
-function useScratchpadLines(convId: string): ScratchpadLine[] {
+export function useScratchpadLines(convId: string): ScratchpadLine[] {
   const app = useApp();
   const hash = app.sidebar.conversations.value.get(convId)?.scratchpad;
   return app.scratchpads.lines(hash);

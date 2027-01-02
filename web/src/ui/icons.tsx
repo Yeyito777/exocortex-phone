@@ -56,6 +56,7 @@ export const IconStop = (p: P) => <Svg {...p}><rect x="6.5" y="6.5" width="11" h
 export const IconQueue = (p: P) => <Svg stroke-width="2" {...p}><path d="M4 7h11M4 12h11M4 17h7M17 14v6M14 17h6" /></Svg>;
 export const IconBackground = (p: P) => <Svg {...p}><rect x="4" y="4" width="11" height="11" rx="1.5" /><path d="M9 20h10a1 1 0 0 0 1-1V9" /></Svg>;
 export const IconChecklist = (p: P) => <Svg {...p}><path d="M4 7l1.5 1.5L8 6M4 13l1.5 1.5L8 12M4 19l1.5 1.5L8 18M11 7.5h9M11 13.5h9M11 19.5h9" /></Svg>;
+export const IconNote = (p: P) => <Svg {...p}><path d="M5 4.5h14v10.5l-4.5 4.5H5z" /><path d="M19 15h-4.5v4.5M8.5 8.5h7M8.5 12h4.5" /></Svg>;
 export const IconSparkle = (p: P) => <Svg {...p}><path d="M12 3.5l1.8 5.2 5.2 1.8-5.2 1.8L12 17.5l-1.8-5.2-5.2-1.8 5.2-1.8z" /><path d="M18.5 15.5l.7 1.8 1.8.7-1.8.7-.7 1.8-.7-1.8-1.8-.7 1.8-.7z" /></Svg>;
 
 // ── documents & folders ──────────────────────────────────────────

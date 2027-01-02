@@ -24,6 +24,12 @@
   text-align: center;
 }
 .chat-title:active { opacity: 0.6; }
+/* The name stays centred between one button on the left and two on the right. */
+.topbar-row:has(.scratch-btn) .topbar-side { min-width: 88px; }
+.icon-btn:has(.back-dot) { position: relative; }
+.back-dot { position: absolute; top: 11px; right: 9px; width: 7px; height: 7px; border-radius: 50%; background: var(--accent); }
+.scratch-btn svg { width: 20px; height: 20px; }
+.scratch-btn[data-open] { color: var(--accent); }
 .chat-title-text {
   max-width: 100%;
   font-size: calc(14px * var(--text-scale));

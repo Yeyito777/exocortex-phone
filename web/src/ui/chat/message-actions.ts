@@ -42,11 +42,11 @@ export function messageActions(msg: Msg, ctx: MessageActionContext): MessageActi
   return actions.filter((a) => !a.when || a.when(msg, ctx));
 }
 
-export function openMessageActions(msg: Msg, ctx: MessageActionContext, title?: string, extra: SheetAction[] = []): void {
+export function openMessageActions(msg: Msg, ctx: MessageActionContext, title?: string, extra: SheetAction[] = [], message?: string): void {
   const list = messageActions(msg, ctx);
   if (!list.length && !extra.length) return;
   ctx.app.haptic("medium", 0.9);
   const mapped: SheetAction[] = list.map((a) => ({ label: a.label, ...(a.icon ? { icon: a.icon } : {}), ...(a.destructive ? { destructive: true } : {}), run: () => a.run(msg, ctx) }));
   // Copy first, then the feature actions (e.g. "Edit sent message…"), then Share / Read.
-  openActionSheet({ ...(title ? { title } : {}), actions: [...mapped.slice(0, 1), ...extra, ...mapped.slice(1)] });
+  openActionSheet({ ...(title ? { title } : {}), ...(message ? { message } : {}), actions: [...mapped.slice(0, 1), ...extra, ...mapped.slice(1)] });
 }
